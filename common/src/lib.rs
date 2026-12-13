@@ -230,81 +230,56 @@ macro_rules! dot {
     };
 }
 
-/// `t!("русский", "english", ja: "日本語", pt: "português", zh: "中文")`: a text in the current language.
-/// Without `ja:`/`pt:`/`zh:` those languages show the English text.
+/// `t!("русский", "english", ja: "日本語", pt: "português", ..)`: a text in the current language. The named arms are
+/// optional, in any order; a language without its arm shows the English text.
 #[macro_export]
 macro_rules! t {
-    // a text with its Czech translation: the other arms show English for Czech
-    ($ru:expr, $en:expr, ja: $ja:expr, pt: $pt:expr, zh: $zh:expr, cs: $cs:expr $(,)?) => {
-        match $crate::lang!() {
-            $crate::Lang::Cs => $cs,
-            _ => $crate::t!($ru, $en, ja: $ja, pt: $pt, zh: $zh),
+    ($ru:expr, $en:expr $(, $k:ident : $v:expr)* $(,)?) => {{
+        let l = $crate::lang!();
+        #[allow(clippy::never_loop)]
+        'text: loop {
+            $( if l == $crate::__lang!($k) { break 'text $v; } )*
+            break 'text if l == $crate::Lang::Ru { $ru } else { $en };
         }
+    }};
+}
+
+/// `tf!("русский {}", "english {}", ja: "日本語 {}", .., args...)`: format! in the current language (all templates are
+/// checked at compile time). A language without its arm uses the English one.
+#[macro_export]
+macro_rules! tf {
+    // collect the named arms one by one (a repetition cannot be followed by the format arguments)
+    (@arms $ru:literal $en:literal [$($acc:tt)*] , $k:ident : $v:literal $($rest:tt)*) => {
+        $crate::tf!(@arms $ru $en [$($acc)* ($k $v)] $($rest)*)
     };
-    ($ru:expr, $en:expr, ja: $ja:expr, pt: $pt:expr, zh: $zh:expr $(,)?) => {
-        match $crate::lang!() {
-            $crate::Lang::Ru => $ru,
-            $crate::Lang::En => $en,
-            $crate::Lang::Ja => $ja,
-            $crate::Lang::Pt => $pt,
-            $crate::Lang::Zh => $zh,
-            $crate::Lang::Cs => $en,
+    (@arms $ru:literal $en:literal $arms:tt $($args:tt)*) => {
+        $crate::tf!(@pick $ru $en $arms [$($args)*])
+    };
+    // the arguments travel as one tree, so that each arm can repeat them
+    (@pick $ru:literal $en:literal [$(($k:ident $v:literal))*] $args:tt) => {{
+        let l = $crate::lang!();
+        #[allow(clippy::never_loop)]
+        'text: loop {
+            $( if l == $crate::__lang!($k) { break 'text $crate::tf!(@fmt $v $args); } )*
+            break 'text if l == $crate::Lang::Ru { $crate::tf!(@fmt $ru $args) } else { $crate::tf!(@fmt $en $args) };
         }
+    }};
+    (@fmt $f:literal [$(, $a:expr)* $(,)?]) => {
+        format!($f $(, $a)*)
     };
-    ($ru:expr, $en:expr, ja: $ja:expr, pt: $pt:expr $(,)?) => {
-        match $crate::lang!() {
-            $crate::Lang::Ru => $ru,
-            $crate::Lang::En => $en,
-            $crate::Lang::Ja => $ja,
-            $crate::Lang::Pt => $pt,
-            $crate::Lang::Zh | $crate::Lang::Cs => $en,
-        }
-    };
-    ($ru:expr, $en:expr, zh: $zh:expr $(,)?) => {
-        match $crate::lang!() {
-            $crate::Lang::Ru => $ru,
-            $crate::Lang::Zh => $zh,
-            _ => $en,
-        }
-    };
-    ($ru:expr, $en:expr) => {
-        if $crate::lang!() == $crate::Lang::Ru { $ru } else { $en }
+    ($ru:literal, $en:literal $($rest:tt)*) => {
+        $crate::tf!(@arms $ru $en [] $($rest)*)
     };
 }
 
-/// `tf!("русский {}", "english {}", ja: "日本語 {}", pt: "português {}", zh: "中文 {}", args...)`: format! in the current
-/// language (all templates are checked at compile time). Without `ja:`/`pt:`/`zh:` those languages use the English one.
+/// The language a `t!`/`tf!` arm is named after.
+#[doc(hidden)]
 #[macro_export]
-macro_rules! tf {
-    ($ru:literal, $en:literal, ja: $ja:literal, pt: $pt:literal, zh: $zh:literal $(, $a:expr)* $(,)?) => {
-        match $crate::lang!() {
-            $crate::Lang::Ru => format!($ru $(, $a)*),
-            $crate::Lang::En => format!($en $(, $a)*),
-            $crate::Lang::Ja => format!($ja $(, $a)*),
-            $crate::Lang::Pt => format!($pt $(, $a)*),
-            $crate::Lang::Zh => format!($zh $(, $a)*),
-            $crate::Lang::Cs => format!($en $(, $a)*),
-        }
-    };
-    ($ru:literal, $en:literal, ja: $ja:literal, pt: $pt:literal $(, $a:expr)* $(,)?) => {
-        match $crate::lang!() {
-            $crate::Lang::Ru => format!($ru $(, $a)*),
-            $crate::Lang::En => format!($en $(, $a)*),
-            $crate::Lang::Ja => format!($ja $(, $a)*),
-            $crate::Lang::Pt => format!($pt $(, $a)*),
-            $crate::Lang::Zh | $crate::Lang::Cs => format!($en $(, $a)*),
-        }
-    };
-    ($ru:literal, $en:literal, zh: $zh:literal $(, $a:expr)* $(,)?) => {
-        match $crate::lang!() {
-            $crate::Lang::Ru => format!($ru $(, $a)*),
-            $crate::Lang::Zh => format!($zh $(, $a)*),
-            _ => format!($en $(, $a)*),
-        }
-    };
-    ($ru:literal, $en:literal $(, $a:expr)* $(,)?) => {
-        if $crate::lang!() == $crate::Lang::Ru { format!($ru $(, $a)*) } else { format!($en $(, $a)*) }
-    };
+macro_rules! __lang {
+    (ja) => { $crate::Lang::Ja };
+    (pt) => { $crate::Lang::Pt };
+    (zh) => { $crate::Lang::Zh };
+    (cs) => { $crate::Lang::Cs };
 }
 
 #[cfg(test)]
