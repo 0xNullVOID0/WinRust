@@ -31,6 +31,7 @@ mod preview; // the picture next to the pointer over pictures and videos
 mod power; // the desktop's Alt+F4: shut down, restart, sleep, sign out
 mod ui; // the look: palette, painted tabs / toolbar / address pill / status line, dark theme
 mod recycle; // rust-explorer --bin: the Recycle Bin window (restore, delete, empty) without Explorer
+mod desk_icons; // high-DPI shell icons (SHIL_EXTRALARGE / SHIL_JUMBO) and drag ghost bitmaps
 
 static DESKTOP: AtomicBool = AtomicBool::new(false);
 fn desk() -> bool { DESKTOP.load(Relaxed) }
@@ -656,19 +657,22 @@ thread_local! {
     static DESK_FONT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
     static DESK_ICON_MAP: std::cell::RefCell<std::collections::HashMap<i32, i32>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
-/// Resize an icon from the shell's system list into the desktop's chosen image list.
+/// Resize an icon from the high-DPI shell list (SHIL_EXTRALARGE / SHIL_JUMBO) into the desktop's image list.
 #[allow(unsafe_op_in_unsafe_fn)]
 unsafe fn desktop_icon(system_index: i32) -> i32 {
     if system_index < 0 { return I_IMAGENONE; }
     if let Some(index) = DESK_ICON_MAP.with_borrow(|map| map.get(&system_index).copied()) { return index; }
-    let mut fi: SHFILEINFOW = std::mem::zeroed();
-    let source = SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_LARGEICON);
-    let icon = ImageList_GetIcon(source as _, system_index, ILD_NORMAL as u32);
-    if icon.is_null() { return I_IMAGENONE; }
     let px = ui::sc((32 * desktop_scale() as i32 + 50) / 100).max(1);
-    let resized = CopyImage(icon as _, IMAGE_ICON, px, px, 0) as HICON;
-    let index = ImageList_ReplaceIcon(DESK_IL.get() as _, -1, if resized.is_null() { icon } else { resized });
-    if !resized.is_null() { DestroyIcon(resized); }
+    let mut icon = desk_icons::build_hd_hicon(system_index, px);
+    if icon.is_null() {
+        let mut fi: SHFILEINFOW = std::mem::zeroed();
+        let source = SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_LARGEICON);
+        let raw = ImageList_GetIcon(source as _, system_index, ILD_NORMAL as u32);
+        if raw.is_null() { return I_IMAGENONE; }
+        let resized = CopyImage(raw as _, IMAGE_ICON, px, px, 0) as HICON;
+        if !resized.is_null() { DestroyIcon(raw); icon = resized; } else { icon = raw; }
+    }
+    let index = ImageList_ReplaceIcon(DESK_IL.get() as _, -1, icon);
     DestroyIcon(icon);
     if index >= 0 { DESK_ICON_MAP.with_borrow_mut(|map| { map.insert(system_index, index); }); }
     index
@@ -678,6 +682,7 @@ unsafe fn desktop_icon(system_index: i32) -> i32 {
 unsafe fn apply_icon_size(list: HWND) {
     let scale = desktop_scale() as i32;
     let px = ui::sc((32 * scale + 50) / 100).max(1);
+    desk_icons::clear_cache(px);
     let il = ImageList_Create(px, px, ILC_COLOR32 | ILC_MASK, 64, 64);
     if il == 0 { return; }
     let old = DESK_IL.replace(il as isize);
@@ -1766,11 +1771,21 @@ mod sh {
         out
     }
 
-    /// Starts an OLE drag of `paths` (blocks until dropped).
-    pub fn drag(h: *mut c_void, paths: &[PathBuf]) -> Result<()> {
+    /// Starts an OLE drag of `paths` with an Explorer-style translucent drag ghost (blocks until dropped).
+    pub fn drag(h: *mut c_void, list: *mut c_void, paths: &[PathBuf], drag_bmp: Option<(*mut c_void, i32, i32)>) -> Result<()> {
         unsafe {
             let hwnd = HWND(h);
             let data: IDataObject = ui(hwnd, paths)?;
+            if let Ok(helper) = CoCreateInstance::<_, IDragSourceHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) {
+                if let Some((hbmp, bw, bh)) = drag_bmp.filter(|(b, w, h)| !b.is_null() && *w > 0 && *h > 0) {
+                    let shdi = SHDRAGIMAGE { sizeDragImage: SIZE { cx: bw, cy: bh }, ptOffset: POINT { x: bw / 2, y: bh / 2 }, hbmpDragImage: windows::Win32::Graphics::Gdi::HBITMAP(hbmp), crColorKey: COLORREF(0x00FF_00FF) };
+                    if helper.InitializeFromBitmap(&shdi, &data).is_err() { let _ = windows::Win32::Graphics::Gdi::DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(hbmp)); }
+                } else if !list.is_null() {
+                    let _ = helper.InitializeFromWindow(Some(HWND(list)), None, &data);
+                }
+            } else if let Some((hbmp, ..)) = drag_bmp.filter(|(b, ..)| !b.is_null()) {
+                let _ = windows::Win32::Graphics::Gdi::DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(hbmp));
+            }
             SHDoDragDrop(Some(hwnd), &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)?;
             Ok(())
         }
@@ -1793,7 +1808,7 @@ mod sh {
     }
 
     #[implement(IDropTarget)]
-    struct DropT { main: isize, own: isize, dragged: std::cell::RefCell<Vec<PathBuf>>, lit: std::cell::Cell<isize> }
+    struct DropT { main: isize, own: isize, dragged: std::cell::RefCell<Vec<PathBuf>>, lit: std::cell::Cell<isize>, helper: Option<IDropTargetHelper> }
 
 
     /// Same drive moves, another drive copies, Ctrl forces a copy, like Explorer.
@@ -1861,20 +1876,36 @@ mod sh {
                 }
             };
         }
+        fn notify_drop(&self, o: &Ref<'_, IDataObject>, pt: &POINTL, eff: DROPEFFECT) {
+            if let (Some(h), Ok(obj)) = (&self.helper, o.ok()) {
+                let p = POINT { x: pt.x, y: pt.y };
+                unsafe { let _ = h.Drop(obj, &p, eff); }
+            }
+        }
     }
 
     impl IDropTarget_Impl for DropT_Impl {
         fn DragEnter(&self, o: Ref<'_, IDataObject>, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
             *self.dragged.borrow_mut() = o.ok().and_then(hdrop_paths).unwrap_or_default();
-            unsafe { self.offer(k, pt, e) };
+            unsafe {
+                self.offer(k, pt, e);
+                if let (Some(h), Ok(obj)) = (&self.helper, o.ok()) {
+                    let p = POINT { x: pt.x, y: pt.y };
+                    let _ = h.DragEnter(HWND(self.own as *mut c_void), obj, &p, *e);
+                }
+            }
             Ok(())
         }
         fn DragOver(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
-            unsafe { self.offer(k, pt, e) };
+            unsafe {
+                self.offer(k, pt, e);
+                if let Some(h) = &self.helper { let p = POINT { x: pt.x, y: pt.y }; let _ = h.DragOver(&p, *e); }
+            }
             Ok(())
         }
         fn DragLeave(&self) -> Result<()> {
             self.unlight();
+            if let Some(h) = &self.helper { unsafe { let _ = h.DragLeave(); } }
             Ok(())
         }
         fn Drop(&self, o: Ref<'_, IDataObject>, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
@@ -1884,22 +1915,26 @@ mod sh {
                 // desktop icons dropped back on the desktop: a move of the icons, not of the files (the dragger finishes it)
                 super::desk::dropped_here((pt.x, pt.y));
                 unsafe { *e = DROPEFFECT_NONE };
+                self.notify_drop(&o, pt, DROPEFFECT_NONE);
                 return Ok(());
             }
             let Some(to) = to else {
                 unsafe { *e = DROPEFFECT_NONE };
+                self.notify_drop(&o, pt, DROPEFFECT_NONE);
                 return Ok(());
             };
             let paths = hdrop_paths(o.ok()?)?;
             if super::is_bin(&to) {
                 // onto the Recycle Bin icon: into the bin, undoable, like Explorer
                 unsafe { *e = DROPEFFECT_MOVE };
+                self.notify_drop(&o, pt, DROPEFFECT_MOVE);
                 let _ = fileop(self.main as *mut c_void, Op::Delete, &paths, &to);
                 unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::WM_APP, WPARAM(0), LPARAM(0)); }
                 return Ok(());
             }
             if paths.iter().all(|p| super::recycle::bin_item(p).is_some()) {
                 unsafe { *e = DROPEFFECT_NONE }; // done here: the source must not delete anything
+                self.notify_drop(&o, pt, DROPEFFECT_NONE);
                 let failed = paths.iter().filter(|p| super::recycle::restore_into(p, &to).is_err()).count();
                 unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::WM_APP, WPARAM(0), LPARAM(0)); }
                 return if failed == 0 { Ok(()) } else { Err(E_FAIL.into()) };
@@ -1908,9 +1943,12 @@ mod sh {
             let paths = to_do(paths, &to, copy);
             if paths.is_empty() {
                 unsafe { *e = DROPEFFECT_NONE };
+                self.notify_drop(&o, pt, DROPEFFECT_NONE);
                 return Ok(());
             }
-            unsafe { *e = if copy { DROPEFFECT_COPY } else { DROPEFFECT_MOVE } };
+            let eff = if copy { DROPEFFECT_COPY } else { DROPEFFECT_MOVE };
+            unsafe { *e = eff };
+            self.notify_drop(&o, pt, eff);
             let _ = fileop(self.main as *mut c_void, if copy { Op::Copy } else { Op::Move }, &paths, &to);
             unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::WM_APP, WPARAM(0), LPARAM(0)); }
             Ok(())
@@ -1918,7 +1956,8 @@ mod sh {
     }
 
     pub fn register_drop(list: *mut c_void, main: isize) -> Result<()> {
-        let t: IDropTarget = DropT { main, own: list as isize, dragged: Default::default(), lit: std::cell::Cell::new(-1) }.into();
+        let helper = unsafe { CoCreateInstance::<_, IDropTargetHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok() };
+        let t: IDropTarget = DropT { main, own: list as isize, dragged: Default::default(), lit: std::cell::Cell::new(-1), helper }.into();
         unsafe { RegisterDragDrop(HWND(list), &t) }
     }
 
@@ -2405,6 +2444,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let il = SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
                 put(list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, il as isize);
                 if desk() {
+                    SetWindowTheme(list, w("Explorer").as_ptr(), ptr::null()); // modern translucent selection instead of classic solid blue
                     apply_icon_size(list);
                     // transparent background (the desktop paints it) and shadowed labels, readable on light wallpapers too
                     let ex = LVS_EX_TRANSPARENTBKGND | 0x0080_0000; // LVS_EX_TRANSPARENTSHADOWTEXT
@@ -2693,7 +2733,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         }
                         if !paths.is_empty() {
                             if desk() { let p = (*(lp as *const NMLISTVIEW)).ptAction; desk::drag_start((p.x, p.y)); }
-                            let r = sh::drag(h, &paths);
+                            let drag_bmp = if desk() {
+                                let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
+                                let sys = ST.with_borrow_mut(|st| {
+                                    let dir = st.dir.clone();
+                                    let r = st.rows.get_mut(usize::try_from(i).ok()?)?;
+                                    if r.icon < 0 { r.icon = icon_of(&dir.join(&r.name), r.dir); }
+                                    Some(r.icon)
+                                }).unwrap_or(-1);
+                                let px = ui::sc((32 * desktop_scale() as i32 + 50) / 100).max(1);
+                                (sys >= 0).then(|| desk_icons::make_drag_hbitmap(sys, px, paths.len()))
+                            } else { None };
+                            let r = sh::drag(h, list as _, &paths, drag_bmp);
                             drag_log(&format!("drag finished: {r:?}"));
                             // dropped on the desktop itself: the icons were moved (or went into a folder icon), no reload needed
                             let handled = desk() && desk::drag_end(h, list);

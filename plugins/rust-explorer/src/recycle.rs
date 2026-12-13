@@ -603,7 +603,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     let mut paths: Vec<PathBuf> = ITEMS.with_borrow(|v| sel.iter().filter_map(|&i| v.get(i).map(|it| it.data.clone())).collect());
                     // shortcut: one drag takes one drive's bin (the shell needs one parent folder)
                     if let Some(first) = paths.first().and_then(|p| p.parent()).map(Path::to_path_buf) { paths.retain(|p| p.parent() == Some(first.as_path())); }
-                    if !paths.is_empty() { let _ = crate::sh::drag(h as _, &paths); reload(h); }
+                    if !paths.is_empty() { let _ = crate::sh::drag(h as _, list as _, &paths, None); reload(h); }
                 }
                 LVN_ITEMCHANGED => { InvalidateRect(h, ptr::null(), 0); } // the buttons follow the selection
                 LVN_COLUMNCLICK => {
