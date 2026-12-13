@@ -1054,7 +1054,7 @@ fn note_x(w: i32, i: i32) -> RECT {
 
 fn size(k: Kind) -> (i32, i32) {
     match k {
-        Kind::Quick => (360, 252 + 84 + OUTPUT_H + MEDIA_H + 44 * sliders()),
+        Kind::Quick => (360, SL_TOP + 44 * sliders() + OUTPUT_H + 12 + (MEDIA_H - 8) + 12 + 48),
         Kind::Cal => (330, CAL_H + NOTES_H),
         Kind::Wifi => (360, wifi_rows().2),
         Kind::Start => (560, start_h()),
@@ -1111,6 +1111,12 @@ fn parse_order(s: &str) -> [u8; TILES as usize] {
     std::array::from_fn(|i| v[i])
 }
 
+// One quick-settings tile: 104 x 84, and the 8 px gap between tiles.
+const TILE_W: i32 = 104;
+const TILE_H: i32 = 84;
+const TILE_DX: i32 = TILE_W + 8;
+const TILE_DY: i32 = TILE_H + 8;
+
 /// The dragged tile takes the target's place; the ones in between move up.
 fn moved(mut o: [u8; TILES as usize], tile: u8, onto: u8) -> [u8; TILES as usize] {
     let at = |id: u8| o.iter().position(|&x| x == id);
@@ -1137,7 +1143,7 @@ fn set_order(o: [u8; TILES as usize]) {
 
 /// Top left of grid place `p`, in unscaled pixels.
 fn slot(p: usize) -> (i32, i32) {
-    (16 + 112 * (p % 3) as i32, 16 + 84 * (p / 3) as i32)
+    (16 + TILE_DX * (p % 3) as i32, 16 + TILE_DY * (p / 3) as i32)
 }
 
 /// Top left of a tile, in unscaled pixels.
@@ -1149,7 +1155,7 @@ fn tile_at(id: u8) -> (i32, i32) {
 fn tile_under(x: i32, y: i32) -> Option<u8> {
     (0..TILES).find(|&i| {
         let (l, t) = tile_at(i);
-        let rc = r(l, t, l + 104, t + 76);
+        let rc = r(l, t, l + TILE_W, t + TILE_H);
         x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom
     })
 }
@@ -1202,7 +1208,7 @@ unsafe fn tiles_drawn() -> [(i32, i32); TILES as usize] {
     TILE_POS.set(pos);
     pos.map(|(x, y)| (x.round() as i32, y.round() as i32))
 }
-const SL_TOP: i32 = 16 + 84 * 3 + 4; // the sliders' first row, under the tiles
+const SL_TOP: i32 = 16 + TILE_DY * 3 + 4; // the sliders' first row, under the tiles
 const OUTPUT_H: i32 = 36;
 const MEDIA_H: i32 = 68; // the player card (and its gap) under the sliders
 
@@ -1261,7 +1267,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             let mut v = vec![];
             for i in 0..TILES {
                 let (tl, tt) = tile_at(i);
-                v.push((r(tl, tt, tl + 104, tt + 76), Act::Tile(i)));
+                v.push((r(tl, tt, tl + TILE_W, tt + TILE_H), Act::Tile(i)));
                 if let Some(a) = more(i) {
                     v.push((r(tl + 66, tt + 8, tl + 96, tt + 38), a));
                 }
@@ -2054,6 +2060,21 @@ unsafe fn surface(dc: HDC, rc: RECT, base: u32, rad: i32) {
     fill(dc, RECT { left: rc.left + 1, top: rc.top + 1, right: rc.right - 1, bottom: rc.bottom - 1 }, base, rad - 2);
 }
 
+/// The hairline edge of a card: the light style draws a line, the dark one lifts the base a little.
+fn edge(base: u32) -> u32 {
+    if style().light() { mix(pal().bg, pal().line, 0.9) } else { mix(base, pal().text, 0.07) }
+}
+
+/// A raised rounded surface with an explicit edge: the tiles of the quick panel turn their edge accent-coloured
+/// when the switch is on.
+unsafe fn panel(dc: HDC, rc: RECT, base: u32, edge: u32, rad: i32) {
+    if style().light() {
+        fill(dc, RECT { top: rc.top + sc(1), bottom: rc.bottom + sc(2), ..rc }, mix(pal().bg, pal().dim, 0.16), rad);
+    }
+    fill(dc, rc, edge, rad);
+    fill(dc, inset(rc, 1), base, (rad - 2).max(2));
+}
+
 fn inset(rc: RECT, d: i32) -> RECT {
     RECT { left: rc.left + d, top: rc.top + d, right: rc.right - d, bottom: rc.bottom - d }
 }
@@ -2119,7 +2140,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
     let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
     let (f_txt, f_small, f_glyph, f_title, f_big) = (font(&face, 13, 400), font(&face, 12, 400), font(&gface, 16, 400), font(&face, 15, 600), font(&face, 34, 600));
-    let (f_semi, f_head, f_gs, f_label) = (font(&face, 13, 600), font(&face, 18, 700), font(&gface, 11, 400), font(&face, 12, 600));
+    let (f_semi, f_head, f_gs, f_label, f_tiny) = (font(&face, 13, 600), font(&face, 18, 700), font(&gface, 11, 400), font(&face, 12, 600), font(&face, 11, 400));
     let card = card();
     let of = SelectObject(dc, f_txt);
     let (w, h) = size(k);
@@ -2168,42 +2189,46 @@ unsafe fn paint(hw: HWND, k: Kind) {
             for i in ids {
                 let (glyph, label, sub) = &tiles[i];
                 let (tl, tt) = drawn[i];
-                let full = r(tl, tt, tl + 104, tt + 76);
+                let full = r(tl, tt, tl + TILE_W, tt + TILE_H);
                 if lifted == Some(i) {
                     // lifted off the grid: a soft shadow under it
                     fill(dc, RECT { left: full.left - sc(2), top: full.top + sc(4), right: full.right + sc(2), bottom: full.bottom + sc(8) }, mix(pal().bg, 0, if style().light() { 0.12 } else { 0.5 }), sc(20));
                 }
                 let on = states[i];
-                let base = if on { mix(card, pal().accent, 0.12) } else { card };
-                surface(dc, full, base, sc(18));
-                g(Act::Tile(i as u8), inset(full, 1), base, mix(base, pal().text, 0.05), sc(16));
+                // the whole tile takes a hint of the accent when the switch is on, and its edge follows suit
+                let base = if on { mix(card, pal().accent, 0.2) } else { card };
+                panel(dc, full, base, if on { mix(base, pal().accent, 0.6) } else { edge(base) }, sc(20));
+                g(Act::Tile(i as u8), inset(full, 2), base, mix(base, pal().text, 0.05), sc(18));
                 // the round icon badge: lit in the accent when on
-                let badge = r(tl + 12, tt + 12, tl + 44, tt + 44);
-                fill(dc, badge, if on { pal().accent } else { mix(card, pal().text, 0.08) }, sc(32));
+                let badge = r(tl + 10, tt + 10, tl + 44, tt + 44);
+                fill(dc, badge, if on { pal().accent } else { mix(base, pal().text, 0.12) }, sc(34));
                 let ink = if on { on_accent() } else { pal().text };
                 if i == 0 {
                     // the same arcs as the bar: lit by the signal, a cross when not connected
-                    wifi_glyph(dc, (badge.left + badge.right) / 2, (badge.top + badge.bottom) / 2 - sc(1), sc(15), if q >= 0 { arcs_lit(q) } else { 0 }, ink, mix(ink, if on { pal().accent } else { card }, 0.55), if q < 0 { 1 } else { 0 });
+                    wifi_glyph(dc, (badge.left + badge.right) / 2, (badge.top + badge.bottom) / 2 - sc(1), sc(16), if q >= 0 { arcs_lit(q) } else { 0 }, ink, mix(ink, if on { pal().accent } else { card }, 0.55), if q < 0 { 1 } else { 0 });
                 } else {
                     SelectObject(dc, f_glyph);
                     text(dc, glyph, badge, ink, DT_CENTER);
                 }
                 if let Some(m) = more(i as u8) {
+                    // the corner button is quiet until the pointer is on it
                     let mr = r(tl + 66, tt + 8, tl + 96, tt + 38);
-                    g(m, mr, base, mix(base, pal().text, 0.1), sc(30));
+                    if over == Some(m) {
+                        g(m, mr, base, mix(base, pal().text, 0.12), sc(28));
+                    }
                     SelectObject(dc, f_gs);
-                    text(dc, "\u{E76C}", mr, pal().dim, DT_CENTER);
+                    text(dc, "\u{E76C}", mr, if over == Some(m) { pal().text } else { mix(pal().text, base, 0.45) }, DT_CENTER);
                 }
-                SelectObject(dc, f_label);
-                text(dc, label.as_str(), r(tl + 12, tt + 46, tl + 102, tt + 62), pal().text, DT_LEFT);
+                SelectObject(dc, f_semi);
+                text(dc, label.as_str(), r(tl + 12, tt + 47, tl + 100, tt + 63), pal().text, DT_LEFT);
                 if !sub.is_empty() {
-                    SelectObject(dc, f_small);
-                    text(dc, sub, r(tl + 12, tt + 61, tl + 100, tt + 75), pal().dim, DT_LEFT);
+                    SelectObject(dc, f_tiny);
+                    text(dc, sub, r(tl + 12, tt + 62, tl + 100, tt + 76), pal().dim, DT_LEFT);
                 }
             }
             // sliders sit together on one card
             let n = sliders();
-            surface(dc, r(16, SL_TOP - 4, w - 16, SL_TOP + 4 + 44 * n + OUTPUT_H), card, sc(18));
+            panel(dc, r(16, SL_TOP - 4, w - 16, SL_TOP + 4 + 44 * n + OUTPUT_H), card, edge(card), sc(24));
             let mut y = SL_TOP;
             let b = BRIGHT.get();
             if b >= 0 {
@@ -2227,9 +2252,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
             text(dc, "\u{E76C}", RECT { left: row.right - sc(36), ..row }, pal().dim, DT_CENTER);
             // the player: what plays now, previous / play-pause / next
             let mc = media_card(w);
-            surface(dc, mc, card, sc(18));
+            panel(dc, mc, card, edge(card), sc(24));
             let m = crate::quick::MEDIA.lock().unwrap().clone();
-            let tr = RECT { left: mc.left + sc(14), top: mc.top + sc(9), right: mc.right - sc(16 + 40 * 3 + 4), bottom: mc.top + sc(29) };
+            let tr = RECT { left: mc.left + sc(16), top: mc.top + sc(9), right: mc.right - sc(16 + 40 * 3 + 4), bottom: mc.top + sc(29) };
             SelectObject(dc, f_semi);
             match &m {
                 Some(m) => {
@@ -2240,29 +2265,44 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 None => text(dc, t!("Ничего не воспроизводится", "Nothing playing", ja: "再生中のメディアはありません", pt: "Nada em reprodução", zh: "没有正在播放的内容", es: "Nada en reproducción", de: "Keine Wiedergabe", fr: "Aucune lecture en cours", tr: "Bir şey çalmıyor", tw: "目前沒有播放任何內容"), RECT { bottom: mc.bottom - sc(9), ..tr }, pal().dim, DT_LEFT | DT_VCENTER | DT_SINGLELINE),
             }
             SelectObject(dc, f_glyph);
+            let playing = m.as_ref().is_some_and(|m| m.playing);
+            // with a track playing, the play / pause button is the one lit control of the card
+            if let Some((rc, _)) = rs.iter().find(|(_, a)| *a == Act::Media(1)) {
+                if playing {
+                    let (cx, cy) = ((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2);
+                    let d = sc(15);
+                    fill(dc, RECT { left: cx - d, top: cy - d, right: cx + d, bottom: cy + d }, pal().accent, 2 * d);
+                }
+            }
             for (rc, a) in rs.iter().filter(|(_, a)| matches!(a, Act::Media(_))) {
                 let Act::Media(j) = *a else { continue };
-                if m.is_some() {
+                if m.is_some() && !(playing && j == 1) {
                     g(*a, *rc, card, mix(card, pal().text, 0.08), sc(36));
                 }
-                let glyph = match j { 0 => "\u{E892}", 2 => "\u{E893}", _ if m.as_ref().is_some_and(|m| m.playing) => "\u{E769}", _ => "\u{E768}" };
-                text(dc, glyph, *rc, if m.is_some() { pal().text } else { pal().dim }, DT_CENTER);
+                let glyph = match j { 0 => "\u{E892}", 2 => "\u{E893}", _ if playing => "\u{E769}", _ => "\u{E768}" };
+                let ink = match (m.is_some(), playing && j == 1) {
+                    (false, _) => pal().dim,
+                    (true, true) => on_accent(),
+                    (true, false) => pal().text,
+                };
+                text(dc, glyph, *rc, ink, DT_CENTER);
             }
             // footer: the battery in a pill, the settings gear in a circle
             let (pct, ac) = BAT.get();
             if pct >= 0 {
                 let pill = r(16, h - 48, 102, h - 12);
-                surface(dc, pill, card, sc(36));
+                panel(dc, pill, card, edge(card), sc(36));
                 SelectObject(dc, f_glyph);
                 text(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, r(26, h - 48, 50, h - 12), if ac { GOOD } else if pct <= 15 { BAD } else { pal().text }, DT_CENTER);
                 SelectObject(dc, f_semi);
                 text(dc, &format!("{pct}%"), r(54, h - 48, 98, h - 12), pal().text, DT_LEFT);
             }
             let gear = r(w - 54, h - 50, w - 14, h - 10);
-            surface(dc, gear, card, sc(40));
-            g(Act::Settings("ms-settings:"), inset(gear, 1), card, mix(card, pal().text, 0.08), sc(38));
+            let hg = over == Some(Act::Settings("ms-settings:"));
+            panel(dc, gear, card, edge(card), sc(40));
+            g(Act::Settings("ms-settings:"), inset(gear, 1), card, if hg { mix(card, pal().accent, 0.18) } else { mix(card, pal().text, 0.08) }, sc(38));
             SelectObject(dc, f_glyph);
-            text(dc, "\u{E713}", gear, pal().text, DT_CENTER);
+            text(dc, "\u{E713}", gear, if hg { pal().accent } else { pal().text }, DT_CENTER);
         }
         Kind::Cal => {
             let (y, m) = CAL.get();
@@ -2859,7 +2899,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     // not moved: a click (a drag that came back to its own place does nothing)
                     Some(i) if i == g.0 && !dragging((g.0, g.1, (x, y))) => {
                         let (l, t) = tile_at(i);
-                        run_act(Act::Tile(i), r(l, t, l + 104, t + 76), x);
+                        run_act(Act::Tile(i), r(l, t, l + TILE_W, t + TILE_H), x);
                     }
                     Some(i) if i != g.0 => set_order(moved(order(), g.0, i)),
                     _ => {}
