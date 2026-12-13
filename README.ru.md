@@ -28,6 +28,13 @@
 
 <p align="center"><a href="README.md">English</a> | <b>Русский</b> | <a href="README.ja.md">日本語</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.zh.md">简体中文</a></p>
 
+<p align="center">
+  <a href="https://github.com/Lemxy/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/Lemxy/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
+  <a href="https://github.com/Lemxy/WinRust/releases"><img src="https://img.shields.io/github/downloads/Lemxy/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
+  <a href="https://github.com/Lemxy/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Lemxy/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
+  <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
+</p>
+
 ![Панель WinRust с меню настроек, тема «Рубин»](docs/screenshots/taskbar.webp)
 
 > [!WARNING]
@@ -123,6 +130,8 @@
 
 Выбор хранится в `%ProgramData%\WinRust\style.txt`.
 
+Бирюзовый плавающий док: допишите две строки из [Mist Teal](assets/themes/mist-teal.txt) в `%ProgramData%\WinRust\themes.txt` (UTF-8), затем **Настройки панели → Сохранённые виды**.
+
 ## Бенчмарк
 
 Одноразовые замеры на одной машине (Windows 11 IoT Enterprise 10.0.26300, RTX 4060 Laptop, NTFS). Это порядок величин, а не лабораторные цифры.
@@ -216,6 +225,8 @@ plugin-launcher rollback --yes           (удалить всё)
 plugin-launcher try [минут]              (панель на 15 мин из временной папки, потом всё как было)
 plugin-launcher autoupdate               (проверить обновления сейчас: это же запускает задача WinRust-update)
 ```
+
+Посмотреть, что сделает установка, ничего не меняя: `plugin-launcher install <плагин>...|all --dry-run --json`.
 
 Чтобы включить `rust-explorer` в первую установку всех компонентов, выполните `plugin-launcher install all rust-explorer --yes`. Если `topbar` уже установлен, можно установить `rust-explorer` отдельно.
 Несколько плагинов в одной команде ставятся в порядке таблицы (topbar раньше rust-explorer); упавший не останавливает остальные. Коды выхода: 0 успех, 1 ошибка (хотя бы один плагин не встал), 2 неверные аргументы или нет `--yes`. Без аргументов открывается окно. Журнал установки: `%ProgramData%\plugin-launcher\install.log`.

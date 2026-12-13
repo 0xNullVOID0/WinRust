@@ -98,6 +98,8 @@ UAC が**別の管理者**のパスワードを求めた場合でも、ユーザ
 
 選択内容は `%ProgramData%\WinRust\style.txt` に保存されます。
 
+ティール色のフローティングドックは、[Mist Teal](assets/themes/mist-teal.txt) の 2 行を `%ProgramData%\WinRust\themes.txt` (UTF-8) に追記し、**バーの設定 → 保存した外観** から選びます。
+
 ## ベンチマーク
 
 1 台のマシン (Windows 11 IoT Enterprise 10.0.26300、RTX 4060 Laptop、NTFS) での単発の測定です。実験室の数値ではなく、桁の目安として見てください。
@@ -134,6 +136,13 @@ UAC が**別の管理者**のパスワードを求めた場合でも、ユーザ
 ## スクリーンショット
 
 **タスクバー**
+
+<p align="center">
+  <a href="https://github.com/Lemxy/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/Lemxy/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
+  <a href="https://github.com/Lemxy/WinRust/releases"><img src="https://img.shields.io/github/downloads/Lemxy/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
+  <a href="https://github.com/Lemxy/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Lemxy/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
+  <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
+</p>
 
 ![デスクトップ上のタスクバー](docs/screenshots/taskbar.webp)
 
@@ -201,6 +210,8 @@ plugin-launcher rollback --yes           (すべて削除)
 plugin-launcher try [分]                 (一時フォルダーからバーを 15 分間試用し、その後すべて元どおり)
 plugin-launcher autoupdate               (今すぐ 1 回の更新確認: WinRust-update タスクが実行するもの)
 ```
+
+何も変更せずにインストール内容を確認: `plugin-launcher install <plugin>...|all --dry-run --json`。
 
 新規の一括インストールに `rust-explorer` を含めるには、`plugin-launcher install all rust-explorer --yes` を実行します。`topbar` がすでにインストールされている場合は、`rust-explorer` だけをインストールできます。
 1 回のコマンドで複数のプラグインを指定した場合は、テーブルの順序 (rust-explorer より前に topbar) でインストールされ、失敗したものがあっても残りは止まりません。終了コード: 0 は成功、1 はエラー (少なくとも 1 つのプラグインが失敗)、2 は不正な引数または `--yes` なし。引数なしではウィンドウが開きます。インストール ログ: `%ProgramData%\plugin-launcher\install.log`。

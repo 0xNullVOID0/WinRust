@@ -98,6 +98,8 @@ A janela de configurações também define a posição da barra (embaixo, à esq
 
 A escolha fica em `%ProgramData%\WinRust\style.txt`.
 
+Para um dock flutuante verde-azulado, acrescente as duas linhas de [Mist Teal](assets/themes/mist-teal.txt) em `%ProgramData%\WinRust\themes.txt` (UTF-8) e abra **Configurações da barra → Visuais salvos**.
+
 ## Benchmark
 
 Medições pontuais em uma única máquina (Windows 11 IoT Enterprise 10.0.26300, RTX 4060 Laptop, NTFS). Trate-as como ordens de grandeza, não como números de laboratório.
@@ -134,6 +136,13 @@ O que mudou: a barra segue os eventos das janelas em vez de listar todas as jane
 ## Capturas de tela
 
 **Barra de tarefas**
+
+<p align="center">
+  <a href="https://github.com/Lemxy/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/Lemxy/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
+  <a href="https://github.com/Lemxy/WinRust/releases"><img src="https://img.shields.io/github/downloads/Lemxy/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
+  <a href="https://github.com/Lemxy/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Lemxy/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
+  <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
+</p>
 
 ![Barra de tarefas na área de trabalho](docs/screenshots/taskbar.webp)
 
@@ -201,6 +210,8 @@ plugin-launcher rollback --yes           (remove tudo)
 plugin-launcher try [minutos]            (a barra por 15 min a partir de uma pasta temporária, depois tudo como antes)
 plugin-launcher autoupdate               (uma verificação de atualização agora: o que a tarefa WinRust-update executa)
 ```
+
+Para ver o que a instalação faria sem mudar nada: `plugin-launcher install <plugin>...|all --dry-run --json`.
 
 Para incluir o `rust-explorer` em uma instalação em massa nova, execute `plugin-launcher install all rust-explorer --yes`. Se a `topbar` já estiver instalada, você pode instalar o `rust-explorer` sozinho.
 Vários plugins em um comando são instalados na ordem da tabela (topbar antes do rust-explorer); um que falhe não impede os demais. Códigos de saída: 0 sucesso, 1 erro (pelo menos um plugin falhou), 2 argumentos inválidos ou falta de `--yes`. Sem argumentos, a janela abre. Log de instalação: `%ProgramData%\plugin-launcher\install.log`.

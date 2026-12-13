@@ -96,6 +96,8 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 
 选择保存在 `%ProgramData%\WinRust\style.txt`。
 
+想要青色浮动停靠栏：把 [Mist Teal](assets/themes/mist-teal.txt) 中的两行追加到 `%ProgramData%\WinRust\themes.txt`（UTF-8），然后打开**任务栏设置 → 已保存的外观**。
+
 ## 基准测试
 
 在一台机器上的一次性测量（Windows 11 IoT Enterprise 10.0.26300、RTX 4060 Laptop、NTFS）。把它们看作数量级，而不是实验室数据。
@@ -119,6 +121,13 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 ## 截图
 
 **任务栏**
+
+<p align="center">
+  <a href="https://github.com/Lemxy/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/Lemxy/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
+  <a href="https://github.com/Lemxy/WinRust/releases"><img src="https://img.shields.io/github/downloads/Lemxy/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
+  <a href="https://github.com/Lemxy/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Lemxy/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
+  <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
+</p>
 
 ![桌面上的任务栏](docs/screenshots/taskbar.webp)
 ![任务栏菜单](docs/screenshots/taskbar-menu.png)
@@ -188,6 +197,8 @@ plugin-launcher rollback --yes           (全部移除)
 plugin-launcher try [分钟]               (从临时文件夹试用任务栏 15 分钟，之后一切恢复原样)
 plugin-launcher autoupdate               (立刻检查一次更新：WinRust-update 任务跑的就是它)
 ```
+
+只预览安装内容而不做任何更改：`plugin-launcher install <plugin>...|all --dry-run --json`。
 
 要在全新批量安装里带上 `rust-explorer`，运行 `plugin-launcher install all rust-explorer --yes`。如果 `topbar` 已经装好，也可以单独安装 `rust-explorer`。
 一条命令里的多个插件按插件表的顺序安装（topbar 在 rust-explorer 之前）；某个失败不会中断其余的。退出码：0 成功，1 出错（至少一个插件失败），2 参数不对或缺少 `--yes`。不带参数时打开窗口。安装日志：`%ProgramData%\plugin-launcher\install.log`。
