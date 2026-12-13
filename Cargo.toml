@@ -18,6 +18,10 @@ name = "shell-task-priority"
 path = "tests/shell_task_priority.rs"
 
 [[test]]
+name = "install-preview"
+path = "src/cli/preview.rs"
+
+[[test]]
 name = "update-manifest"
 path = "src/update/manifest.rs"
 [[test]]
