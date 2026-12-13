@@ -209,6 +209,12 @@ fn langid_maps_to_ui_language() {
     assert_eq!(lang_of_langid(0x0804), Lang::Zh); // zh-CN
     assert_eq!(lang_of_langid(0x0409), Lang::En);
     assert_eq!(lang_of_langid(0x0405), Lang::Cs); // cs-CZ
+    assert_eq!(lang_of_langid(0x0C0A), Lang::Es); // es-ES
+    assert_eq!(lang_of_langid(0x0407), Lang::De); // de-DE
+    assert_eq!(lang_of_langid(0x040C), Lang::Fr); // fr-FR
+    assert_eq!(lang_of_langid(0x041F), Lang::Tr); // tr-TR
+    assert_eq!(lang_of_langid(0x0404), Lang::ZhTw); // zh-TW
+    assert_eq!(lang_of_langid(0x0C04), Lang::ZhTw); // zh-HK
 }
 
 fn now_ms() -> u64 {
