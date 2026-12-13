@@ -1342,6 +1342,26 @@ unsafe fn lnk_target(lnk: &[u16]) -> String {
     .unwrap_or_default()
 }
 
+/// Like `lnk_icon`, but takes an explicit pixel size (safe from background threads) and only resolves `lnk_target`
+/// via COM if `item_icon` returns null.
+unsafe fn lnk_icon_at(lnk: &[u16], px: i32) -> HICON {
+    let ic = item_icon(&resolve_cmd(&wstr_of(lnk)), px);
+    if !ic.is_null() {
+        return ic;
+    }
+    let target = lnk_target(lnk);
+    let mut icon: HICON = null_mut();
+    if !target.is_empty() {
+        ExtractIconExW(wide(&target).as_ptr(), 0, null_mut(), &mut icon, 1);
+    }
+    if icon.is_null() {
+        let mut sfi: SHFILEINFOW = zeroed();
+        SHGetFileInfoW(lnk.as_ptr(), 0, &mut sfi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_SMALLICON);
+        icon = sfi.hIcon;
+    }
+    icon
+}
+
 /// The target's own icon: SHGetFileInfo on the .lnk adds the shortcut arrow, so that is only the fallback.
 unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
     let ic = item_icon(&resolve_cmd(&wstr_of(lnk)), icon_px());
@@ -1404,6 +1424,7 @@ unsafe fn reload_icons() {
         }
         icons.clear();
     });
+    fly::clear_icons();
     refresh_buttons();
 }
 

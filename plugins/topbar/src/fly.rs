@@ -1,10 +1,10 @@
 // Own flyouts instead of the stock Windows ones: Start (search + all apps + power), Wi-Fi, volume, battery
 // (+ brightness), calendar. One popup window; what it shows depends on `Kind`.
 use super::*;
-use std::sync::Mutex;
-use std::{
-    collections::HashMap,
-    sync::atomic::{AtomicI32, Ordering::Relaxed},
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{
+    Condvar, Mutex, OnceLock,
+    atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, Ordering::{Acquire, Relaxed, Release}},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -108,10 +108,103 @@ fn phy_name(t: i32) -> &'static str {
     }
 }
 
-static APPS: Mutex<Vec<(String, Vec<u16>)>> = Mutex::new(Vec::new()); // Start menu shortcuts: (name, .lnk path)
-pub static PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // `--preview`: stays open without focus
+#[derive(Clone)]
+struct AppEntry {
+    name: String,
+    lower: String,
+    initials: String,
+    path: Vec<u16>,
+    path_str: String,
+    is_store: bool,
+    is_group: bool,
+    loose: bool,
+}
+
+impl AppEntry {
+    fn new(name: String, path: Vec<u16>, loose: bool) -> Self {
+        let lower = name.to_lowercase();
+        let initials: String = lower.split(|c: char| !c.is_alphanumeric()).filter_map(|w| w.chars().next()).collect();
+        let path_str = wstr(&path);
+        let is_store = path_str.starts_with("shell:");
+        let is_group = path_str.starts_with(GROUP);
+        Self { name, lower, initials, path, path_str, is_store, is_group, loose }
+    }
+}
+
+static APPS: Mutex<Vec<AppEntry>> = Mutex::new(Vec::new()); // Start menu shortcuts + precomputed search keys
+static APPS_GEN: AtomicU64 = AtomicU64::new(0);
+static LAST_APPS_LOAD: AtomicU64 = AtomicU64::new(0);
+static APPS_LOADING: AtomicBool = AtomicBool::new(false);
+static START_HW: AtomicIsize = AtomicIsize::new(0); // current open Start HWND for background worker notifications
+static ICON_PX_ATOM: AtomicI32 = AtomicI32::new(24);
+pub static PREVIEW: AtomicBool = AtomicBool::new(false); // `--preview`: stays open without focus
 static BRIGHT: AtomicI32 = AtomicI32::new(-1); // -1 = no controllable display (desktop PC)
 const ROWS: usize = 10;
+const WM_APP_ICON: u32 = WM_APP + 20;
+const WM_APP_APPS: u32 = WM_APP + 21;
+const ICON_CACHE_CAP: usize = 256;
+
+struct IconQueue {
+    fifo: VecDeque<(Vec<u16>, i32)>,
+    queued: HashSet<Vec<u16>>,
+}
+
+static ICON_WORK: OnceLock<(Mutex<IconQueue>, Condvar)> = OnceLock::new();
+static ICON_DONE: Mutex<Vec<(Vec<u16>, isize)>> = Mutex::new(Vec::new());
+static ICON_POSTED: AtomicBool = AtomicBool::new(false);
+
+fn icon_worker() -> &'static (Mutex<IconQueue>, Condvar) {
+    ICON_WORK.get_or_init(|| {
+        let pair = (Mutex::new(IconQueue { fifo: VecDeque::new(), queued: HashSet::new() }), Condvar::new());
+        std::thread::spawn(|| unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let (lock, cvar) = ICON_WORK.get().unwrap();
+            loop {
+                let item = {
+                    let mut q = lock.lock().unwrap();
+                    while q.fifo.is_empty() {
+                        q = cvar.wait(q).unwrap();
+                    }
+                    let it = q.fifo.pop_front().unwrap();
+                    q.queued.remove(&it.0);
+                    it
+                };
+                let ic = lnk_icon_at(&item.0, item.1);
+                ICON_DONE.lock().unwrap().push((item.0, ic as isize));
+                let hw = START_HW.load(Relaxed);
+                if hw != 0 && !ICON_POSTED.swap(true, Release) {
+                    PostMessageW(hw as HWND, WM_APP_ICON, 0, 0);
+                }
+            }
+        });
+        pair
+    })
+}
+
+fn enqueue_icon(path: Vec<u16>, px: i32) {
+    let (lock, cvar) = icon_worker();
+    let mut q = lock.lock().unwrap();
+    if q.queued.insert(path.clone()) {
+        q.fifo.push_back((path, px));
+        cvar.notify_one();
+    }
+}
+
+/// Clears cached Start icons (e.g. when the user changes icon size) so they reload at the new size.
+pub unsafe fn clear_icons() {
+    ICONS.with_borrow_mut(|m| {
+        for (_, ic) in m.drain() {
+            if !ic.is_null() {
+                DestroyIcon(ic);
+            }
+        }
+    });
+    for (_, ic) in ICON_DONE.lock().unwrap().drain(..) {
+        if ic != 0 {
+            DestroyIcon(ic as HICON);
+        }
+    }
+}
 /// The app list starts under the store banner, or in its place (#352).
 fn list_y() -> i32 { if crate::opt(crate::Opt::NoStore) != 0 { 66 } else { 128 } }
 /// Start's height below its app list: the gap and the power buttons.
@@ -142,6 +235,10 @@ thread_local! {
     static CONNECTING: RefCell<Option<(String, u64)>> = const { RefCell::new(None) }; // the network being joined and since when: its row animates
     static CTX: RefCell<Option<(String, i32, i32, u64)>> = const { RefCell::new(None) }; // Wi-Fi right-click menu: network (by name: the list reorders), x, y (px), opened at
     static QUERY: RefCell<String> = const { RefCell::new(String::new()) };
+    static QUERY_GEN: Cell<u64> = const { Cell::new(0) };
+    static PINNED_GEN: Cell<u64> = const { Cell::new(0) };
+    static OPEN_GROUP_GEN: Cell<u64> = const { Cell::new(0) };
+    static FILTER_CACHE: RefCell<Option<((u64, u64, u64, u64), Vec<usize>)>> = const { RefCell::new(None) };
     static SCROLL: Cell<usize> = const { Cell::new(0) };
     static SELALL: Cell<bool> = const { Cell::new(false) }; // Ctrl+A in the search: the next key replaces the query
     static ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // by path: the app list is reloaded and reordered
@@ -197,17 +294,21 @@ fn weekday_initials() -> [&'static str; 7] {
 
 // ---------- data ----------
 
-/// Background: collects the Start menu shortcuts once.
+/// Background: collects the Start menu shortcuts and precomputes search keys.
 pub fn load_apps() {
-    fn walk(dir: &std::path::Path, depth: u8, out: &mut Vec<(String, Vec<u16>)>) {
+    if APPS_LOADING.swap(true, Acquire) {
+        return;
+    }
+    fn walk(dir: &std::path::Path, depth: u8, out: &mut Vec<AppEntry>) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
             if p.is_dir() && depth < 4 {
                 walk(&p, depth + 1, out);
             } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
                 let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
-                if !name.to_lowercase().contains("uninstall") {
-                    out.push((name, wide(&p.to_string_lossy())));
+                let entry = AppEntry::new(name, wide(&p.to_string_lossy()), false);
+                if !entry.lower.contains("uninstall") {
+                    out.push(entry);
                 }
             }
         }
@@ -219,11 +320,14 @@ pub fn load_apps() {
         }
     }
     // Store apps (Settings, Calculator, Terminal, Photos...) have no .lnk: the shell's Apps folder lists them
-    let have: std::collections::HashSet<String> = v.iter().map(|a| a.0.to_lowercase()).collect();
+    let have: HashSet<String> = v.iter().map(|a| a.lower.clone()).collect();
     for (name, id) in apps_folder() {
-        let ok = id.contains('!') || id.to_lowercase().ends_with(".exe") || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
-        if ok && !have.contains(&name.to_lowercase()) && !name.to_lowercase().contains("uninstall") {
-            v.push((name, wide(&format!(r"shell:AppsFolder\{id}"))));
+        let ok = id.contains('!') || (id.len() >= 4 && id[id.len() - 4..].eq_ignore_ascii_case(".exe")) || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
+        if ok {
+            let entry = AppEntry::new(name, wide(&format!(r"shell:AppsFolder\{id}")), false);
+            if !have.contains(&entry.lower) && !entry.lower.contains("uninstall") {
+                v.push(entry);
+            }
         }
     }
     // the classic panels Windows' own search finds and neither list above has (#307)
@@ -235,16 +339,36 @@ pub fn load_apps() {
         (t!("Сетевые подключения", "Network Connections", ja: "ネットワーク接続", pt: "Conexões de Rede", zh: "网络连接", es: "Conexiones de red", de: "Netzwerkverbindungen", fr: "Connexions réseau", tr: "Ağ Bağlantıları", tw: "網路連線"), "ncpa.cpl"),
         (t!("Свойства системы", "System Properties", ja: "システムのプロパティ", pt: "Propriedades do Sistema", zh: "系统属性", es: "Propiedades del sistema", de: "Systemeigenschaften", fr: "Propriétés système", tr: "Sistem Özellikleri", tw: "系統內容"), "sysdm.cpl"),
     ] {
-        v.push((name.to_string(), wide(&format!(r"{sys}\System32\{file}"))));
+        v.push(AppEntry::new(name.to_string(), wide(&format!(r"{sys}\System32\{file}")), false));
     }
-    v.sort_by_key(|a| a.0.to_lowercase());
-    v.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
+    v.sort_unstable_by(|a, b| a.lower.cmp(&b.lower));
+    v.dedup_by(|a, b| a.lower == b.lower);
     // a row for every Start menu folder with several apps in it (#273): "group:<folder>" opens and closes it
     let mut count = std::collections::BTreeMap::<String, u32>::new();
-    v.iter().filter_map(|a| group_of(&wstr(&a.1)).map(str::to_string)).for_each(|g| *count.entry(g).or_default() += 1);
-    v.extend(count.into_iter().filter(|c| c.1 > 1).map(|(g, _)| { let id = wide(&format!("{GROUP}{g}")); (g, id) }));
-    v.sort_by_key(|a| a.0.to_lowercase());
+    v.iter().filter_map(|a| group_of(&a.path_str).map(str::to_string)).for_each(|g| *count.entry(g).or_default() += 1);
+    v.extend(count.into_iter().filter(|c| c.1 > 1).map(|(g, _)| { let id = wide(&format!("{GROUP}{g}")); AppEntry::new(g, id, false) }));
+    v.sort_unstable_by(|a, b| a.lower.cmp(&b.lower));
+    // Pre-warm icons for the first visible rows so opening Start shows icons immediately with zero UI stutter.
+    let px = ICON_PX_ATOM.load(Relaxed).max(16);
+    let warm: Vec<Vec<u16>> = {
+        let pinned = PINNED.lock().unwrap();
+        if pinned.is_empty() {
+            v.iter().filter(|a| !a.is_group).take(ROWS).map(|a| a.path.clone()).collect()
+        } else {
+            pinned.iter().take(ROWS).map(|p| wide(p)).collect()
+        }
+    };
     *APPS.lock().unwrap() = v;
+    APPS_GEN.fetch_add(1, Release);
+    LAST_APPS_LOAD.store(unsafe { now_ms() }, Relaxed);
+    APPS_LOADING.store(false, Release);
+    for path in warm {
+        enqueue_icon(path, px);
+    }
+    let hw = START_HW.load(Relaxed);
+    if hw != 0 {
+        unsafe { PostMessageW(hw as HWND, WM_APP_APPS, 0, 0) };
+    }
 }
 
 const GROUP: &str = "group:";
@@ -306,34 +430,44 @@ pub fn apps_folder() -> Vec<(String, String)> {
     out
 }
 
-const EN_KEYS: &str = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`";
-const RU_KEYS: &str = "йцукенгшщзхъфывапролджэячсмитьбюё";
+const EN_CHARS: [char; 33] = [
+    'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '`',
+];
+const RU_CHARS: [char; 33] = [
+    'й', 'ц', 'у', 'к', 'е', 'н', 'г', 'ш', 'щ', 'з', 'х', 'ъ', 'ф', 'ы', 'в', 'а', 'п', 'р', 'о', 'л', 'д', 'ж', 'э', 'я', 'ч', 'с', 'м', 'и', 'т', 'ь', 'б', 'ю', 'ё',
+];
 
 /// The same keys typed in the other layout: "сркщьу" -> "chrome", "ntktuhfv" -> "телеграм".
 fn flip_layout(q: &str) -> String {
-    let (en, ru): (Vec<char>, Vec<char>) = (EN_KEYS.chars().collect(), RU_KEYS.chars().collect());
-    q.chars().map(|c| en.iter().position(|&x| x == c).map(|i| ru[i]).or_else(|| ru.iter().position(|&x| x == c).map(|i| en[i])).unwrap_or(c)).collect()
+    q.chars()
+        .map(|c| EN_CHARS.iter().position(|&x| x == c).map(|i| RU_CHARS[i]).or_else(|| RU_CHARS.iter().position(|&x| x == c).map(|i| EN_CHARS[i])).unwrap_or(c))
+        .collect()
 }
 
-/// How well an app name matches the query (both lower-case): 0 the name starts with it, 1 a word does, 2 the word
-/// initials do ("vsc" = Visual Studio Code), 3 it is somewhere inside; None = no match.
-fn score(name: &str, q: &str) -> Option<u8> {
+/// Zero-allocation scorer on precomputed lowercase name and word initials.
+fn score_pre(lower: &str, initials: &str, q: &str, q_chars: usize) -> Option<u8> {
     if q.is_empty() {
         return None;
     }
-    let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let initials: String = words.iter().filter_map(|w| w.chars().next()).collect();
-    if name.starts_with(q) {
+    if lower.starts_with(q) {
         Some(0)
-    } else if words.iter().any(|w| w.starts_with(q)) {
+    } else if lower.split(|c: char| !c.is_alphanumeric()).any(|w| !w.is_empty() && w.starts_with(q)) {
         Some(1)
-    } else if q.chars().count() >= 2 && initials.starts_with(q) {
+    } else if q_chars >= 2 && initials.starts_with(q) {
         Some(2)
-    } else if name.contains(q) {
+    } else if lower.contains(q) {
         Some(3)
     } else {
         None
     }
+}
+
+/// How well an app name matches the query (both lower-case): 0 the name starts with it, 1 a word does, 2 the word
+/// initials do ("vsc" = Visual Studio Code), 3 it is somewhere inside; None = no match.
+#[cfg_attr(not(test), allow(dead_code))]
+fn score(name: &str, q: &str) -> Option<u8> {
+    let initials: String = name.split(|c: char| !c.is_alphanumeric()).filter_map(|w| w.chars().next()).collect();
+    score_pre(name, &initials, q, q.chars().count())
 }
 
 // ---------- apps pinned to the Start panel (empty at first; added from right-click menus) ----------
@@ -345,7 +479,12 @@ fn pin_file() -> PathBuf {
 }
 
 fn pinned_load() {
-    *PINNED.lock().unwrap() = std::fs::read_to_string(pin_file()).map(|s| s.lines().filter(|l| !l.is_empty()).map(str::to_string).collect()).unwrap_or_default();
+    let next: Vec<String> = std::fs::read_to_string(pin_file()).map(|s| s.lines().filter(|l| !l.is_empty()).map(str::to_string).collect()).unwrap_or_default();
+    let mut g = PINNED.lock().unwrap();
+    if *g != next {
+        *g = next;
+        PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
+    }
 }
 
 fn wstr(w: &[u16]) -> String {
@@ -410,83 +549,144 @@ pub fn start_toggle(path: &str) {
         Some(i) => drop(p.remove(i)),
         None => p.push(path.to_string()),
     }
+    PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
     let _ = std::fs::write(pin_file(), p.join("\n"));
 }
 
-static EXE_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static EXE_GEN: AtomicU64 = AtomicU64::new(0);
+static LOOSE_WORK: OnceLock<(Mutex<Option<(u64, String, isize)>>, Condvar)> = OnceLock::new();
+
+fn loose_worker() -> &'static (Mutex<Option<(u64, String, isize)>>, Condvar) {
+    LOOSE_WORK.get_or_init(|| {
+        let pair = (Mutex::new(None), Condvar::new());
+        std::thread::spawn(|| {
+            let rs = PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join(r"rs-search\rs.exe");
+            let (lock, cvar) = LOOSE_WORK.get().unwrap();
+            let mut last_done = 0u64;
+            loop {
+                let (gen_, q, hw) = {
+                    let mut g = lock.lock().unwrap();
+                    loop {
+                        if let Some((gn, ref qs, h)) = *g {
+                            if gn != last_done {
+                                break (gn, qs.clone(), h);
+                            }
+                        }
+                        g = cvar.wait(g).unwrap();
+                    }
+                };
+                // Debounce 150ms: if another keystroke arrives during the wait, wake up and restart on the newer query.
+                let (g, _) = cvar.wait_timeout_while(lock.lock().unwrap(), std::time::Duration::from_millis(150), |req| {
+                    req.as_ref().is_none_or(|(gn, ..)| *gn == gen_)
+                }).unwrap();
+                if g.as_ref().is_some_and(|(gn, ..)| *gn != gen_) {
+                    continue;
+                }
+                drop(g);
+                last_done = gen_;
+                if q.chars().count() < 2 || !rs.is_file() {
+                    continue;
+                }
+                // straight to the service's pipe: no rs.exe process per query (and no full disk scan when the service is down)
+                let found = winrust_common::search::ask_all(&q);
+                if EXE_GEN.load(Relaxed) != gen_ {
+                    continue;
+                }
+                let mut apps = APPS.lock().unwrap();
+                apps.retain(|a| !a.loose);
+                let mut added = false;
+                for line in found.iter().filter(|l| l.len() >= 4 && l[l.len() - 4..].eq_ignore_ascii_case(".exe")).take(12) {
+                    let w = wide(line);
+                    if apps.iter().any(|a| a.path == w) {
+                        continue;
+                    }
+                    let name = std::path::Path::new(line).file_stem().unwrap_or_default().to_string_lossy().to_string();
+                    apps.push(AppEntry::new(name, w, true));
+                    added = true;
+                }
+                drop(apps);
+                if added {
+                    APPS_GEN.fetch_add(1, Release);
+                    if START_HW.load(Relaxed) == hw {
+                        unsafe { PostMessageW(hw as HWND, WM_APP_APPS, 0, 0) };
+                    }
+                }
+            }
+        });
+        pair
+    })
+}
 
 /// Programs that have no Start menu shortcut (a loose loliland.exe): asks rust-search for .exe files matching what is typed
-/// and adds them to the app list, where the normal ranking picks them up. Debounced; the panel repaints when they arrive.
+/// and adds them to the app list, where the normal ranking picks them up. Debounced on a single worker thread; never blocks UI.
 fn find_loose_exes(hw: HWND) {
     let q = QUERY.with_borrow(|q| q.trim().to_string());
     let gen_ = EXE_GEN.fetch_add(1, Relaxed) + 1;
-    let rs = PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join(r"rs-search\rs.exe");
-    if q.chars().count() < 2 || !rs.is_file() {
+    if q.chars().count() < 2 {
         return;
     }
-    let hw = hw as isize;
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        if EXE_GEN.load(Relaxed) != gen_ {
-            return; // typed on: a newer search is coming
-        }
-        // straight to the service's pipe: no rs.exe process per query (and no full disk scan when the service is down)
-        let found = winrust_common::search::ask_all(&q);
-        let mut apps = APPS.lock().unwrap();
-        let mut added = false;
-        for line in found.iter().filter(|l| l.to_lowercase().ends_with(".exe")).take(12) {
-            let w = wide(line);
-            if apps.iter().any(|a| a.1 == w) {
-                continue;
-            }
-            let name = std::path::Path::new(line).file_stem().unwrap_or_default().to_string_lossy().to_string();
-            apps.push((name, w));
-            added = true;
-        }
-        drop(apps);
-        if added {
-            unsafe { InvalidateRect(hw as HWND, null(), 0) };
-        }
-    });
+    let (lock, cvar) = loose_worker();
+    *lock.lock().unwrap() = Some((gen_, q, hw as isize));
+    cvar.notify_one();
 }
 
 fn filtered() -> Vec<usize> {
+    let key = (QUERY_GEN.get(), APPS_GEN.load(Acquire), PINNED_GEN.get(), OPEN_GROUP_GEN.get());
+    if let Some(cached) = FILTER_CACHE.with_borrow(|c| c.as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone())) {
+        return cached;
+    }
     let q = QUERY.with_borrow(|q| q.to_lowercase());
     let mut apps = APPS.lock().unwrap();
-    if q.is_empty() {
+    let res: Vec<usize> = if q.is_empty() {
         let pinned = PINNED.lock().unwrap();
-        // nothing pinned yet: every app, like Windows' "All apps" (an empty Start read as "no apps found", #72)
         // nothing typed: what the user pinned (an app that is not a Start menu shortcut joins the list on demand), then the
         // rest, so one pinned app does not hide all the others (#273)
         let v: Vec<usize> = pinned
             .iter()
             .map(|p| {
                 let w = wide(p);
-                apps.iter().position(|a| a.1 == w).unwrap_or_else(|| {
+                apps.iter().position(|a| a.path == w).unwrap_or_else(|| {
                     let stem = std::path::Path::new(p).file_stem().unwrap_or_default().to_string_lossy().to_string();
                     let name: String = stem.chars().take(1).flat_map(char::to_uppercase).chain(stem.chars().skip(1)).collect();
-                    apps.push((name, w));
+                    apps.push(AppEntry::new(name, w, false));
                     apps.len() - 1
                 })
             })
             .collect();
-        let paths: Vec<String> = apps.iter().map(|a| wstr(&a.1)).collect();
-        return grouped(&paths, v, &OPEN_GROUP.lock().unwrap());
-    }
-    // typed in the wrong layout: those matches come after the direct ones
-    let fq = flip_layout(&q);
-    let mut v: Vec<(u8, u32, usize)> = apps
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| !wstr(&a.1).starts_with(GROUP))
-        .filter_map(|(i, a)| {
-            let n = a.0.to_lowercase();
-            let s = score(&n, &q).or_else(|| score(&n, &fq).map(|s| s + 4))?;
-            Some((s, u32::MAX - uses(&n), i))
-        })
-        .collect();
-    v.sort_unstable(); // best match, then most launched, then alphabetical (the list is sorted by name)
-    v.into_iter().map(|x| x.2).collect()
+        let paths: Vec<String> = apps.iter().map(|a| a.path_str.clone()).collect();
+        grouped(&paths, v, &OPEN_GROUP.lock().unwrap())
+    } else {
+        // typed in the wrong layout: those matches come after the direct ones
+        let fq = flip_layout(&q);
+        let q_chars = q.chars().count();
+        let fq_chars = fq.chars().count();
+        let same_layout = fq == q;
+        let mut usage_guard = USAGE.lock().unwrap();
+        let usage_map = usage_guard.get_or_insert_with(|| {
+            std::fs::read_to_string(appdata_file("topbar-usage.txt"))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| l.rsplit_once('\t'))
+                .filter_map(|(k, n)| Some((k.to_string(), n.parse().ok()?)))
+                .collect()
+        });
+        let mut v: Vec<(u8, u32, usize)> = apps
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| !a.is_group)
+            .filter_map(|(i, a)| {
+                let s = score_pre(&a.lower, &a.initials, &q, q_chars)
+                    .or_else(|| if same_layout { None } else { score_pre(&a.lower, &a.initials, &fq, fq_chars).map(|s| s + 4) })?;
+                let u = usage_map.get(&a.lower).copied().unwrap_or(0);
+                Some((s, u32::MAX - u, i))
+            })
+            .collect();
+        drop(usage_guard);
+        v.sort_unstable(); // best match, then most launched, then alphabetical (the list is sorted by name)
+        v.into_iter().map(|x| x.2).collect()
+    };
+    FILTER_CACHE.set(Some((key, res.clone())));
+    res
 }
 
 /// The built-in panel through the video driver (`\\.\LCD`, what Windows' own slider talks to): needs no admin rights and no
@@ -1151,6 +1351,7 @@ pub fn context_menu(x: i32) {
 pub fn close() {
     let h = FH.replace(null_mut());
     FLY.set(None);
+    START_HW.store(0, Relaxed);
     if h.is_null() {
         return;
     }
@@ -1260,6 +1461,7 @@ pub fn toggle(k: Kind) {
         HV.with_borrow_mut(|m| m.retain(|k, _| *k < 1_000_000)); // flyout keys are >= 1_000_000: no stale glow from the last panel
         CTX.set(None);
         QUERY.set(String::new());
+        QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
         SELALL.set(false);
         SCROLL.set(0);
         SEL.set(0);
@@ -1267,6 +1469,7 @@ pub fn toggle(k: Kind) {
         NOTE.set(String::new());
         CONFIRM.set(-1);
         OVER.set(None);
+        ICON_PX_ATOM.store(icon_px(), Relaxed);
         let mut t: SYSTEMTIME = zeroed();
         GetLocalTime(&mut t);
         CAL.set((t.wYear as i32, t.wMonth as i32));
@@ -1284,7 +1487,11 @@ pub fn toggle(k: Kind) {
             Kind::Cal => crate::notif::refresh(),
             Kind::Start => {
                 pinned_load(); // the search card (rs-launcher) can add to this list from another process
-                std::thread::spawn(load_apps); // apps installed since the last open show up (the panel repaints every second)
+                let empty = APPS.lock().unwrap().is_empty();
+                let stale = now_ms().saturating_sub(LAST_APPS_LOAD.load(Relaxed)) >= 60_000;
+                if empty || stale {
+                    std::thread::spawn(load_apps); // refresh at most once a minute, never blocking Start open
+                }
             }
             _ => {}
         }
@@ -1308,6 +1515,8 @@ pub fn toggle(k: Kind) {
             for m in [WM_DROPFILES, 0x49 /* WM_COPYGLOBALDATA */, WM_COPYDATA] {
                 ChangeWindowMessageFilterEx(hw, m, MSGFLT_ALLOW, null_mut());
             }
+            START_HW.store(hw as isize, Relaxed);
+            drain_ready_icons(); // absorb any icons pre-warmed at startup before the first paint
         }
         FIN.set((x, fy));
         T0.set(now_ms());
@@ -1320,7 +1529,9 @@ pub fn toggle(k: Kind) {
             RedrawWindow(hw, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
         }
         force_fg(hw);
-        SetTimer(hw, 1, 1000, None);
+        if matches!(k, Kind::Quick | Kind::Wifi | Kind::Cal) {
+            SetTimer(hw, 1, 1000, None);
+        }
         SetTimer(hw, 3, 15, None);
     }
 }
@@ -1352,22 +1563,23 @@ unsafe fn wifi_radio_wlan(on: bool) {
 /// Starts the i-th app of the filtered Start list and counts the launch (search ranks by it). false = no such row.
 unsafe fn launch(i: usize) -> bool {
     let Some(app) = filtered().get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).cloned()) else { return false };
-    if let Some(g) = wstr(&app.1).strip_prefix(GROUP) {
+    if let Some(g) = app.path_str.strip_prefix(GROUP) {
         let mut open = OPEN_GROUP.lock().unwrap();
         *open = if *open == g { String::new() } else { g.to_string() };
+        OPEN_GROUP_GEN.set(OPEN_GROUP_GEN.get().wrapping_add(1));
         InvalidateRect(FH.get(), null(), 0);
         return false; // the panel stays
     }
-    if wstr(&app.1).starts_with("shell:") {
-        bump_name(&app.0); // open() counts only .lnk files
+    if app.is_store {
+        bump_name(&app.name); // open() counts only .lnk files
     }
-    open(&app.1);
+    open(&app.path);
     true
 }
 
 /// Right-click menu of a Start app: open, open as administrator, show the shortcut's folder.
 unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
-    let Some(lnk) = filtered().get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).map(|a| a.1.clone())) else { return };
+    let Some(lnk) = filtered().get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).map(|a| a.path.clone())) else { return };
     let m = CreatePopupMenu();
     let path = wstr(&lnk);
     if path.starts_with(GROUP) {
@@ -1655,6 +1867,34 @@ unsafe fn surface(dc: HDC, rc: RECT, base: u32, rad: i32) {
 
 fn inset(rc: RECT, d: i32) -> RECT {
     RECT { left: rc.left + d, top: rc.top + d, right: rc.right - d, bottom: rc.bottom - d }
+}
+
+unsafe fn drain_ready_icons() -> bool {
+    let ready: Vec<(Vec<u16>, isize)> = {
+        let mut g = ICON_DONE.lock().unwrap();
+        if g.is_empty() {
+            return false;
+        }
+        std::mem::take(&mut *g)
+    };
+    ICONS.with_borrow_mut(|m| {
+        if m.len() + ready.len() > ICON_CACHE_CAP {
+            for (_, ic) in m.drain() {
+                if !ic.is_null() {
+                    DestroyIcon(ic);
+                }
+            }
+        }
+        for (path, raw) in ready {
+            let ic = raw as HICON;
+            if let Some(old) = m.insert(path, ic) {
+                if !old.is_null() && old != ic {
+                    DestroyIcon(old);
+                }
+            }
+        }
+    });
+    true
 }
 
 unsafe fn paint(hw: HWND, k: Kind) {
@@ -2187,7 +2427,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         // the row that was just pinned pulses in the accent colour for a moment
                         let pulse = JUST.with_borrow(|j| {
                             let age = now_ms().saturating_sub(j.1) as f32 / 1200.0;
-                            if age < 1.0 && !j.0.is_empty() && app.1 == wide(&j.0) { (1.0 - age) * (1.0 - age) } else { 0.0 }
+                            if age < 1.0 && !j.0.is_empty() && app.path == wide(&j.0) { (1.0 - age) * (1.0 - age) } else { 0.0 }
                         });
                         let sel = i == SEL.get(); // what Enter opens
                         if pulse > 0.0 || sel {
@@ -2198,25 +2438,30 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         if sel {
                             fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
                         }
-                        let ic = ICONS.with_borrow_mut(|m| {
-                            *m.entry(app.1.clone()).or_insert_with(|| {
-                                let t = lnk_target(&app.1);
-                                lnk_icon(&app.1, &t)
-                            })
-                        });
-                        let id = wstr(&app.1);
-                        let folder = id.strip_prefix(GROUP);
+                        let folder = app.path_str.strip_prefix(GROUP);
                         if folder.is_some() {
                             SelectObject(dc, f_glyph);
                             text(dc, if folder == Some(OPEN_GROUP.lock().unwrap().as_str()) { "\u{E70D}" } else { "\u{E8B7}" }, RECT { left: rc.left + sc(8), right: rc.left + sc(44), ..*rc }, pal().accent, DT_CENTER);
                             SelectObject(dc, f_txt);
-                        } else if !ic.is_null() {
-                            DrawIconEx(dc, rc.left + sc(13), (rc.top + rc.bottom - icon_px()) / 2, ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL); // at its loaded size: no stretching
+                        } else {
+                            // Never extract icons synchronously in WM_PAINT: queue missing ones to the background worker.
+                            let px = icon_px();
+                            let ic = ICONS.with_borrow_mut(|m| {
+                                if let Some(&ic) = m.get(&app.path) {
+                                    ic
+                                } else {
+                                    m.insert(app.path.clone(), null_mut());
+                                    enqueue_icon(app.path.clone(), px);
+                                    null_mut()
+                                }
+                            });
+                            if !ic.is_null() {
+                                DrawIconEx(dc, rc.left + sc(13), (rc.top + rc.bottom - px) / 2, ic, px, px, 0, null_mut(), DI_NORMAL); // at its loaded size: no stretching
+                            }
                         }
-                        let store = wstr(&app.1).starts_with("shell:");
-                        text(dc, &app.0, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);
+                        text(dc, &app.name, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);
                         SelectObject(dc, f_small);
-                        let kind = if sel && !q.is_empty() { "Enter ↵" } else if store { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用", es: "Aplicación", fr: "Application", tr: "Uygulama", tw: "應用程式") } else { "" };
+                        let kind = if sel && !q.is_empty() { "Enter ↵" } else if app.is_store { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用", es: "Aplicación", fr: "Application", tr: "Uygulama", tw: "應用程式") } else { "" };
                         text(dc, kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
                         SelectObject(dc, f_txt);
                     }
@@ -2272,6 +2517,15 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
     match msg {
         WM_PAINT => paint(hw, k),
         WM_ERASEBKGND => return 1,
+        WM_APP_ICON => {
+            ICON_POSTED.store(false, Release);
+            if drain_ready_icons() {
+                InvalidateRect(hw, null(), 0);
+            }
+        }
+        WM_APP_APPS => {
+            InvalidateRect(hw, null(), 0);
+        }
         WM_ACTIVATE if wp & 0xffff == 0 && !PREVIEW.load(Relaxed) => {
             // A file drag that began elsewhere (desktop icon, folder window) deactivates this panel with the button still
             // down: keep Start open so the drop can land on it, and close once the button is up (timer 6).
@@ -2425,6 +2679,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     PASS.set(None);
                 } else if k == Kind::Start && QUERY.with_borrow(|q| !q.is_empty()) {
                     QUERY.set(String::new()); // Esc clears the search first, the next one closes
+                    QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
                     SCROLL.set(0);
                     SEL.set(0);
                 } else {
@@ -2468,6 +2723,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                         return 0;
                     }
                 } else {
+                    let mut changed = false;
                     QUERY.with_borrow_mut(|q| {
                         let all = SELALL.replace(false);
                         if c == 1 {
@@ -2475,16 +2731,22 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                         } else if c == 127 {
                             // Ctrl+Backspace: the last word
                             if all { q.clear() } else { let t = q.trim_end().len(); q.truncate(q[..t].rfind(' ').map_or(0, |i| i + 1)); }
+                            changed = true;
                         } else if c == 8 {
                             if all { q.clear() } else { q.pop(); }
+                            changed = true;
                         } else if let Some(ch) = char::from_u32(c).filter(|_| c >= 32) {
                             if all { q.clear() }
                             q.push(ch);
+                            changed = true;
                         }
                     });
-                    SCROLL.set(0);
-                    SEL.set(0);
-                    find_loose_exes(hw);
+                    if changed {
+                        QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
+                        SCROLL.set(0);
+                        SEL.set(0);
+                        find_loose_exes(hw);
+                    }
                 }
             }
             InvalidateRect(hw, null(), 0);
