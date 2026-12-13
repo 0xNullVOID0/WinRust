@@ -1551,13 +1551,3 @@ mod tests {
     }
 }
 
-/// The Run box straight from shell32: the shell: link needs Explorer as the shell (#354).
-fn run_dialog() {
-    #[link(name = "shell32", kind = "raw-dylib")]
-    unsafe extern "system" {
-        #[link_ordinal(61)]
-        fn RunFileDlg(owner: *mut u8, icon: *mut u8, dir: *const u16, title: *const u16, prompt: *const u16, flags: u32);
-    }
-    use std::ptr::{null, null_mut};
-    unsafe { RunFileDlg(null_mut(), null_mut(), null(), null(), null(), 0) }
-}
