@@ -67,6 +67,9 @@ fn sweep() {
 
 /// `autoupdate`: one check. Each file is on its own: a failed download leaves the others updated and itself as it was.
 pub(crate) fn autoupdate() -> Result<String, String> {
+    if !autoupdate_enabled() {
+        return Ok(t!("автообновление отключено", "autoupdate: disabled", ja: "自動更新: 無効", pt: "autoupdate: desativado", zh: "自动更新：已禁用").into());
+    }
     sweep();
     // an older release left WinRust Disk in the real WizTree's folder (#410): move it to its own before anything else
     if wz_old_install() {
@@ -203,6 +206,27 @@ pub(crate) fn updater_sync() {
     }
 }
 
+/// Whether automatic updates are enabled (HKLM\...\Uninstall\WinRust AutoUpdate != 0).
+pub(crate) fn autoupdate_enabled() -> bool {
+    out("reg", &["query", ARP, "/v", "AutoUpdate"]).ok().and_then(|s| i18n::reg::value(&s).map(|(_, d)| d != "0x0" && d != "0")).unwrap_or(true)
+}
+
+/// Turns automatic updates on or off: persists `AutoUpdate` in HKLM and enables or disables the scheduled task.
+pub(crate) fn set_autoupdate(on: bool) -> Result<String, String> {
+    run("reg", &["add", ARP, "/v", "AutoUpdate", "/t", "REG_DWORD", "/d", if on { "1" } else { "0" }, "/f"])?;
+    if on {
+        let _ = enable();
+        let msg = t!("автообновление включено", "automatic updates enabled", ja: "自動更新を有効にしました", pt: "atualizações automáticas ativadas", zh: "已启用自动更新").to_string();
+        log(&format!("autoupdate: {msg}"));
+        Ok(msg)
+    } else {
+        let _ = run("schtasks", &["/change", "/tn", TASK, "/disable"]);
+        let msg = t!("автообновление отключено", "automatic updates disabled", ja: "自動更新を無効にしました", pt: "atualizações automáticas desativadas", zh: "已禁用自动更新").to_string();
+        log(&format!("autoupdate: {msg}"));
+        Ok(msg)
+    }
+}
+
 fn enable() -> Result<(), String> {
     let me = env::current_exe().map_err(|e| e.to_string())?;
     fs::create_dir_all(home()).map_err(|e| e.to_string())?;
@@ -215,6 +239,10 @@ fn enable() -> Result<(), String> {
     let vals = [("DisplayName", "REG_SZ", "WinRust"), ("DisplayVersion", "REG_SZ", env!("CARGO_PKG_VERSION")), ("Publisher", "REG_SZ", "Lemxy"), ("DisplayIcon", "REG_SZ", &exe), ("UninstallString", "REG_SZ", &uninstall), ("NoModify", "REG_DWORD", "1"), ("NoRepair", "REG_DWORD", "1")];
     for (name, kind, data) in vals {
         soft(t!("нет записи в «Установленных приложениях»", "no entry in Installed apps", ja: "インストール済みアプリに登録されませんでした", pt: "sem entrada em Aplicativos instalados", zh: "未添加到“已安装的应用”", es: "no hay entrada en Aplicaciones instaladas", de: "kein Eintrag unter „Installierte Apps“", fr: "aucune entrée dans les applications installées", tr: "Yüklü uygulamalar listesinde kayıt yok", tw: "「已安裝的應用程式」中沒有項目"), run("reg", &["add", ARP, "/v", name, "/t", kind, "/d", data, "/f"]));
+    }
+    if !autoupdate_enabled() {
+        let _ = run("schtasks", &["/change", "/tn", TASK, "/disable"]);
+        return Ok(());
     }
     // SYSTEM: writes Program Files without asking. At boot (after 5 min: the network is up) and daily at a random time.
     let task = format!(

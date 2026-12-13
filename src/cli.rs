@@ -123,6 +123,8 @@ pub(crate) fn cli(args: &[String]) -> i32 {
             Some(i) => uninstall_plugin(i),
         },
         ["autoupdate"] => autoupdate(),
+        ["autoupdate", "on"] => set_autoupdate(true),
+        ["autoupdate", "off"] => set_autoupdate(false),
         ["try", rest @ ..] if rest.len() <= 1 => match minutes(rest.first().copied()) {
             Some(m) => trial(m),
             None => return { say(usage); 2 },

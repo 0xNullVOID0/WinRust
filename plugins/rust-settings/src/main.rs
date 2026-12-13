@@ -46,6 +46,7 @@ use windows_sys::Win32::{
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const STORAGE_SENSE: &str = r"Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy";
 const NT: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+const WINRUST_ARP: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\WinRust";
 
 enum Row {
     /// On when the DWORD equals `on_when`; a missing value counts as `default`.
@@ -103,6 +104,7 @@ enum Op {
     HotName, // asks for the hotspot's network name
     HotPass, // asks for the hotspot's password
     UiLang, // the language of every WinRust program
+    WinRustAutoUpdate, // turns WinRust's scheduled auto-update on/off
 }
 
 /// The languages the drop-down offers, in the order it shows them.
@@ -819,9 +821,66 @@ fn pages() -> Vec<Page> {
                 Row::Info(t!("Выпуск", "Edition", ja: "エディション", pt: "Edição", zh: "发行版", es: "Edición", fr: "Édition", tr: "Sürüm", tw: "發行版本").into(), os_name(&reg("ProductName"), build)),
                 Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本", es: "Versión", tr: "Versiyon", tw: "版本").into(), reg("DisplayVersion")),
                 Row::Info(t!("Сборка", "Build", ja: "ビルド", pt: "Compilação", zh: "内部版本", es: "Compilación", fr: "Numéro de build", tr: "Derleme", tw: "組建").into(), reg("CurrentBuild")),
+                head("WinRust"),
+                Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本", es: "Versión", tr: "Versiyon", tw: "版本").into(), winrust_version()),
+                Row::Switch(t!("Автообновление", "Auto-update", ja: "自動更新", pt: "Atualização automática", zh: "自动更新").into(), winrust_autoupdate_on, Op::WinRustAutoUpdate),
             ],
         },
     ]
+}
+
+fn winrust_home() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into())).join("WinRust")
+}
+
+fn winrust_version() -> String {
+    if let Ok(v) = std::fs::read_to_string(winrust_home().join("version.txt")) {
+        let v = v.trim();
+        if !v.is_empty() {
+            return v.to_string();
+        }
+    }
+    if let Some(v) = sys::string(HKEY_LOCAL_MACHINE, WINRUST_ARP, "DisplayVersion") {
+        let v = v.trim();
+        if !v.is_empty() {
+            return if v.starts_with('v') { v.to_string() } else { format!("v{v}") };
+        }
+    }
+    "-".into()
+}
+
+fn winrust_autoupdate_on() -> Option<bool> {
+    winrust_home().join("WinRust.exe").is_file().then(|| sys::dword(HKEY_LOCAL_MACHINE, WINRUST_ARP, "AutoUpdate") != Some(0))
+}
+
+fn set_winrust_autoupdate(on: bool) {
+    let exe = winrust_home().join("WinRust.exe");
+    if !exe.is_file() {
+        return;
+    }
+    std::thread::spawn(move || {
+        use windows_sys::Win32::{
+            System::Threading::{INFINITE, WaitForSingleObject},
+            UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
+        };
+        let verb = wide("runas");
+        let file = wide(&exe.to_string_lossy());
+        let args = wide(if on { "autoupdate on" } else { "autoupdate off" });
+        let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+        sei.lpVerb = verb.as_ptr();
+        sei.lpFile = file.as_ptr();
+        sei.lpParameters = args.as_ptr();
+        sei.nShow = SW_HIDE;
+        if unsafe { ShellExecuteExW(&mut sei) } != 0 && !sei.hProcess.is_null() {
+            unsafe {
+                WaitForSingleObject(sei.hProcess, INFINITE);
+                CloseHandle(sei.hProcess);
+            }
+        }
+        ping();
+    });
 }
 
 /// `a` -> `b` by `t` (0..1), per channel.
@@ -1425,6 +1484,11 @@ unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
         Op::HotPass => unsafe { open_prompt(_hwnd, Prompt::HotPass) },
         Op::Proxy => unsafe { open_prompt(_hwnd, Prompt::Proxy(false)) },
         Op::Pac => unsafe { open_prompt(_hwnd, Prompt::Proxy(true)) },
+        Op::WinRustAutoUpdate => {
+            if let Some(on) = winrust_autoupdate_on() {
+                set_winrust_autoupdate(!on);
+            }
+        }
         _ => {}
     }
 }
