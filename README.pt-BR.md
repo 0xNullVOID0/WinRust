@@ -208,6 +208,8 @@ De um terminal **com direitos de administrador**:
 ```
 plugin-launcher list
 plugin-launcher install <plugin>... --yes (um ou mais nomes, ou `all` para os componentes padrão; sem --yes só mostra avisos)
+
+O **Modo seguro** instala apenas WinRust Settings, WinRust Disk e Photo Viewer: a Pesquisa do Windows, o Gerenciador de Tarefas e o Explorador ficam como estão, e os componentes já instalados permanecem.
 plugin-launcher update <plugin>|all        (reinstala a partir de payload\ ao lado do exe)
 plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes           (remove tudo)

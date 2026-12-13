@@ -199,6 +199,8 @@ powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 ```
 plugin-launcher list
 plugin-launcher install <plugin>... --yes (一个或多个名字，或者 `all` 表示默认组件；不带 --yes 时只打印警告)
+
+**安全模式**只安装 WinRust Settings、WinRust Disk 和照片查看器：不改动 Windows 搜索、任务管理器和资源管理器，已安装的组件保持不变。
 plugin-launcher update <plugin>|all        (从 exe 旁边的 payload\ 重装)
 plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes           (全部移除)
