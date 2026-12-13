@@ -927,6 +927,7 @@ pub fn nav_init(h: HWND) {
             v.push(NavItem { title: format!("{base} ({letter}:)"), path: PathBuf::from(root), glyph: "\u{EDA2}", cap });
         }
     }
+    v.push(NavItem { title: t!("Подключить сетевой диск…", "Map network drive…", ja: "ネットワーク ドライブの割り当て…", pt: "Mapear unidade de rede…", zh: "映射网络驱动器…").into(), path: PathBuf::from(MAPDRIVE), glyph: "\u{E710}", cap: None });
     for d in wsl_distros() {
         v.push(NavItem { path: PathBuf::from(format!(r"\\wsl.localhost\{d}\")), title: d, glyph: "\u{E756}", cap: None });
     }
@@ -937,6 +938,9 @@ pub fn nav_init(h: HWND) {
 }
 
 pub fn nav_wnd() -> HWND { NAVWND.get() as HWND }
+
+/// Not a folder: the left-pane row that opens the "Map network drive" dialog.
+pub const MAPDRIVE: &str = "::mapdrive";
 
 pub fn nav_path(i: usize) -> Option<PathBuf> {
     NAV.with_borrow(|n| n.get(i).map(|x| x.path.clone()).filter(|p| !p.as_os_str().is_empty()))
