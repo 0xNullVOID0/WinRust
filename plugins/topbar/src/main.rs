@@ -1270,10 +1270,19 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
     let n = GetClassNameW(h, cls.as_mut_ptr(), 32) as usize;
     let ours = String::from_utf16_lossy(&cls[..n]) == "topbar";
     let skipped = SKIP.with_borrow(|s| s.contains(&h));
-    if IsWindowVisible(h) != 0 && GetWindow(h, GW_OWNER).is_null() && cloaked == 0 && !ours && GetWindowTextLengthW(h) > 0 && (ex & WS_EX_TOOLWINDOW == 0 || ex & WS_EX_APPWINDOW != 0) && !skipped {
+    if IsWindowVisible(h) != 0 && GetWindow(h, GW_OWNER).is_null() && cloaked == 0 && !ours && GetWindowTextLengthW(h) > 0 && app_style(ex) && !skipped {
         (*(lp as *mut Vec<HWND>)).push(h);
     }
     1
+}
+
+/// Extended styles of a window that gets a button: not a tool window unless it asks for one (WS_EX_APPWINDOW), and never a
+/// tool window that cannot be activated: that is an overlay (a full-screen layer of a tray app), even with WS_EX_APPWINDOW.
+/// Such apps also call ITaskbarList::DeleteTab (SKIP), but one that did it before the bar started and does not repeat it on
+/// TaskbarCreated is only caught here.
+fn app_style(ex: u32) -> bool {
+    let overlay = ex & WS_EX_TOOLWINDOW != 0 && ex & 0x0800_0000 != 0; // WS_EX_NOACTIVATE
+    (ex & WS_EX_TOOLWINDOW == 0 || ex & WS_EX_APPWINDOW != 0) && !overlay
 }
 
 /// "%windir%\explorer.exe" -> "C:\Windows\explorer.exe" (unknown variables stay as they are).
@@ -1897,8 +1906,11 @@ fn refresh_status() {
         if !up && n % 4 == 1 && opt(Opt::NoToasts) == 0 {
             notif::poll(); // Explorer shows the pop-ups itself when it is there (#223)
         }
-        if TAPPS.with_borrow(|t| t.is_empty()) && n % 4 == 2 {
-            announce(); // no icons yet (apps started before us, or explorer restarted): ask them to register again
+        // no icons yet (apps started before us, or explorer restarted): ask them to register again. Every 4 s for the first
+        // minute, then once a minute: a PC with no tray apps at all should not wake every window in the session forever
+        let ask = if n < 60 { n % 4 == 2 } else { n % 60 == 2 };
+        if ask && TAPPS.with_borrow(|t| t.is_empty()) {
+            announce();
         }
         if n % 3 == 0 {
             read_wifi();
@@ -4549,6 +4561,18 @@ mod tests {
         assert!(super::nudged((500, 300), (507, 296), 10)); // the hand on the mouse while typing
         assert!(!super::nudged((500, 300), (512, 300), 10)); // a real move: the pointer picks
         assert!(!super::nudged((500, 300), (500, 280), 10));
+    }
+
+    #[test]
+    fn an_overlay_of_a_tray_app_gets_no_button() {
+        use super::{app_style, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW};
+        const NOACTIVATE: u32 = 0x0800_0000;
+        assert!(app_style(0), "an ordinary window");
+        assert!(app_style(WS_EX_APPWINDOW));
+        assert!(app_style(WS_EX_TOOLWINDOW | WS_EX_APPWINDOW), "a tool window that asks for a button");
+        assert!(!app_style(WS_EX_TOOLWINDOW), "a plain tool window");
+        assert!(!app_style(WS_EX_TOOLWINDOW | WS_EX_APPWINDOW | NOACTIVATE), "a full-screen layer that cannot be activated");
+        assert!(app_style(NOACTIVATE), "no-activate alone is not a tool window: it keeps its button");
     }
 
     #[test]
