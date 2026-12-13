@@ -663,6 +663,10 @@ pub fn is_open(k: Kind) -> bool {
     FLY.get() == Some(k)
 }
 
+pub fn has_text_input() -> bool {
+    matches!(FLY.get(), Some(Kind::Start)) || FLY.get() == Some(Kind::Wifi) && PASS.with_borrow(|pass| pass.is_some())
+}
+
 pub fn any_open() -> bool {
     FLY.get().is_some()
 }
