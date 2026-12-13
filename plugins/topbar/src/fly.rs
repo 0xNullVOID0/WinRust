@@ -19,6 +19,7 @@ pub enum Kind {
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
     VolSlide,
+    Outputs,
     BrightSlide,
     Mute,
     WifiSwitch,
@@ -713,7 +714,7 @@ fn note_x(w: i32, i: i32) -> RECT {
 
 fn size(k: Kind) -> (i32, i32) {
     match k {
-        Kind::Quick => (360, 252 + 84 + MEDIA_H + 44 * sliders()),
+        Kind::Quick => (360, 252 + 84 + OUTPUT_H + MEDIA_H + 44 * sliders()),
         Kind::Cal => (330, CAL_H + NOTES_H),
         Kind::Wifi => (360, wifi_rows().2),
         Kind::Start => (560, start_h()),
@@ -862,11 +863,12 @@ unsafe fn tiles_drawn() -> [(i32, i32); TILES as usize] {
     pos.map(|(x, y)| (x.round() as i32, y.round() as i32))
 }
 const SL_TOP: i32 = 16 + 84 * 3 + 4; // the sliders' first row, under the tiles
+const OUTPUT_H: i32 = 36;
 const MEDIA_H: i32 = 68; // the player card (and its gap) under the sliders
 
 /// The player card: under the sliders, above the footer.
 fn media_card(w: i32) -> RECT {
-    let t = SL_TOP + 44 * sliders() + 12;
+    let t = SL_TOP + 44 * sliders() + OUTPUT_H + 12;
     r(16, t, w - 16, t + MEDIA_H - 8)
 }
 
@@ -936,6 +938,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             }
             v.push((r(24, y, 60, y + 40), Act::Mute));
             v.push((r(64, y, w - 24, y + 40), Act::VolSlide));
+            v.push((r(24, y + 44, w - 24, y + 44 + OUTPUT_H), Act::Outputs));
             v.push((r(w - 54, h - 50, w - 14, h - 10), Act::Settings("ms-settings:")));
             v
         }
@@ -1273,6 +1276,7 @@ pub fn toggle(k: Kind) {
                 read_nets();
             }
             Kind::Quick => {
+                read_volume();
                 read_brightness();
                 read_nets();
                 crate::quick::refresh();
@@ -1405,6 +1409,46 @@ unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
     close();
 }
 
+fn output_title() -> &'static str {
+    t!("Вывод звука", "Audio output", ja: "音声出力", pt: "Saída de áudio", zh: "音频输出")
+}
+
+fn output_items(devices: &[winrust_common::audio::Dev]) -> Vec<MItem> {
+    devices.iter().enumerate().map(|(i, dev)| {
+        // Prefix duplicates so the number survives truncation on a narrow menu.
+        let same = |d: &&winrust_common::audio::Dev| d.name == dev.name;
+        let label = if devices.iter().filter(same).nth(1).is_some() {
+            format!("{}. {}", devices[..i].iter().filter(same).count() + 1, dev.name)
+        } else {
+            dev.name.clone()
+        };
+        MItem::new(label).on(dev.default)
+    }).collect()
+}
+
+unsafe fn output_menu() {
+    use winrust_common::audio;
+    let devices = audio::devices(false);
+    if devices.is_empty() {
+        let msg = t!("Нет доступных устройств вывода", "No audio outputs available", ja: "使用可能な出力デバイスがありません", pt: "Nenhuma saída disponível", zh: "没有可用的音频输出设备");
+        MessageBoxW(FH.get(), wide(msg).as_ptr(), wide(output_title()).as_ptr(), MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    let mut pt: POINT = zeroed();
+    GetCursorPos(&mut pt);
+    let head = (null_mut(), "\u{E767}", output_title().into(), String::new());
+    // Keep the original IDs even if a headset disconnects while the menu is open.
+    menu(if vert() { pt.y } else { pt.x }, Some(head), output_items(&devices), move |i| {
+        let Some(dev) = devices.get(i) else { return };
+        let current = audio::default_device(false).and_then(|d| audio::dev_id(&d));
+        if current.as_ref() != Some(&dev.id) && !audio::set_default(&dev.id) {
+            let msg = t!("Не удалось сменить устройство вывода", "Could not switch audio output", ja: "音声出力を切り替えられませんでした", pt: "Não foi possível trocar a saída de áudio", zh: "切换音频输出失败，请检查设备连接");
+            MessageBoxW(null_mut(), wide(msg).as_ptr(), wide(output_title()).as_ptr(), MB_OK | MB_ICONWARNING);
+        }
+        toggle(Kind::Quick);
+    });
+}
+
 unsafe fn run_act(a: Act, rect: RECT, x: i32) {
     match a {
         Act::VolSlide | Act::BrightSlide => {
@@ -1476,6 +1520,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             }
         }
         Act::Mute => toggle_mute(),
+        Act::Outputs => output_menu(),
         Act::Menu(i) => {
             close();
             if let Some(pick) = MPICK.take() {
@@ -1710,7 +1755,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             // sliders sit together on one card
             let n = sliders();
-            surface(dc, r(16, SL_TOP - 4, w - 16, SL_TOP + 4 + 44 * n), card, sc(18));
+            surface(dc, r(16, SL_TOP - 4, w - 16, SL_TOP + 4 + 44 * n + OUTPUT_H), card, sc(18));
             let mut y = SL_TOP;
             let b = BRIGHT.load(Relaxed);
             if b >= 0 {
@@ -1723,6 +1768,15 @@ unsafe fn paint(hw: HWND, k: Kind) {
             SelectObject(dc, f_glyph);
             text(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(24, y, 60, y + 40), if muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
             track(dc, rs.iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0, if muted { 0.0 } else { vol.max(0) as f32 / 100.0 });
+            let row = rs.iter().find(|(_, a)| *a == Act::Outputs).unwrap().0;
+            g(Act::Outputs, row, card, mix(card, pal().text, 0.08), sc(12));
+            SelectObject(dc, f_txt);
+            OUTPUT_NAME.with_borrow(|name| {
+                let label = if name.is_empty() { output_title() } else { name.as_str() };
+                text(dc, label, RECT { left: row.left + sc(10), right: row.right - sc(36), ..row }, pal().text, DT_LEFT | DT_END_ELLIPSIS);
+            });
+            SelectObject(dc, f_glyph);
+            text(dc, "\u{E76C}", RECT { left: row.right - sc(36), ..row }, pal().dim, DT_CENTER);
             // the player: what plays now, previous / play-pause / next
             let mc = media_card(w);
             surface(dc, mc, card, sc(18));
@@ -2471,6 +2525,15 @@ mod group_tests {
 #[cfg(test)]
 mod tests {
     use super::{flip_layout, score, init, is_open, toggle, close_now, Kind, FLY, FH, GetModuleHandleW, GetUpdateRect, SetProcessDPIAware, null, null_mut, DestroyWindow, IsWindow};
+
+    #[test]
+    fn outputs_mark_the_default_and_distinguish_identical_names() {
+        use winrust_common::audio::Dev;
+        let devices = ["LG", "USB", "LG"].map(|name| name.to_string());
+        let devices: Vec<_> = devices.into_iter().enumerate().map(|(i, name)| Dev { name, id: i.to_string(), default: i == 2 }).collect();
+        let items = super::output_items(&devices);
+        assert_eq!(items.iter().map(|it| (it.label.as_str(), it.on)).collect::<Vec<_>>(), [("1. LG", false), ("USB", false), ("2. LG", true)]);
+    }
 
     #[test]
     fn start_keeps_its_rows_on_a_short_screen() {

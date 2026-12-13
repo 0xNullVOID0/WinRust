@@ -3,6 +3,7 @@ use super::*;
 
 thread_local! {
     static AUDIO_EN: RefCell<Option<IMMDeviceEnumerator>> = const { RefCell::new(None) }; // created once
+    pub(crate) static OUTPUT_NAME: RefCell<String> = const { RefCell::new(String::new()) };
     static EP_ID: RefCell<String> = const { RefCell::new(String::new()) }; // id of the device EP belongs to
 }
 
@@ -19,15 +20,13 @@ pub(crate) unsafe fn endpoint() -> Option<IAudioEndpointVolume> {
     let Ok(dev) = en.GetDefaultAudioEndpoint(eRender, eConsole) else {
         AUDIO_EN.set(None); // audio service restarted: a new enumerator next time
         EP.set(None);
+        OUTPUT_NAME.set(String::new());
         return None;
     };
-    let id = dev.GetId().ok().map(|p| {
-        let s = p.to_string().unwrap_or_default();
-        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
-        s
-    })?;
+    let id = winrust_common::audio::dev_id(&dev)?;
     if EP_ID.with_borrow(|cur| *cur != id) || EP.with_borrow(Option::is_none) {
         EP.set(dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok());
+        OUTPUT_NAME.set(winrust_common::audio::dev_name(&dev));
         EP_ID.set(id);
     }
     EP.with_borrow(Clone::clone)

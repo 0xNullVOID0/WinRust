@@ -10,6 +10,8 @@ use std::{
     sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed},
 };
 
+#[cfg(feature = "audio")]
+pub mod audio;
 pub mod desktop;
 pub mod eco;
 pub mod fg;
