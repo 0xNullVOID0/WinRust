@@ -230,6 +230,38 @@ unsafe fn geometry(width: i32, n: i32) -> (i32, i32, i32) {
     (x0, bw, n)
 }
 
+unsafe fn slots(width: i32, list: &[usize]) -> Vec<(i32, i32)> {
+    let gap = sc(4);
+    if !crate::uncombine() {
+        let (x0, bw, _) = geometry(width, list.len() as i32);
+        return (0..list.len()).map(|slot| (x0 + slot as i32 * (bw + gap), bw)).collect();
+    }
+    let own = crate::opt(crate::Opt::OwnMonitor) != 0;
+    let labeled: Vec<bool> = BTNS.with_borrow(|btns| {
+        list.iter()
+            .map(|&i| i > 0 && btns.get(i).is_some_and(|b| !(own && b.mon == 0) && !b.wins.is_empty()))
+            .collect()
+    });
+    let tray = TAPPS.with_borrow(|t| t.len().min(8)) as i32 * sc(TRAY_W);
+    let side = clock_w() + tray;
+    let labeled_n = labeled.iter().filter(|&&on| on).count() as i32;
+    let compact_n = labeled.len() as i32 - labeled_n;
+    let avail = (width - side - 2 * gap).max(1);
+    let (bw, lw) = crate::compute_widths(avail, gap, compact_n, labeled_n, sc(15), sc(44), sc(160));
+    let row_w = compact_n * bw + labeled_n * lw + (labeled.len() as i32 - 1).max(0) * gap;
+    let right_limit = width - side - gap - row_w;
+    let mut cur = if i18n::style::align_left() { gap } else { ((width - row_w) / 2).min(right_limit).max(gap) };
+    labeled
+        .into_iter()
+        .map(|on| {
+            let w_i = if on { lw } else { bw };
+            let out = (cur, w_i);
+            cur += w_i + gap;
+            out
+        })
+        .collect()
+}
+
 /// CLOCK, CHEV, TAPP + the icon's place on this bar, a button index (0 = Start) or NONE.
 unsafe fn hit(w: HWND, x: i32) -> i32 {
     let mut r: RECT = zeroed();
@@ -243,9 +275,7 @@ unsafe fn hit(w: HWND, x: i32) -> i32 {
         return if k == 0 { CHEV } else { TAPP + k as i32 - 1 };
     }
     let list = shown(w);
-    let (x0, bw, n) = geometry(r.right, list.len() as i32);
-    let (d, step) = (x - x0, bw + sc(4));
-    if d < 0 || d % step >= bw || d / step >= n { NONE } else { list[(d / step) as usize] as i32 }
+    slots(r.right, &list).iter().enumerate().find(|&(_, &(sx, sw))| x >= sx && x < sx + sw).map_or(NONE, |(idx, _)| list[idx] as i32)
 }
 
 unsafe fn paint(hwnd: HWND) {
@@ -267,13 +297,14 @@ unsafe fn paint(hwnd: HWND) {
     let hot = if HOT.get().0 == hwnd { HOT.get().1 } else { NONE };
     let fg = GetForegroundWindow();
     let list = shown(hwnd);
-    let (x0, bw, _) = geometry(cr.right, list.len() as i32);
+    let slots = slots(cr.right, &list);
     BTNS.with_borrow(|btns| {
         for (slot, &i) in list.iter().enumerate() {
             let Some(b) = btns.get(i) else { continue };
-            let x = x0 + slot as i32 * (bw + sc(4));
+            let (x, bw) = slots[slot];
             let r = RECT { left: x, top, right: x + bw, bottom: bot };
             let away = crate::opt(crate::Opt::OwnMonitor) != 0 && b.mon == 0;
+            let labeled = crate::uncombine() && i > 0 && !away && !b.wins.is_empty() && bw > sc(60);
             let act = !away && b.wins.contains(&fg);
             let att = !act && FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w)));
             if att {
@@ -282,6 +313,8 @@ unsafe fn paint(hwnd: HWND) {
                 fill(dc, r, mix(pal().active, pal().accent, 0.12), sc(8));
             } else if hot == i as i32 {
                 fill(dc, r, pal().hover, sc(8));
+            } else if labeled {
+                fill(dc, r, mix(pal().bg, pal().text, 0.05), sc(8));
             }
             if i == 0 {
                 let (t, g, cx) = (sc(8), sc(1).max(1), (r.left + r.right) / 2);
@@ -296,13 +329,27 @@ unsafe fn paint(hwnd: HWND) {
                 None => b.icon,
             };
             let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic };
-            let isz = icon_px().min(bw - sc(6));
-            if !ic.is_null() {
-                DrawIconEx(dc, x + (bw - isz) / 2, mid - isz / 2 - sc(2), ic, isz, isz, 0, null_mut(), DI_NORMAL);
-            }
-            if !away && !b.wins.is_empty() {
-                let pw = if act { sc(18) } else { sc(6) };
-                fill(dc, RECT { left: x + (bw - pw) / 2, top: bot - sc(4), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, if act || att { pal().accent } else { pal().dim }, sc(3));
+            if labeled {
+                let isz = icon_px().min(sc(20)).min((bot - top - sc(8)).max(sc(12)));
+                let ix = x + sc(8);
+                if !ic.is_null() {
+                    DrawIconEx(dc, ix, mid - isz / 2 - sc(1), ic, isz, isz, 0, null_mut(), DI_NORMAL);
+                }
+                let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
+                let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
+                text(dc, &b.title, RECT { left: ix + isz + sc(6), top, right: x + bw - sc(8), bottom: bot - sc(2) }, tc, DT_LEFT);
+                let pw = if act { sc(24) } else { sc(8) };
+                let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
+                fill(dc, RECT { left: x + (bw - pw) / 2, top: bot - sc(4), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, col, sc(3));
+            } else {
+                let isz = icon_px().min(bw - sc(6));
+                if !ic.is_null() {
+                    DrawIconEx(dc, x + (bw - isz) / 2, mid - isz / 2 - sc(2), ic, isz, isz, 0, null_mut(), DI_NORMAL);
+                }
+                if !away && !b.wins.is_empty() {
+                    let pw = if act { sc(18) } else { sc(6) };
+                    fill(dc, RECT { left: x + (bw - pw) / 2, top: bot - sc(4), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, if act || att { pal().accent } else { pal().dim }, sc(3));
+                }
             }
         }
     });

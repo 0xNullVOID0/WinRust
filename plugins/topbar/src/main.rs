@@ -195,6 +195,7 @@ struct Btn {
     wins: Vec<HWND>,
     icon: HICON, // the window's icon for unpinned buttons, looked up on refresh, not every animation frame
     mon: isize, // the other monitor whose bar alone shows it; 0 = primary
+    title: String,
 }
 
 /// One notification-area icon, as an app registered it through Shell_NotifyIcon (we own the "Shell_TrayWnd" they talk to).
@@ -224,8 +225,8 @@ fn appdata_file(name: &str) -> PathBuf {
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill }
-pub(crate) const OPTS: [(Opt, &str); 18] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine }
+pub(crate) const OPTS: [(Opt, &str); 19] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -244,15 +245,35 @@ pub(crate) const OPTS: [(Opt, &str); 18] = [
     (Opt::OwnMonitor, "topbar-own-monitor.txt"),
     (Opt::PrtScRegion, "topbar-prtsc-region.txt"),
     (Opt::NoKill, "topbar-no-kill.txt"),
+    (Opt::NeverCombine, "topbar-never-combine.txt"),
 ];
-static OPT_VALS: std::sync::OnceLock<[std::sync::atomic::AtomicU32; 18]> = std::sync::OnceLock::new();
+static OPT_VALS: std::sync::OnceLock<[std::sync::atomic::AtomicU32; 19]> = std::sync::OnceLock::new();
 
-fn opt_vals() -> &'static [std::sync::atomic::AtomicU32; 18] {
+fn opt_vals() -> &'static [std::sync::atomic::AtomicU32; 19] {
     OPT_VALS.get_or_init(|| OPTS.map(|(_, f)| std::fs::read_to_string(appdata_file(f)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0).into()))
 }
 
 pub(crate) fn opt(o: Opt) -> u32 {
     opt_vals()[o as usize].load(Relaxed)
+}
+
+pub(crate) fn uncombine() -> bool {
+    opt(Opt::NeverCombine) != 0
+}
+
+fn show_labels() -> bool {
+    uncombine() && !vert()
+}
+
+unsafe fn win_title(w: HWND) -> String {
+    let mut b = [0u16; 256];
+    let n = GetWindowTextW(w, b.as_mut_ptr(), 256).max(0) as usize;
+    let t = String::from_utf16_lossy(&b[..n]);
+    if !t.trim().is_empty() {
+        return t;
+    }
+    let exe = exe_of(w);
+    std::path::Path::new(&exe).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string()
 }
 
 pub(crate) fn set_opt(o: Opt, v: u32) {
@@ -1602,15 +1623,30 @@ thread_local! {
     static PRIMARY_N: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
-fn refresh_buttons() {
+pub(crate) fn refresh_buttons() {
     let mut wins: Vec<HWND> = Vec::new();
     unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) };
-    let mut btns = vec![Btn { pin: None, wins: vec![], icon: null_mut(), mon: 0 }];
-    PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], icon: null_mut(), mon: 0 })));
+    let split = uncombine();
+    let ordered = if split {
+        ORDER.with_borrow_mut(|o| {
+            o.retain(|w| wins.contains(w));
+            for &w in &wins {
+                if !o.contains(&w) {
+                    o.push(w);
+                }
+            }
+            o.clone()
+        })
+    } else {
+        wins
+    };
+    let mut btns = vec![Btn { pin: None, wins: vec![], icon: null_mut(), mon: 0, title: String::new() }];
+    PINS.with_borrow(|pins| btns.extend((0..pins.len()).map(|i| Btn { pin: Some(i), wins: vec![], icon: null_mut(), mon: 0, title: String::new() })));
     let mut loose: Vec<HWND> = Vec::new();
+    let mut anchors: Vec<(DragButton, DragButton)> = Vec::new();
     let explorer = file_explorer_exe();
     let explorer_pinned = PINS.with_borrow(|p| p.iter().any(|p| p.target == explorer));
-    for w in wins {
+    for w in ordered {
         let exe = unsafe { exe_of(w) };
         let exe = as_pinned_exe(&exe, &explorer, explorer_pinned);
         // pins of one exe (two browser profiles, #132) tell their windows apart by AppUserModelID; a pin or window without one
@@ -1624,34 +1660,70 @@ fn refresh_buttons() {
             mine.iter().copied().find(|&i| !id.is_empty() && p[i].aumid == id).or_else(|| mine.iter().copied().find(|&i| id.is_empty() || p[i].aumid.is_empty()))
         });
         match pin {
-            Some(i) => btns[1 + i].wins.push(w),
+            Some(i) if !split || btns[1 + i].wins.is_empty() => {
+                btns[1 + i].wins.push(w);
+                if split {
+                    btns[1 + i].title = unsafe { win_title(w) };
+                }
+            }
+            Some(i) => {
+                let meta_icon = unsafe { win_meta(w).1 };
+                let pin_icon = PINS.with_borrow(|p| p.get(i).map_or(null_mut(), |x| x.icon));
+                let icon = if meta_icon.is_null() { pin_icon } else { meta_icon };
+                btns.push(Btn { pin: None, wins: vec![w], icon, mon: 0, title: unsafe { win_title(w) } });
+                PINS.with_borrow(|p| {
+                    if let Some(p) = p.get(i) {
+                        anchors.push((DragButton::Window(w as isize), DragButton::Pin(p.lnk.clone())));
+                    }
+                });
+            }
             None => loose.push(w),
         }
     }
-    // EnumWindows lists by z-order, so clicking a window would jump its button to the front: keep the order they first appeared in
-    let mut keys: Vec<String> = vec![String::new(); btns.len()]; // keys[i] belongs to btns[i]; "" matches nothing
-    ORDER.with_borrow_mut(|o| {
-        o.retain(|w| loose.contains(w));
-        o.extend(loose.iter().filter(|w| !o.contains(w)).copied().collect::<Vec<_>>());
-        for &w in o.iter() {
-            // windows of one app share a button (a click then offers the list); generic hosts (Store apps, java...) stay apart (#90)
-            // the window's own AppUserModelID is part of the key: a web app installed from Brave runs as brave.exe too (#118, #117)
-            let exe = unsafe { exe_of(w) };
-            let key = format!("{exe}|{}", unsafe { win_meta(w).0 });
-            let same = (!exe.is_empty() && !is_host(&exe)).then(|| keys.iter().position(|k| *k == key)).flatten();
-            match same {
-                Some(i) => btns[i].wins.push(w),
-                None => {
-                    btns.push(Btn { pin: None, wins: vec![w], icon: unsafe { win_meta(w).1 }, mon: 0 });
-                    keys.push(key);
+    if split {
+        for w in loose {
+            btns.push(Btn { pin: None, wins: vec![w], icon: unsafe { win_meta(w).1 }, mon: 0, title: unsafe { win_title(w) } });
+        }
+    } else {
+        // EnumWindows lists by z-order, so clicking a window would jump its button to the front: keep the order they first appeared in
+        let mut keys: Vec<String> = vec![String::new(); btns.len()]; // keys[i] belongs to btns[i]; "" matches nothing
+        ORDER.with_borrow_mut(|o| {
+            o.retain(|w| loose.contains(w));
+            o.extend(loose.iter().filter(|w| !o.contains(w)).copied().collect::<Vec<_>>());
+            for &w in o.iter() {
+                // windows of one app share a button (a click then offers the list); generic hosts (Store apps, java...) stay apart (#90)
+                // the window's own AppUserModelID is part of the key: a web app installed from Brave runs as brave.exe too (#118, #117)
+                let exe = unsafe { exe_of(w) };
+                let key = format!("{exe}|{}", unsafe { win_meta(w).0 });
+                let same = (!exe.is_empty() && !is_host(&exe)).then(|| keys.iter().position(|k| *k == key)).flatten();
+                match same {
+                    Some(i) => btns[i].wins.push(w),
+                    None => {
+                        btns.push(Btn { pin: None, wins: vec![w], icon: unsafe { win_meta(w).1 }, mon: 0, title: String::new() });
+                        keys.push(key);
+                    }
                 }
             }
-        }
-    });
+        });
+    }
     let keys: Vec<DragButton> = btns.iter().skip(1).filter_map(key_for_button).collect();
     BUTTON_ORDER.with_borrow_mut(|order| {
         order.retain(|key| keys.contains(key));
-        for key in &keys { if !order.contains(key) { order.push(key.clone()); } }
+        for key in &keys {
+            if !order.contains(key) {
+                if let Some((_, anchor)) = anchors.iter().find(|(k, _)| k == key) {
+                    if let Some(pos) = order.iter().position(|x| x == anchor) {
+                        let mut ins = pos + 1;
+                        while order.get(ins).is_some_and(|k| anchors.iter().any(|(ak, aa)| ak == k && aa == anchor)) {
+                            ins += 1;
+                        }
+                        order.insert(ins, key.clone());
+                        continue;
+                    }
+                }
+                order.push(key.clone());
+            }
+        }
         btns[1..].sort_by_key(|b| key_for_button(b).and_then(|key| order.iter().position(|x| *x == key)).unwrap_or(usize::MAX));
     });
     let mut primary = btns.len();
@@ -1676,7 +1748,7 @@ fn by_monitor(btns: Vec<Btn>, main: isize, of: impl Fn(HWND) -> isize) -> (Vec<B
             let wins: Vec<HWND> = b.wins.iter().copied().filter(|&w| of(w) == m).collect();
             // secondary bars draw Start and idle pins from the primary entries
             if !wins.is_empty() || (m == main && (i == 0 || b.pin.is_some())) {
-                out.push(Btn { pin: b.pin, wins, icon: b.icon, mon: if m == main { 0 } else { m } });
+                out.push(Btn { pin: b.pin, wins, icon: b.icon, mon: if m == main { 0 } else { m }, title: b.title.clone() });
             }
         }
         if m == main {
@@ -1943,21 +2015,41 @@ struct Layout {
     lead: i32, // how many slots the row gives to search and Task View
     wid: (i32, i32), // the mods' widgets, between the tray icons and the system group
     clock: (i32, i32),
+    btn_x: Vec<i32>,
+    btn_w: Vec<i32>,
 }
 
 impl Layout {
     fn btn_pos(&self, i: i32) -> i32 {
         if i == 0 {
             self.start_x
+        } else if let Some(&x) = self.btn_x.get(i as usize) {
+            x
         } else {
             self.x0 + (i + self.lead - i32::from(i18n::style::start_left())) * (self.bw + self.gap)
         }
+    }
+
+    fn btn_width(&self, i: i32) -> i32 {
+        self.btn_w.get(i as usize).copied().unwrap_or(self.bw)
     }
 
     /// Where a lead button (search, Task View) starts; None when it is hidden.
     fn lead_pos(&self, key: i32) -> Option<i32> {
         let first = opt(Opt::StartFirst) != 0 && !i18n::style::start_left();
         lead_keys().iter().position(|&k| k == key).map(|i| self.x0 + (i as i32 + first as i32) * (self.bw + self.gap))
+    }
+}
+
+pub(crate) fn compute_widths(avail: i32, gap: i32, compact_n: i32, labeled_n: i32, icon_min: i32, icon_max: i32, label_max: i32) -> (i32, i32) {
+    let total = (compact_n + labeled_n).max(1);
+    let gaps = (total - 1).max(0) * gap;
+    if labeled_n > 0 && avail - gaps - compact_n * icon_max >= labeled_n * icon_max {
+        let lw = ((avail - gaps - compact_n * icon_max) / labeled_n).clamp(icon_max, label_max);
+        (icon_max, lw)
+    } else {
+        let bw = ((avail - gaps) / total).clamp(icon_min, icon_max);
+        (bw, bw)
     }
 }
 
@@ -2014,7 +2106,15 @@ unsafe fn drag_target(hwnd: HWND, x: i32, y: i32) -> Option<DragButton> {
     let layout = layout(length);
     let count = primary_n() as i32;
     let lead = layout.lead - i32::from(i18n::style::start_left()); // the same slots as Layout::btn_pos
-    drag_slot(axis, layout.x0, layout.bw, layout.gap, count, layout.apps.0, lead).and_then(button_key)
+    let slot = if layout.btn_x.is_empty() {
+        drag_slot(axis, layout.x0, layout.bw, layout.gap, count, layout.apps.0, lead)
+    } else if count <= 1 || axis < layout.x0 || axis >= layout.apps.0 {
+        None
+    } else {
+        let n = (count as usize).min(layout.btn_x.len());
+        Some((1..n).find(|&i| axis < layout.btn_x[i] + layout.btn_w[i] + layout.gap / 2).unwrap_or(n - 1) as i32)
+    };
+    slot.and_then(button_key)
 }
 
 /// The button under `axis`: button i sits in slot i + `lead` from x0 (Layout::btn_pos); Start (0) is never a target.
@@ -2030,12 +2130,51 @@ fn layout(w: i32) -> Layout {
     let sys = (power.0 - sc(4) - sys_w(), power.0 - sc(4));
     let wid = (sys.0 - widgets::width(), sys.0);
     let apps = (wid.0 - sc(24) * tray_count() as i32, wid.0);
-    let margin = (w - apps.0) + sc(8); // keep the button group centered and clear of both sides
     let sl = i18n::style::start_left();
     let btns_len = primary_n() as i32;
     let lead = lead_keys().len() as i32;
+    let sz_idx = i18n::style::bar_size() as usize % 3;
+    if show_labels() {
+        let labeled: Vec<bool> = BTNS.with_borrow(|b| b.iter().take(primary_n()).enumerate().map(|(i, b)| i > 0 && !b.wins.is_empty()).collect());
+        let (icon_min, icon_max, label_max) = (sc(16), sc(44 + [-6, 0, 8][sz_idx]), sc(160 + [-12, 0, 20][sz_idx]));
+        let labeled_n = labeled.iter().filter(|&&on| on).count() as i32;
+        let idle_pins = labeled.iter().skip(1).filter(|&&on| !on).count() as i32;
+        let compact_n = lead + i32::from(!sl) + idle_pins;
+        let right_edge = apps.0 - sc(8);
+        let base_left = sc(GEAR_X.0) + if opt(Opt::NoGear) != 0 { 0 } else { sc(GEAR_X.1 + 6) };
+        let avail = (right_edge - (base_left + if sl { icon_max + gap } else { 0 })).max(1);
+        let (bw, lw) = compute_widths(avail, gap, compact_n, labeled_n, icon_min, icon_max, label_max);
+        let (start_left_x, gear_x) = if sl {
+            let sx = sc(GEAR_X.0);
+            (sx, sx + bw + gap)
+        } else {
+            (0, sc(GEAR_X.0))
+        };
+        let left_min = gear_x + if opt(Opt::NoGear) != 0 { 0 } else { sc(GEAR_X.1 + 6) };
+        let gaps = (compact_n + labeled_n - 1).max(0) * gap;
+        let row_w = compact_n * bw + labeled_n * lw + gaps;
+        let right_limit = right_edge - row_w;
+        let centered = (w - row_w) / 2;
+        let x0 = if i18n::style::align_left() { left_min } else { centered }.min(right_limit).max(left_min);
+        let start_x = if sl { start_left_x } else { x0 + if opt(Opt::StartFirst) != 0 { 0 } else { lead * (bw + gap) } };
+        let mut btn_x = Vec::with_capacity(labeled.len());
+        let mut btn_w = Vec::with_capacity(labeled.len());
+        if !labeled.is_empty() {
+            btn_x.push(start_x);
+            btn_w.push(bw);
+        }
+        let mut cur = x0 + (lead + i32::from(!sl)) * (bw + gap);
+        for &on in labeled.iter().skip(1) {
+            let w_i = if on { lw } else { bw };
+            btn_x.push(cur);
+            btn_w.push(w_i);
+            cur += w_i + gap;
+        }
+        return Layout { lead, gear_x, start_x, x0, bw, gap, power, apps, sys, wid, clock, btn_x, btn_w };
+    }
+    let margin = (w - apps.0) + sc(8); // keep the button group centered and clear of both sides
     let total_n = btns_len + lead; // + the search and Task View slots
-    let bw = (((w - 2 * margin + gap) / total_n.max(1)) - gap).clamp(sc(16), sc(44 + [-6, 0, 8][i18n::style::bar_size() as usize % 3]));
+    let bw = (((w - 2 * margin + gap) / total_n.max(1)) - gap).clamp(sc(16), sc(44 + [-6, 0, 8][sz_idx]));
     let group_n = total_n - i32::from(sl);
     // ...but never so far right that the windows' buttons run into the tray: then the whole row shifts left
     let right_limit = w - margin - (group_n * (bw + gap) - gap);
@@ -2049,7 +2188,7 @@ fn layout(w: i32) -> Layout {
     let left_min = gear_x + if opt(Opt::NoGear) != 0 { 0 } else { sc(GEAR_X.1 + 6) };
     let x0 = if i18n::style::align_left() { 0 } else { centered }.min(right_limit).max(left_min); // clear of the gear (and Start if pinned left)
     let start_x = if sl { start_left_x } else { x0 + if opt(Opt::StartFirst) != 0 { 0 } else { lead * (bw + gap) } };
-    Layout { lead, gear_x, start_x, x0, bw, gap, power, apps, sys, wid, clock }
+    Layout { lead, gear_x, start_x, x0, bw, gap, power, apps, sys, wid, clock, btn_x: Vec::new(), btn_w: Vec::new() }
 }
 
 unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
@@ -2087,6 +2226,24 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     }
     if x >= l.apps.0 {
         return TAPP + (x - l.apps.0) / sc(24);
+    }
+    if !l.btn_x.is_empty() {
+        let lead_n = l.lead + i32::from(!sl);
+        let d = x - l.x0;
+        if d < 0 {
+            return NONE;
+        }
+        let slot = d / (l.bw + l.gap);
+        if slot < lead_n {
+            return if d % (l.bw + l.gap) >= l.bw { NONE } else { slot_key(slot, lead_keys(), opt(Opt::StartFirst) != 0, sl) };
+        }
+        for i in 1..l.btn_x.len() {
+            let bx = l.btn_x[i];
+            if x >= bx && x < bx + l.btn_w[i] {
+                return i as i32;
+            }
+        }
+        return NONE;
     }
     let n = primary_n() as i32 + l.lead - i32::from(sl);
     let (d, i) = (x - l.x0, (x - l.x0) / (l.bw + l.gap));
@@ -2569,8 +2726,8 @@ unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Accessibility::HW
             fs_update(bar); // EVENT_SYSTEM_FOREGROUND: the active button and fullscreen may change
             true
         }
-        0x8001 => known(),           // destroyed: it can no longer be asked anything, but it may be one of ours
-        0x800C => !known() && top(), // title set: a window with no title had no button yet
+        0x8001 => known(),                                                   // destroyed: it can no longer be asked anything, but it may be one of ours
+        0x800C => (uncombine() && known()) || (!known() && top()),            // title set: update labels or add a newly titled window
         _ => top() || known(),       // created, shown, hidden, cloaked, uncloaked, minimized, restored
     };
     if relevant && !WIN_DIRTY.replace(true) {
@@ -2582,8 +2739,8 @@ unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Accessibility::HW
 unsafe fn view_sig() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    BTNS.with_borrow(|b| b.iter().for_each(|b| (b.pin, b.icon as usize, b.wins.iter().map(|&w| (w as usize, IsIconic(w))).collect::<Vec<_>>()).hash(&mut h)));
-    (GetForegroundWindow() as usize, BAT.get(), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts(), lang_name()).hash(&mut h);
+    BTNS.with_borrow(|b| b.iter().for_each(|b| (b.pin, b.icon as usize, &b.title, b.wins.iter().map(|&w| (w as usize, IsIconic(w))).collect::<Vec<_>>()).hash(&mut h)));
+    (uncombine(), GetForegroundWindow() as usize, BAT.get(), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts(), lang_name()).hash(&mut h);
     TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.icon as usize, x.hidden, &x.tip).hash(&mut h)));
     h.finish()
 }
@@ -2830,15 +2987,21 @@ unsafe fn paint(hwnd: HWND) {
     paint_lead(dc, &l, hot, f_glyph, cell);
 
     // Start, pinned apps, open windows (center)
+    SelectObject(dc, f_txt);
     BTNS.with_borrow(|btns| {
         for (i, b) in btns.iter().take(PRIMARY_N.get()).enumerate() {
             let x = l.btn_pos(i as i32);
-            let r = RECT { left: x, top, right: x + l.bw, bottom: bot };
+            let bw = l.btn_width(i as i32);
+            let r = RECT { left: x, top, right: x + bw, bottom: bot };
+            let labeled = show_labels() && i > 0 && !b.wins.is_empty() && bw > l.bw + sc(16);
             let act = b.wins.contains(&fg);
             let att = !act && FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w))); // flashing: lit until it is activated
             let (th, ta, tp) = (hv(i as i32, hot == i as i32), hv(2000 + i as i32, act), press_t(i as i32));
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
-                fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), sc(8));
+                let base = if labeled { mix(pal().bg, pal().text, 0.05) } else { pal().bg };
+                fill(dc, r, mix(mix(mix(base, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), sc(8));
+            } else if labeled {
+                fill(dc, r, mix(pal().bg, pal().text, 0.05), sc(8));
             }
             if att {
                 fill(dc, r, mix(pal().bg, pal().accent, 0.4), sc(8));
@@ -2860,20 +3023,35 @@ unsafe fn paint(hwnd: HWND) {
             };
             let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic }; // a pin whose icon failed to load (#91)
             let key = b.pin.map(|p| -(p as isize) - 1).or_else(|| b.wins.first().map(|&w| w as isize)).unwrap_or(0);
-            // squeezes on click, grows in when new, lifts a pixel on hover
-            let isz = (icon_px().min(l.bw - sc(6)) as f32 * (1.0 - 0.18 * tp) * (0.55 + 0.45 * appear(key))) as i32;
-            if !ic.is_null() {
-                DrawIconEx(dc, x + (l.bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
-            }
-            if !b.wins.is_empty() {
+            if labeled {
+                let isz = (icon_px().min(sc(20)).min((bot - top - sc(8)).max(sc(12))) as f32 * (1.0 - 0.18 * tp) * (0.55 + 0.45 * appear(key))) as i32;
+                let ix = x + sc(8);
+                if !ic.is_null() {
+                    DrawIconEx(dc, ix, mid - isz / 2 - sc(1) - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+                }
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
-                let pw = sc(6) + (sc(12) as f32 * ta) as i32; // the running-app pill stretches when its window is active
+                let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
+                text(dc, &b.title, RECT { left: ix + isz + sc(6), top, right: x + bw - sc(8), bottom: bot - sc(2) }, tc, DT_LEFT);
+                let pw = sc(8) + (sc(16) as f32 * ta) as i32;
                 let py = bot - sc(4);
                 let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
-                fill(dc, RECT { left: x + (l.bw - pw) / 2, top: py, right: x + (l.bw + pw) / 2, bottom: py + sc(3) }, col, sc(3));
-                if b.wins.len() > 1 {
-                    // a second, shorter pill: more than one window behind this button
-                    fill(dc, RECT { left: x + (l.bw + pw) / 2 + sc(2), top: py, right: x + (l.bw + pw) / 2 + sc(5), bottom: py + sc(3) }, col, sc(3));
+                fill(dc, RECT { left: x + (bw - pw) / 2, top: py, right: x + (bw + pw) / 2, bottom: py + sc(3) }, col, sc(3));
+            } else {
+                // squeezes on click, grows in when new, lifts a pixel on hover
+                let isz = (icon_px().min(bw - sc(6)) as f32 * (1.0 - 0.18 * tp) * (0.55 + 0.45 * appear(key))) as i32;
+                if !ic.is_null() {
+                    DrawIconEx(dc, x + (bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+                }
+                if !b.wins.is_empty() {
+                    let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
+                    let pw = sc(6) + (sc(12) as f32 * ta) as i32; // the running-app pill stretches when its window is active
+                    let py = bot - sc(4);
+                    let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
+                    fill(dc, RECT { left: x + (bw - pw) / 2, top: py, right: x + (bw + pw) / 2, bottom: py + sc(3) }, col, sc(3));
+                    if b.wins.len() > 1 {
+                        // a second, shorter pill: more than one window behind this button
+                        fill(dc, RECT { left: x + (bw + pw) / 2 + sc(2), top: py, right: x + (bw + pw) / 2 + sc(5), bottom: py + sc(3) }, col, sc(3));
+                    }
                 }
             }
         }
@@ -3810,17 +3988,17 @@ unsafe fn min_rect(info: *mut ShellHookInfo, bar: HWND) {
     let (w, l) = ((*info).hwnd, bar_layout(bar));
     let exe = exe_of(w);
     let i = BTNS.with_borrow(|b| b.iter().position(|b| b.wins.contains(&w)).or_else(|| b.iter().position(|b| !exe.is_empty() && b.wins.first().is_some_and(|&x| exe_of(x) == exe))));
-    let x = match i {
-        Some(i) => l.btn_pos(i as i32),
-        None => (l.x0 + l.apps.0) / 2, // no button (yet): the middle of the bar
+    let (x, bw) = match i {
+        Some(i) => (l.btn_pos(i as i32), l.btn_width(i as i32)),
+        None => ((l.x0 + l.apps.0) / 2, l.bw), // no button (yet): the middle of the bar
     };
     if vert() {
         let left = bar_x() + sc(4);
-        (*info).rc = RECT { left, top: x, right: left + bar_h() - sc(8), bottom: x + l.bw };
+        (*info).rc = RECT { left, top: x, right: left + bar_h() - sc(8), bottom: x + bw };
         return;
     }
     let (top, x) = (bar_top() + sc(4), x + bar_x_w().0);
-    (*info).rc = RECT { left: x, top, right: x + l.bw, bottom: top + bar_h() - sc(8) };
+    (*info).rc = RECT { left: x, top, right: x + bw, bottom: top + bar_h() - sc(8) };
 }
 
 /// Screen x of the middle of a bar element, for its tooltip and menus.
@@ -3837,7 +4015,7 @@ unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
         VOL_I => l.sys.0 + sc(90),
         BAT_I => l.sys.0 + sc(130),
         t if (TAPP..TAPP + 100).contains(&t) => l.apps.0 + (t - TAPP) * sc(24) + sc(12),
-        i => l.btn_pos(i) + l.bw / 2,
+        i => l.btn_pos(i) + l.btn_width(i) / 2,
     }
 }
 
@@ -4536,11 +4714,22 @@ mod monitor_tests {
     #[test]
     fn each_bar_gets_its_own_windows() {
         let h = |n: usize| n as HWND;
-        let b = |pin, wins: Vec<HWND>| Btn { pin, wins, icon: null_mut(), mon: 0 };
+        let b = |pin, wins: Vec<HWND>| Btn { pin, wins, icon: null_mut(), mon: 0, title: "win".into() };
         // window numbers double as their monitor: 1 = primary, 2 = the other one
         let (out, primary) = by_monitor(vec![b(None, vec![]), b(Some(0), vec![h(2)]), b(None, vec![h(1), h(2)])], 1, |w| w as isize);
-        let got: Vec<(isize, usize)> = out.iter().map(|b| (b.mon, b.wins.len())).collect();
+        let got: Vec<(isize, usize, &str)> = out.iter().map(|b| (b.mon, b.wins.len(), b.title.as_str())).collect();
         assert_eq!(primary, 3); // Start, the idle pin, the loose app
-        assert_eq!(got, [(0, 0), (0, 0), (0, 1), (2, 1), (2, 1)]);
+        assert_eq!(got, [(0, 0, "win"), (0, 0, "win"), (0, 1, "win"), (2, 1, "win"), (2, 1, "win")]);
+    }
+
+    #[test]
+    fn compute_widths_expands_labels_and_shrinks_under_crowding() {
+        // Plenty of room: compact buttons stay icon_max (44), labeled buttons take label_max (160)
+        assert_eq!(super::compute_widths(1000, 4, 3, 2, 16, 44, 160), (44, 160));
+        // Moderate crowding: compact stays 44, labeled shrinks proportionally to fit
+        assert_eq!(super::compute_widths(350, 4, 3, 2, 16, 44, 160), (44, 101));
+        // Heavy crowding: both compact and labeled shrink together down to icon_min
+        assert_eq!(super::compute_widths(150, 4, 3, 2, 16, 44, 160), (26, 26));
+        assert_eq!(super::compute_widths(60, 4, 3, 2, 16, 44, 160), (16, 16));
     }
 }
