@@ -262,6 +262,21 @@ fn replace_on() -> bool {
     winrust_common::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1)
 }
 
+/// Wallpaper/desktop organisers need Explorer's actual shell, not a second Progman
+/// painted over it. NativeDesktop overrides replacement AND suppresses our desktop.
+/// Keeping Explorer alive alone would still leave two competing desktop surfaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DesktopPolicy {
+    replace: bool,
+    custom_desktop: bool,
+}
+
+impl DesktopPolicy {
+    fn new(replace: bool, native: bool) -> Self {
+        Self { replace: replace && !native, custom_desktop: !native }
+    }
+}
+
 /// Ends the Explorer that runs as the shell (started without arguments). Folder windows (started with a path) and the COM
 /// host (`/factory ... -Embedding`) are other explorer.exe processes and keep running.
 fn kill_shell_explorer() {
@@ -347,10 +362,21 @@ fn start_shell_explorer() {
     log(&format!("explorer shell started -> {:?}", r.map(|_| ())));
 }
 
+/// Use the same desktop-session launcher as other WinRust programs: inheriting
+/// an elevated overlay's token can break packaged shell experiences.
+fn start_native_explorer() {
+    let started = winrust_common::launch::program(r"C:\Windows\explorer.exe");
+    log(&format!("native explorer start requested: {started}"));
+}
+
 fn overlay() {
     unsafe { windows_sys::Win32::System::Console::FreeConsole() };
-    let replace = replace_on();
-    log(&format!("overlay start (replace explorer: {replace})"));
+    let policy = DesktopPolicy::new(replace_on(), reg::get_dword(r"HKCU\Software\rs-shell", "NativeDesktop") == Some(1));
+    let replace = policy.replace;
+    log(&format!("overlay start (replace explorer: {replace}, native desktop: {})", !policy.custom_desktop));
+    if !policy.custom_desktop && winrust_common::proc::shell_explorers().is_empty() {
+        start_native_explorer();
+    }
     // Explorer kept as the shell: it must be up before the bar and our desktop (each waits for it too), or it never becomes the
     // shell; and the watch below must not count the waiting bar as one that keeps dying
     if !replace {
@@ -368,19 +394,21 @@ fn overlay() {
     let _ = wp.join(); // the BMP conversion (only on a fresh install or a new wallpaper) finishes before the desktop paints it
     let desktop = dir().join("rust-explorer.exe");
     let up = || unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() };
-    if desktop.exists() && !up() { log(&format!("desktop spawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); }
+    if policy.custom_desktop && desktop.exists() && !up() { log(&format!("desktop spawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); }
     if replace {
         // Explorer is being replaced: this thread watches, the main one owns Win+D / Win+E
-        thread::spawn(move || overlay_watch(replace, desktop, up));
+        thread::spawn(move || overlay_watch(policy, desktop, up));
         hotkey_loop();
     } else {
-        overlay_watch(replace, desktop, up);
+        overlay_watch(policy, desktop, up);
     }
 }
 
 /// Keeps topbar and the desktop alive. With `replace` it also ends the shell Explorer once both are up, and gives it back
 /// (so the user is never left without a shell) if the bar will not stay up.
-fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
+fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool) {
+    let replace = policy.replace;
+    let mut native_retry = Instant::now();
     let (mut starts, mut misses, mut dmiss, mut stable, mut killed, mut runtime) = (0, 0, 0, 0, false, false);
     let began = Instant::now();
     // newer builds write no markers: watch for the autostart programs themselves instead of always waiting the full grace
@@ -391,6 +419,10 @@ fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
     let (mut kids, mut last) = (vec![], began);
     loop {
         thread::sleep(Duration::from_secs(3));
+        if !policy.custom_desktop && native_retry.elapsed() >= Duration::from_secs(15) {
+            native_retry = Instant::now();
+            if winrust_common::proc::shell_explorers().is_empty() { start_native_explorer(); }
+        }
         if replace && !killed {
             // both our surfaces must be on screen before the system's one goes away
             stable = if bar_up() && up() { stable + 1 } else { 0 };
@@ -412,7 +444,7 @@ fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
         // asked only when the desktop is missing: a process snapshot plus a PEB read per explorer.exe every 3 s was for nothing
         // the marker first: Settings sets it before it ends our desktop, so the gap until Explorer shows up is covered too
         let lent = || winrust_common::settings::explorer_lent() || (replace && killed && !winrust_common::proc::shell_explorers().is_empty());
-        dmiss = if desktop.exists() && !up() && !lent() { dmiss + 1 } else { 0 };
+        dmiss = if policy.custom_desktop && desktop.exists() && !up() && !lent() { dmiss + 1 } else { 0 };
         if dmiss >= 2 { log(&format!("desktop respawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); dmiss = 0; }
         if bar_up() { misses = 0; continue; }
         misses += 1;
@@ -462,6 +494,7 @@ fn main() {
         [] => { if !bootstrap() { run_shell(); } 0 }
         ["--overlay"] => { overlay(); 0 }
         ["--dry-run"] => {
+            println!("desktop policy: {:?}", DesktopPolicy::new(replace_on(), reg::get_dword(r"HKCU\Software\rs-shell", "NativeDesktop") == Some(1)));
             println!("wallpaper: {:?}", reg::get_text(r"HKCU\Control Panel\Desktop", "WallPaper"));
             autostart().iter().for_each(|c| println!("autostart: {c}"));
             println!("topbar: {} ({})", find_exe("topbar.exe").display(), if find_exe("topbar.exe").exists() { "found" } else { "MISSING" });
@@ -491,6 +524,15 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_desktop_overrides_replacement_and_prevents_desktop_respawn() {
+        use super::DesktopPolicy;
+        for replace in [false, true] {
+            assert_eq!(DesktopPolicy::new(replace, true), DesktopPolicy { replace: false, custom_desktop: false });
+        }
+        assert_eq!(DesktopPolicy::new(true, false), DesktopPolicy { replace: true, custom_desktop: true });
+        assert_eq!(DesktopPolicy::new(false, false), DesktopPolicy { replace: false, custom_desktop: true });
+    }
     use super::{exe_path, may_end_explorer};
     use std::time::Duration;
     #[test]
