@@ -233,7 +233,7 @@ pub fn suggest(text: &str, history: &[String], programs: &[String]) -> Vec<(Stri
     }
     if low.chars().count() >= 3 {
         // by what it does: "реестр" → regedit (short text would match half the list)
-        for (i, k) in KNOWN.iter().enumerate().filter(|(_, k)| k.0.contains(&low) || k.1.to_lowercase().contains(&low) || k.2.to_lowercase().contains(&low) || k.3.to_lowercase().contains(&low) || k.4.to_lowercase().contains(&low) || k.5.to_lowercase().contains(&low)) {
+        for (i, k) in KNOWN.iter().enumerate().filter(|(_, k)| k.0.contains(&low) || k.1.to_lowercase().contains(&low) || k.2.to_lowercase().contains(&low) || k.3.to_lowercase().contains(&low) || k.4.to_lowercase().contains(&low) || k.5.to_lowercase().contains(&low) || winrust_common::tables::extra(k.2, k.2).to_lowercase().contains(&low)) {
             add(k.0, Src::Known(i), &mut out);
         }
     }

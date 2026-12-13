@@ -3731,7 +3731,7 @@ unsafe fn start_menu() {
         if *to == "!hibernate" && !hibernate {
             continue; // switched off in Windows: the item would do nothing (#458)
         }
-        let it = fly::MItem::new(t!(*ru, *en, ja: *ja, pt: *pt, zh: *zh));
+        let it = fly::MItem::new(winrust_common::tables::extra(en, t!(*ru, *en, ja: *ja, pt: *pt, zh: *zh)));
         items.push(if i == WINX_TOOLS.len() { it.sep() } else { it });
         targets.push(*to);
         letters.push(k);

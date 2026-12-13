@@ -194,7 +194,7 @@ fn labels(path: &str) -> (String, String) {
 fn run_labels(line: &str, src: Option<run::Src>) -> (String, String) {
     use winrust_common::t;
     let desc = |i: usize| {
-        t!(run::KNOWN[i].1, run::KNOWN[i].2, ja: run::KNOWN[i].3, pt: run::KNOWN[i].4, zh: run::KNOWN[i].5)
+        winrust_common::tables::extra(run::KNOWN[i].2, t!(run::KNOWN[i].1, run::KNOWN[i].2, ja: run::KNOWN[i].3, pt: run::KNOWN[i].4, zh: run::KNOWN[i].5))
     };
     let known = run::describe(line).map(desc); // a typed or recent command we know gets its description too
     match src {
