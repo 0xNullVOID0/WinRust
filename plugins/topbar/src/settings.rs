@@ -216,6 +216,33 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     }
                 }).swatch(accent).hint(style_name(th.style)));
             }
+            // Follow Windows: one saved look for the light app mode, one for the dark; a click takes the next one
+            if !list.is_empty() {
+                let names = st::windows_looks();
+                v.push(head(t!("Как в Windows", "Follow Windows", ja: "Windows に合わせる", pt: "Seguir o Windows", zh: "跟随 Windows")));
+                for light in [true, false] {
+                    let label = if light { t!("Светлый", "Light", ja: "ライト", pt: "Claro", zh: "浅色") } else { t!("Тёмный", "Dark", ja: "ダーク", pt: "Escuro", zh: "深色") };
+                    let cur = if light { &names.light } else { &names.dark };
+                    let hint = if cur.is_empty() { t!("Выбрать…", "Choose…", ja: "選択…", pt: "Escolher…", zh: "选择…").to_string() } else { cur.clone() };
+                    v.push(Row::new(label, Kind::Action, move |_| {
+                        let list = st::themes();
+                        let mut names = st::windows_looks();
+                        let slot = if light { &mut names.light } else { &mut names.dark };
+                        let next = list.iter().position(|t| t.name == *slot).map_or(0, |i| (i + 1) % list.len().max(1));
+                        if let Some(t) = list.get(next) {
+                            *slot = t.name.clone();
+                            let _ = st::set_windows_looks(&names);
+                            relook(true);
+                        }
+                    }).hint(hint));
+                }
+                if names != st::WindowsLooks::default() {
+                    v.push(Row::new(t!("Использовать постоянный вид", "Use the fixed look", ja: "固定の外観を使う", pt: "Usar aparência fixa", zh: "恢复固定外观"), Kind::Action, |_| {
+                        let _ = st::set_windows_looks(&Default::default());
+                        relook(true);
+                    }));
+                }
+            }
             if !list.is_empty() {
                 v.push(head("")); // the button on a card of its own
             }
@@ -234,6 +261,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                         if k < list.len() {
                             list.remove(k);
                             st::save_themes(&list);
+                            relook(false);
                         }
                     }).hint(style_name(th.style)));
                 }

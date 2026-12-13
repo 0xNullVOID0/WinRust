@@ -130,6 +130,11 @@ The gear at the left end of the bar opens **Bar settings**; a style picked on it
 
 The settings window also sets the bar position (bottom, top, left or right: a side bar shows icons only and the panels open next to it), icon size, and auto-hide. Ctrl+Alt+T tiles the open windows.
 
+To change looks with Windows, open **Saved looks → Follow Windows** and choose a saved look for both **Light** and **Dark**. WinRust uses the Windows **app** mode, including when Windows uses different app and system modes. **Use the fixed look** restores your previous manual settings. Picking a theme or applying a look directly also exits automatic switching.
+
+The optional `%ProgramData%\WinRust\windows-looks.txt` contains `light=<saved look name>` and `dark=<saved look name>`, one per line. An incomplete pair or a deleted look leaves the fixed appearance in use. Switching Windows modes does not write the saved looks or the manual appearance files.
+
+
 The choice is stored in `%ProgramData%\WinRust\style.txt`.
 
 For a teal floating dock, append the two lines from [Mist Teal](assets/themes/mist-teal.txt) to `%ProgramData%\WinRust\themes.txt` (a UTF-8 text file). Open **Bar settings → Saved looks** and pick **Mist Teal Light** or **Mist Teal Dark**.

@@ -2661,9 +2661,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         if !desk() && m == WM_ACTIVATE && (wp & 0xffff) != WA_INACTIVE as usize {
             ui::nav_refresh_pins();
         }
-        if m == winrust_common::style::msg() {
+        let style_changed = m == winrust_common::style::msg();
+        let windows_changed = (m == WM_THEMECHANGED || (m == WM_SETTINGCHANGE && wp == 0))
+            && winrust_common::style::refresh_windows_look();
+        if style_changed || windows_changed {
             // the topbar switched the WinRust style: take it now (the desktop's list keeps its see-through colours)
-            winrust_common::style::reload();
+            if style_changed { winrust_common::style::reload(); }
             if desk() { InvalidateRect(h, ptr::null(), 1); } else { ui::restyle(h); }
             return 0;
         }

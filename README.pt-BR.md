@@ -100,6 +100,8 @@ A escolha fica em `%ProgramData%\WinRust\style.txt`.
 
 Para um dock flutuante verde-azulado, acrescente as duas linhas de [Mist Teal](assets/themes/mist-teal.txt) em `%ProgramData%\WinRust\themes.txt` (UTF-8) e abra **Configurações da barra → Visuais salvos**.
 
+Para o visual acompanhar o Windows: **Configurações da barra → Visuais salvos → Seguir o Windows**, escolha um visual salvo para o modo claro e o escuro.
+
 Fundo translúcido nas prévias do Alt+Tab e da barra: **Configurações da barra → Fundo transparente nas prévias**.
 
 ## Benchmark
