@@ -2636,6 +2636,11 @@ unsafe fn force_fg(hw: HWND) {
     winrust_common::fg::force(hw);
 }
 
+/// Restores a minimized window without injecting a keystroke into whatever was in front: see `fg::force_restore`.
+unsafe fn force_fg_restore(hw: HWND) {
+    winrust_common::fg::force_restore(hw);
+}
+
 thread_local! {
     // windows topbar itself minimized while maximized: they must come back maximized even if the placement flags lost it (#268)
     static WAS_MAX: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
@@ -2675,13 +2680,16 @@ pub(crate) unsafe fn bring(w: HWND) {
         if SetWindowPlacement(w, &wp) == 0 {
             SwitchToThisWindow(w, 1);
         }
-    } else if was_iconic {
-        SwitchToThisWindow(w, 1);
-        if IsIconic(w) != 0 {
-            ShowWindow(w, SW_RESTORE);
+        if GetForegroundWindow() != w {
+            force_fg(w);
         }
-    }
-    if GetForegroundWindow() != w {
+    } else if was_iconic {
+        // `force_restore` confirms the restore before anything else asks for the foreground: `SwitchToThisWindow` returns
+        // before the window is actually in front, and following it at once with a foreground call is what left Edge hung
+        // (the call itself used to inject an Alt keystroke into whichever window was in front then).
+        force_fg_restore(w);
+        return;
+    } else if GetForegroundWindow() != w {
         force_fg(w); // the click that called us owns the foreground, so showing it may not have taken it
     }
 }
@@ -4138,6 +4146,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         return 0;
     }
     match msg {
+        msg if msg == winrust_common::fg::WM_FORCE => {
+            winrust_common::fg::take_foreground(hwnd);
+            return 0;
+        }
         WM_PAINT => paint(hwnd),
         WM_ERASEBKGND => return 1,
         WM_TIMER if wp == 2 => {

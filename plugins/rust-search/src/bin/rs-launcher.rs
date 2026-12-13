@@ -145,6 +145,7 @@ struct St {
     mods: Vec<winrust_common::mods::Mod>, // the user's mods, re-read on every open
     mod_keys: Vec<String>,  // command of each registered mod hotkey (hotkey id = MOD_KEY0 + index)
     scripts: Vec<(std::path::PathBuf, std::time::SystemTime, Option<std::sync::Arc<script::Script>>)>, // loaded script mods (None: failed)
+    ime: Option<(i32, i32, i32)>, // (caret x, composition y, candidate y) for the TSF fallback, see `place_ime`
 }
 thread_local!(static ST: RefCell<St> = RefCell::new(St::default()));
 
@@ -260,6 +261,7 @@ unsafe fn show(h: HWND, run: bool) {
     SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
     SetWindowPos(h, HWND_TOPMOST, x, y + slide, w, hgt, SWP_SHOWWINDOW);
     winrust_common::fg::force(h); // a plain SetForegroundWindow may be refused: the card shows, typing goes elsewhere (#72)
+    place_ime(h); // before the first keystroke: an IME turned on inside the card must not fall back to (0, 0)
     SetTimer(h, T_CARET, 530, None);
     start_anim(h);
 }
@@ -753,6 +755,7 @@ unsafe fn text_changed(h: HWND) {
     } else {
         SetTimer(h, T_DEBOUNCE, 70, None); // wait for a pause in typing before asking
     }
+    ime_follow(h); // the caret moved with the text: keep the candidate list under it
     InvalidateRect(h, null(), 0);
 }
 
@@ -1011,6 +1014,18 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION => {
             place_ime(h);
             DefWindowProcW(h, m, wp, lp)
+        }
+        // the input method changed (a different IME, a different keyboard layout, or the IME was switched on again): the old
+        // position is gone with it, so state it once more. Without this the candidate list of the newly picked IME opened at
+        // the screen's top-left corner, because a popup with no child controls has nothing for the IME to anchor to.
+        WM_INPUTLANGCHANGE | WM_IME_SETCONTEXT | WM_SETFOCUS => {
+            ime_follow(h);
+            DefWindowProcW(h, m, wp, lp)
+        }
+        // TSF input methods ask the window where the composition and the candidate list go instead of being told
+        WM_IME_REQUEST => {
+            let r = ime_request(h, wp, lp);
+            if r != 0 { r } else { DefWindowProcW(h, m, wp, lp) }
         }
         WM_ICONS => {
             let done = std::mem::take(&mut *ICONS_DONE.lock().unwrap());
@@ -1709,14 +1724,20 @@ unsafe fn icon_path(p: &str) -> String {
 const WM_ICONS: u32 = WM_APP + 9;
 static ICONS_DONE: std::sync::Mutex<Vec<(String, isize)>> = std::sync::Mutex::new(Vec::new());
 
-/// The input row draws its own caret, so the IME is told where it is: the composition text and the candidate list
-/// then open under the typed text instead of at the card's corner, hidden by it (#138).
+/// Where the IME should put its composition text and its candidate list: the spot the input row draws the caret at.
+///
+/// The card is a borderless popup without child controls, so there is nothing for the IME to anchor to on its own: without
+/// an explicit position Windows falls back to (0, 0), which put the candidate list in the screen's top-left corner. Told once
+/// is not enough either — the position has to be re-stated whenever the text, the window height or the input method changes
+/// (a switch drops the old one), so `ime_follow` is called from all of those places, not only at the start of a composition.
 unsafe fn place_ime(h: HWND) {
     use windows_sys::Win32::UI::Input::Ime::{CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM, ImmGetContext, ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow};
     let (scale, font, text) = st(|s| (s.scale, s.fonts[F_INPUT], s.text.clone()));
     let p = |v: i32| (v as f32 * scale).round() as i32;
     let mut rc: RECT = zeroed();
-    GetClientRect(h, &mut rc);
+    if GetClientRect(h, &mut rc) == 0 {
+        return;
+    }
     let dc = GetDC(h);
     let old = SelectObject(dc, font as _);
     let mut size: SIZE = zeroed();
@@ -1724,21 +1745,61 @@ unsafe fn place_ime(h: HWND) {
     SelectObject(dc, old);
     ReleaseDC(h, dc);
     // the same spot draw() puts the caret: the end of the text, kept inside the input area
-    let x = (p(58) + size.cx + p(2)).min(rc.right - p(24));
-    let (top, bottom) = (p(INPUT_H) / 2 - p(14), p(INPUT_H) / 2 + p(14));
+    let x = (p(58) + size.cx + p(2)).min(rc.right - p(24)).max(p(24));
+    // the composition runs at the input row's baseline; the candidate list opens just under the whole input row, so neither
+    // the card nor the typed text hides it (it used to start inside the input box, which read as "jumping to the top")
+    let (top, bottom) = (p(INPUT_H) / 2 - p(12), p(INPUT_H) + p(6));
     let imc = ImmGetContext(h);
-    if imc.is_null() {
-        return;
+    if !imc.is_null() {
+        let mut cf: COMPOSITIONFORM = zeroed();
+        cf.dwStyle = CFS_POINT;
+        cf.ptCurrentPos = POINT { x, y: top };
+        ImmSetCompositionWindow(imc, &cf);
+        let mut cand: CANDIDATEFORM = zeroed();
+        cand.dwStyle = CFS_CANDIDATEPOS;
+        cand.ptCurrentPos = POINT { x, y: bottom };
+        ImmSetCandidateWindow(imc, &cand);
+        ImmReleaseContext(h, imc);
     }
-    let mut cf: COMPOSITIONFORM = zeroed();
-    cf.dwStyle = CFS_POINT;
-    cf.ptCurrentPos = POINT { x, y: top };
-    ImmSetCompositionWindow(imc, &cf);
-    let mut cand: CANDIDATEFORM = zeroed();
-    cand.dwStyle = CFS_CANDIDATEPOS;
-    cand.ptCurrentPos = POINT { x, y: bottom };
-    ImmSetCandidateWindow(imc, &cand);
-    ImmReleaseContext(h, imc);
+    // kept for the TSF fallback: `WM_IME_REQUEST` asks for these when no hIMC could be set directly (Microsoft Pinyin and
+    // other TSF IMEs do that), and `WM_IME_SETCONTEXT` asks for the composition window
+    st(|s| s.ime = Some((x, top, bottom)));
+}
+
+/// Restates the IME position after anything that can move the caret or hand the card to another input method.
+unsafe fn ime_follow(h: HWND) {
+    // only while the card is on screen and no dialog of ours has it: a hidden card has no caret to point at
+    if IsWindowVisible(h) != 0 && st(|s| s.ta > 0.0) {
+        place_ime(h);
+    }
+}
+
+/// `WM_IME_REQUEST`: a TSF input method asks where its text and its list belong. `wParam` names the question, `lParam` the
+/// struct to fill in; a non-zero result means "answered". TSF IMEs (Microsoft Pinyin among them) prefer this to `hIMC`, and
+/// the card has no `hIMC` to give them when none is attached yet, so answering here is what keeps the list at the caret.
+unsafe fn ime_request(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    use windows_sys::Win32::UI::Input::Ime::{CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM, IMR_CANDIDATEWINDOW, IMR_COMPOSITIONWINDOW};
+    let _ = h;
+    let Some((x, top, bottom)) = st(|s| s.ime) else { return 0 };
+    if lp == 0 {
+        return 0;
+    }
+    match wp as u32 {
+        IMR_COMPOSITIONWINDOW => {
+            let cf = lp as usize as *mut COMPOSITIONFORM;
+            (*cf).dwStyle = CFS_POINT;
+            (*cf).ptCurrentPos = POINT { x, y: top };
+            1
+        }
+        IMR_CANDIDATEWINDOW => {
+            let cand = lp as usize as *mut CANDIDATEFORM;
+            (*cand).dwIndex = 0;
+            (*cand).dwStyle = CFS_CANDIDATEPOS;
+            (*cand).ptCurrentPos = POINT { x, y: bottom };
+            1
+        }
+        _ => 0,
+    }
 }
 
 unsafe fn ensure_icons(h: HWND) {
