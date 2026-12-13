@@ -92,7 +92,7 @@ pub fn available(found: &[Found]) -> usize {
 
 fn err_text(e: &windows::core::Error) -> String {
     if e.code().0 as u32 == 0x8007_0005 {
-        t!("Нужны права администратора", "Administrator rights are needed", ja: "管理者権限が必要です", pt: "São necessários direitos de administrador", zh: "需要管理员权限").into()
+        t!("Нужны права администратора", "Administrator rights are needed", ja: "管理者権限が必要です", pt: "São necessários direitos de administrador", zh: "需要管理员权限", es: "Se necesitan permisos de administrador").into()
     } else {
         e.message()
     }
@@ -118,14 +118,14 @@ fn start(what: &str, done: impl FnOnce() + Send + 'static, job: impl FnOnce() ->
 
 /// Looks for updates.
 pub fn check(done: impl FnOnce() + Send + 'static) {
-    start(t!("Поиск обновлений…", "Checking for updates…", ja: "更新プログラムを確認しています…", pt: "Verificando atualizações…", zh: "正在检查更新…"), done, || match session().and_then(|s| search(&s)) {
+    start(t!("Поиск обновлений…", "Checking for updates…", ja: "更新プログラムを確認しています…", pt: "Verificando atualizações…", zh: "正在检查更新…", es: "Buscando actualizaciones…"), done, || match session().and_then(|s| search(&s)) {
         Ok(c) => {
             let t = list(&c);
             let n = available(&t);
             let note = if t.is_empty() {
-                t!("Обновлений нет: установлены все", "You're up to date", ja: "最新の状態です", pt: "Você está atualizado", zh: "已安装所有更新").into()
+                t!("Обновлений нет: установлены все", "You're up to date", ja: "最新の状態です", pt: "Você está atualizado", zh: "已安装所有更新", es: "Estás al día").into()
             } else {
-                tf!("Найдено обновлений: {}", "Updates found: {}", ja: "見つかった更新プログラム: {}", pt: "Atualizações encontradas: {}", zh: "找到更新：{}", n) + &if n < t.len() { tf!(", необязательных: {}", ", optional: {}", ja: "、オプション: {}", pt: ", opcionais: {}", zh: "，可选：{}", t.len() - n) } else { String::new() }
+                tf!("Найдено обновлений: {}", "Updates found: {}", ja: "見つかった更新プログラム: {}", pt: "Atualizações encontradas: {}", zh: "找到更新：{}", es: "Actualizaciones encontradas: {}", n) + &if n < t.len() { tf!(", необязательных: {}", ", optional: {}", ja: "、オプション: {}", pt: ", opcionais: {}", zh: "，可选：{}", t.len() - n) } else { String::new() }
             };
             with(|s| {
                 s.picked.retain(|p| t.iter().any(|f| f.optional && &f.id == p)); // a pick survives a new search
@@ -133,14 +133,14 @@ pub fn check(done: impl FnOnce() + Send + 'static) {
             });
             note
         }
-        Err(e) => tf!("Не удалось проверить: {}", "Could not check: {}", ja: "確認できませんでした: {}", pt: "Não foi possível verificar: {}", zh: "无法检查：{}", err_text(&e)),
+        Err(e) => tf!("Не удалось проверить: {}", "Could not check: {}", ja: "確認できませんでした: {}", pt: "Não foi possível verificar: {}", zh: "无法检查：{}", es: "No se pudo comprobar: {}", err_text(&e)),
     });
 }
 
 /// Downloads and installs the updates Windows would install by itself (`picked` false), or the optional ones picked.
 pub fn install(picked: bool, done: impl FnOnce() + Send + 'static) {
     let ids = state().picked;
-    start(t!("Загрузка и установка обновлений…", "Downloading and installing updates…", ja: "更新プログラムをダウンロードしてインストールしています…", pt: "Baixando e instalando atualizações…", zh: "正在下载并安装更新…"), done, move || {
+    start(t!("Загрузка и установка обновлений…", "Downloading and installing updates…", ja: "更新プログラムをダウンロードしてインストールしています…", pt: "Baixando e instalando atualizações…", zh: "正在下载并安装更新…", es: "Descargando e instalando actualizaciones…"), done, move || {
         let wanted = |f: &Found| if picked { f.optional && ids.contains(&f.id) } else { !f.optional };
         let mut done_ids = Vec::new();
         let mut run = || -> windows::core::Result<String> {
@@ -167,7 +167,7 @@ pub fn install(picked: bool, done: impl FnOnce() + Send + 'static) {
                 let inst = s.CreateUpdateInstaller()?;
                 inst.SetUpdates(&found)?;
                 let r = inst.Install()?;
-                Ok(if r.RebootRequired()?.as_bool() { t!("Установлено. Нужна перезагрузка", "Installed. Restart to finish", ja: "インストールしました。完了するには再起動してください", pt: "Instalado. Reinicie para concluir", zh: "安装完成，需要重启").into() } else { t!("Обновления установлены", "Updates installed", ja: "更新プログラムをインストールしました", pt: "Atualizações instaladas", zh: "更新已安装").into() })
+                Ok(if r.RebootRequired()?.as_bool() { t!("Установлено. Нужна перезагрузка", "Installed. Restart to finish", ja: "インストールしました。完了するには再起動してください", pt: "Instalado. Reinicie para concluir", zh: "安装完成，需要重启", es: "Instaladas. Reinicia para terminar").into() } else { t!("Обновления установлены", "Updates installed", ja: "更新プログラムをインストールしました", pt: "Atualizações instaladas", zh: "更新已安装", es: "Actualizaciones instaladas").into() })
             }
         };
         let r = run();
@@ -181,7 +181,7 @@ pub fn install(picked: bool, done: impl FnOnce() + Send + 'static) {
                 });
                 m
             }
-            Err(e) => tf!("Не удалось установить: {}", "Could not install: {}", ja: "インストールできませんでした: {}", pt: "Não foi possível instalar: {}", zh: "无法安装：{}", err_text(&e)),
+            Err(e) => tf!("Не удалось установить: {}", "Could not install: {}", ja: "インストールできませんでした: {}", pt: "Não foi possível instalar: {}", zh: "无法安装：{}", es: "No se pudo instalar: {}", err_text(&e)),
         }
     });
 }

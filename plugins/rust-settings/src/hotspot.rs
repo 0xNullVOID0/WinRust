@@ -63,7 +63,7 @@ pub fn set(on: bool, done: impl FnOnce() + Send + 'static) {
                     Err(e) => e.message(),
                 }
             }
-            None => t!("Нет подключения к интернету для раздачи", "No internet connection to share", ja: "共有できるインターネット接続がありません", pt: "Sem conexão com a internet para compartilhar", zh: "没有可共享的互联网连接").into(),
+            None => t!("Нет подключения к интернету для раздачи", "No internet connection to share", ja: "共有できるインターネット接続がありません", pt: "Sem conexão com a internet para compartilhar", zh: "没有可共享的互联网连接", es: "No hay conexión a internet para compartir").into(),
         };
         read(note);
         done();
@@ -83,7 +83,7 @@ pub fn valid_pass(s: &str) -> bool {
 /// Saves a new name (`pass` None) or password (`ssid` None) of the shared network; Windows applies it the next time it starts.
 pub fn configure(ssid: Option<String>, pass: Option<String>, done: impl FnOnce() + Send + 'static) {
     std::thread::spawn(move || {
-        let r = manager().ok_or_else(|| t!("Нет подключения к интернету для раздачи", "No internet connection to share", ja: "共有できるインターネット接続がありません", pt: "Sem conexão com a internet para compartilhar", zh: "没有可共享的互联网连接").to_string()).and_then(|m| {
+        let r = manager().ok_or_else(|| t!("Нет подключения к интернету для раздачи", "No internet connection to share", ja: "共有できるインターネット接続がありません", pt: "Sem conexão com a internet para compartilhar", zh: "没有可共享的互联网连接", es: "No hay conexión a internet para compartir").to_string()).and_then(|m| {
             let c = m.GetCurrentAccessPointConfiguration().map_err(|e| e.message())?;
             if let Some(s) = &ssid {
                 c.SetSsid(&HSTRING::from(s)).map_err(|e| e.message())?;
