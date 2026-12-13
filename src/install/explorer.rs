@@ -408,7 +408,7 @@ pub(crate) fn rx_install() -> Result<(), String> {
         }
         // A logon task starts the overlay right at sign-in; Explorer runs the Run key only after its own startup delay (~20 s of
         // plain Windows on screen). Limited run level: the shell side must never run elevated. Fallback: the Run key.
-        let task = format!("{} Register-ScheduledTask -TaskName rs-overlay -Force -Action (New-ScheduledTaskAction -Execute '{}' -Argument '--overlay') -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)) | Out-Null", task_user(), sh.display());
+        let task = format!("{} Register-ScheduledTask -TaskName rs-overlay -Force -Action (New-ScheduledTaskAction -Execute '{}' -Argument '--overlay') -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 4) | Out-Null", task_user(), sh.display());
         let task_ok = run("powershell", &["-NoProfile", "-Command", &task]).is_ok();
         if task_ok {
             let _ = run("reg", &["delete", RUN_KEY, "/v", "rs-overlay", "/f"]);
