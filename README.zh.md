@@ -96,16 +96,12 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 
 选择保存在 `%ProgramData%\WinRust\style.txt`。
 
-<<<<<<< C:\Users\lemxy\AppData\Local\Temp\tmpe5bxqb_o/o
 想要青色浮动停靠栏：把 [Mist Teal](assets/themes/mist-teal.txt) 中的两行追加到 `%ProgramData%\WinRust\themes.txt`（UTF-8），然后打开**任务栏设置 → 已保存的外观**。
 
 让外观跟随 Windows：**任务栏设置 → 已保存的外观 → 跟随 Windows**，分别为浅色和深色选择一个已保存的外观。
 
-||||||| C:\Users\lemxy\AppData\Local\Temp\tmpe5bxqb_o/b
-=======
-在任务栏齿轮菜单的**颜色与透明度**中开启**窗口预览使用透明背景**，Alt+Tab 和任务栏窗口预览的外缘会透出后面的内容，卡片、标题和实时缩略图仍保持实色。该选项默认关闭，独立于**任务栏不透明度**。
+在**任务栏设置**的透明度部分开启**窗口预览使用透明背景**，Alt+Tab 和任务栏窗口预览的外缘会透出后面的内容，卡片、标题和实时缩略图仍保持实色。该选项默认关闭，独立于**任务栏不透明度**。
 
->>>>>>> C:\Users\lemxy\AppData\Local\Temp\tmpe5bxqb_o/t
 ## 基准测试
 
 在一台机器上的一次性测量（Windows 11 IoT Enterprise 10.0.26300、RTX 4060 Laptop、NTFS）。把它们看作数量级，而不是实验室数据。
