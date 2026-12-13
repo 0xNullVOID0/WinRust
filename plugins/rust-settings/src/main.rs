@@ -70,6 +70,8 @@ enum Row {
     Wifi(wifi::Net, String),
     /// A right-click menu extension: its switch blocks or unblocks the CLSID.
     Menu(menu::Entry),
+    /// An optional Windows update (id, title, picked): its switch picks it for "Install selected".
+    Optional(String, String, bool),
 }
 
 #[derive(Clone, Copy)]
@@ -123,6 +125,8 @@ enum Cmd {
     BtFiles(&'static str), // fsquirt.exe -send / -receive
     Check,
     Install,
+    InstallPicked,
+    PickUpdate(String),
     Wallpaper,
 }
 
@@ -709,24 +713,44 @@ fn apps_rows(list: &[ext::App]) -> Vec<Row> {
 
 fn wu_rows() -> Vec<Row> {
     let s = wu::state();
+    let found = s.found.clone().unwrap_or_default();
     let status = match (&s.busy, &s.found) {
         (Some(b), _) => b.clone(),
         (_, None) => t!("Ещё не проверялось", "Not checked yet", ja: "まだ確認していません", pt: "Ainda não verificado", zh: "尚未检查").into(),
-        (_, Some(f)) if f.is_empty() => t!("Всё установлено", "Up to date", ja: "最新の状態です", pt: "Atualizado", zh: "已是最新").into(),
-        (_, Some(f)) => tf!("Доступно обновлений: {}", "Updates available: {}", ja: "利用可能な更新プログラム: {}", pt: "Atualizações disponíveis: {}", zh: "可用更新：{}", f.len()),
+        (_, Some(_)) if wu::available(&found) == 0 => t!("Всё установлено", "Up to date", ja: "最新の状態です", pt: "Atualizado", zh: "已是最新").into(),
+        (_, Some(_)) => tf!("Доступно обновлений: {}", "Updates available: {}", ja: "利用可能な更新プログラム: {}", pt: "Atualizações disponíveis: {}", zh: "可用更新：{}", wu::available(&found)),
     };
     let mut rows = vec![Row::Header(t!("Центр обновления Windows", "Windows Update", ja: "Windows Update", pt: "Windows Update", zh: "Windows 更新").into()), Row::Info(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态").into(), status)];
     if !s.note.is_empty() {
         rows.push(Row::Info(t!("Результат", "Result", ja: "結果", pt: "Resultado", zh: "结果").into(), s.note.clone()));
     }
-    for title in s.found.iter().flatten().take(30) {
-        rows.push(Row::Info(t!("Обновление", "Update", ja: "更新", pt: "Atualizar", zh: "更新").into(), title.clone()));
+    for f in found.iter().filter(|f| !f.optional).take(30) {
+        rows.push(Row::Info(t!("Обновление", "Update", ja: "更新", pt: "Atualizar", zh: "更新").into(), f.title.clone()));
     }
-    if s.busy.is_none() {
+    let idle = s.busy.is_none();
+    if idle {
         rows.push(Row::Item(t!("Проверить наличие обновлений", "Check for updates", ja: "更新プログラムのチェック", pt: "Verificar atualizações", zh: "检查更新").into(), String::new(), Cmd::Check));
-        if s.found.as_ref().is_some_and(|f| !f.is_empty()) {
+        if wu::available(&found) > 0 {
             rows.push(Row::Item(t!("Скачать и установить", "Download and install", ja: "ダウンロードしてインストール", pt: "Baixar e instalar", zh: "下载并安装").into(), t!("нужны права администратора", "needs administrator rights", ja: "管理者権限が必要です", pt: "requer direitos de administrador", zh: "需要管理员权限").into(), Cmd::Install));
         }
+    }
+    // the optional ones, as the Settings app's "Optional updates": nothing is picked until the user picks it
+    let group = |driver: bool| found.iter().filter(move |f| f.optional && f.driver == driver);
+    for (driver, name) in [(true, t!("Обновления драйверов", "Driver updates", ja: "ドライバー更新プログラム", pt: "Atualizações de driver", zh: "驱动程序更新")), (false, t!("Другие обновления", "Other updates", ja: "その他の更新プログラム", pt: "Outras atualizações", zh: "其他更新"))] {
+        let n = group(driver).count();
+        if n > 0 {
+            rows.push(Row::Header(format!("{name} ({n})")));
+            rows.extend(group(driver).take(30).map(|f| Row::Optional(f.id.clone(), f.title.clone(), s.picked.contains(&f.id))));
+        }
+    }
+    if idle && found.iter().any(|f| f.optional) {
+        let picked = s.picked.len();
+        let label = t!("Установить выбранные", "Install selected", ja: "選択した項目をインストール", pt: "Instalar selecionadas", zh: "安装所选更新");
+        rows.push(if picked == 0 {
+            Row::Info(label.into(), t!("отметьте нужные обновления", "select the updates you want", ja: "インストールする更新プログラムを選択してください", pt: "selecione as atualizações desejadas", zh: "选择要安装的更新").into())
+        } else {
+            Row::Item(label.into(), tf!("выбрано: {}", "selected: {}", ja: "選択: {}", pt: "selecionadas: {}", zh: "已选择：{}", picked), Cmd::InstallPicked)
+        });
     }
     rows
 }
@@ -1095,6 +1119,10 @@ unsafe fn paint(hwnd: HWND) {
                         text(mem, body, &e.name, RECT { right: inner.right - p(60), ..inner }, t.fg, DT_LEFT);
                         switch(inner, r, Some(e.on));
                     }
+                    Row::Optional(_, title, on) => {
+                        text(mem, body, title, RECT { right: inner.right - p(60), ..inner }, t.fg, DT_LEFT);
+                        switch(inner, r, Some(*on));
+                    }
                     Row::Toggle { label, key, name, on_when, default } => {
                         text(mem, body, label, inner, t.fg, DT_LEFT);
                         switch(inner, r, Some(is_on(sys::dword(HKEY_CURRENT_USER, key, name), *on_when, *default)));
@@ -1344,6 +1372,7 @@ fn click(x: i32, y: i32, cw: i32) -> Option<Act> {
             }
             Row::Wifi(n, _) => Some(Act::Wifi(n.clone())),
             Row::Menu(e) => Some(Act::Menu(e.clsid.clone(), !e.on)),
+            Row::Optional(id, ..) => Some(Act::Cmd(Cmd::PickUpdate(id.clone()))),
             Row::Adapter(ad, _) => Some(Act::Adapter(ad.name.clone())),
             Row::Switch(_, _, op) => Some(Act::Do(*op)),
             Row::Info(..) | Row::Header(_) => None,
@@ -1542,10 +1571,11 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         BY_DATE.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
                         ping();
                     }
-                    Cmd::Install => {
-                        wu::install(ping);
+                    Cmd::Install | Cmd::InstallPicked => {
+                        wu::install(matches!(c, Cmd::InstallPicked), ping);
                         ping();
                     }
+                    Cmd::PickUpdate(id) => wu::pick(&id),
                     Cmd::Uninstall(_) | Cmd::BtUnpair(_) => {}
                 }
             }
