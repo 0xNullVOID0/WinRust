@@ -33,6 +33,7 @@ mod ui; // the look: palette, painted tabs / toolbar / address pill / status lin
 mod pins;
 mod recycle; // rust-explorer --bin: the Recycle Bin window (restore, delete, empty) without Explorer
 mod desk_icons; // high-DPI shell icons (SHIL_EXTRALARGE / SHIL_JUMBO) and drag ghost bitmaps
+mod desk_alpha; // unified 32-bit ARGB dirty-rect desktop compositor (live wallpapers + static)
 
 static DESKTOP: AtomicBool = AtomicBool::new(false);
 fn desk() -> bool { DESKTOP.load(Relaxed) }
@@ -66,7 +67,7 @@ fn follow_wallpaper(h: HWND) {
         reload_wall();
         unsafe { InvalidateRect(h, ptr::null(), 1) };
         let list = ST.with_borrow(|st| st.list);
-        unsafe { InvalidateRect(list, ptr::null(), 1) };
+        unsafe { desk_alpha::invalidate_wallpaper(list); InvalidateRect(list, ptr::null(), 1); }
     }
 }
 /// Where the file manager window was when it last closed: %APPDATA%\rust-explorer\window.txt, `max|normal left top right bottom`
@@ -180,7 +181,10 @@ fn follow_bin(list: HWND) {
     let now = BIN_FULL.load(Relaxed);
     if now == 0 || BIN_SHOWN.replace(now) == now { return; }
     let i = ST.with_borrow_mut(|st| st.rows.iter_mut().position(|r| r.name == BIN).inspect(|&i| st.rows[i].icon = -1));
-    if let Some(i) = i { put(list, LVM_REDRAWITEMS, i, i as isize); }
+    if let Some(i) = i {
+        put(list, LVM_REDRAWITEMS, i, i as isize);
+        unsafe { desk_alpha::request_render(list) };
+    }
 }
 struct Row { name: String, dir: bool, size: u64, time: u64, icon: i32, thumb: i32, hdr: bool } // time: FILETIME ticks; thumb: -2 not asked, -1 asked, >=0 image-list index
 
@@ -716,6 +720,7 @@ unsafe fn apply_icon_size(list: HWND) {
     let scale = desktop_scale() as i32;
     let px = ui::sc((32 * scale + 50) / 100).max(1);
     desk_icons::clear_cache(px);
+    desk_alpha::clear_label_cache();
     let il = ImageList_Create(px, px, ILC_COLOR32 | ILC_MASK, 64, 64);
     if il == 0 { return; }
     let old = DESK_IL.replace(il as isize);
@@ -727,13 +732,14 @@ unsafe fn apply_icon_size(list: HWND) {
     put(list, WM_SETFONT, font as usize, 1);
     let old_font = DESK_FONT.replace(font as isize);
     if old_font != 0 { windows_sys::Win32::Graphics::Gdi::DeleteObject(old_font as _); }
+    desk_alpha::request_render(list);
 }
 fn icons_hidden() -> bool { icons_marker().exists() }
 fn set_icons_hidden(hide: bool) {
     let m = icons_marker();
     if hide { if let Some(d) = m.parent() { let _ = fs::create_dir_all(d); } let _ = fs::write(&m, "1"); } else { let _ = fs::remove_file(&m); }
     let list = ST.with_borrow(|st| st.list);
-    unsafe { ShowWindow(list, if hide { SW_HIDE } else { SW_SHOW }) };
+    unsafe { ShowWindow(list, if hide { SW_HIDE } else { SW_SHOW }); if !hide { desk_alpha::request_render(list); } }
 }
 
 /// Right click on empty space: the folder's own menu.
@@ -1918,6 +1924,7 @@ mod sh {
                 super::put(list, super::LVM_SETITEMSTATE, row as usize, &it as *const _ as isize);
                 super::put(list, super::LVM_REDRAWITEMS, row as usize, row);
             }
+            if super::desk() { unsafe { super::desk_alpha::request_render(list) }; }
         }
 
         fn unlight(&self) {
@@ -2110,16 +2117,14 @@ mod desk {
     #![allow(unsafe_op_in_unsafe_fn)]
     use super::*;
     use std::{cell::Cell, collections::{HashMap, HashSet}};
-    use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HDC, ScreenToClient};
+    use windows_sys::Win32::Graphics::Gdi::{FillRect, HDC, ScreenToClient};
 
     pub const SPAWN_WORKERW: u32 = 0x052C; // what wallpaper apps send to "Progman" to get a window behind the icons
-    const KEY: u32 = 0x0001_0001; // rgb(1, 0, 1): the list's background colour, made see-through while a live wallpaper runs
 
     thread_local! {
         static DRAG_FROM: Cell<Option<(i32, i32)>> = const { Cell::new(None) }; // our own icon drag: where it started (list coords)
         static DROP_AT: Cell<Option<(i32, i32)>> = const { Cell::new(None) }; // ...and where it was dropped (screen coords)
         static WORKERW: Cell<isize> = const { Cell::new(0) };
-        static LIVE: Cell<bool> = const { Cell::new(false) }; // a live wallpaper is running in WORKERW
     }
 
     /// The live-wallpaper window follows the desktop's size (monitors added, removed or resized).
@@ -2240,6 +2245,7 @@ mod desk {
             put(list, LVM_INSERTITEMW, 0, &it as *const _ as isize);
         }
         relayout(list);
+        unsafe { desk_alpha::request_render(list) };
     }
 
     pub fn relayout(list: HWND) {
@@ -2263,6 +2269,7 @@ mod desk {
             set_pos(list, i, g.at(c));
         }
         if only_new { save(list); }
+        unsafe { desk_alpha::request_render(list) };
     }
 
     // ---------- moving icons ----------
@@ -2271,14 +2278,27 @@ mod desk {
     pub fn drag_start(from: (i32, i32)) { DRAG_FROM.set(Some(from)); DROP_AT.set(None); }
     /// Moves icons that OLE cannot drag: waits for the button, then places them.
     pub fn drag_icon(h: HWND, list: HWND) {
+        let first = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
+        let sys_idx = ST.with_borrow_mut(|st| {
+            let dir = st.dir.clone();
+            let r = st.rows.get_mut(usize::try_from(first).ok()?)?;
+            if r.icon < 0 { r.icon = icon_of(&dir.join(&r.name), r.dir); }
+            Some(r.icon)
+        }).unwrap_or(-1);
         unsafe {
             SetCapture(h as _);
             let mut m: MSG = std::mem::zeroed();
             while GetCapture() == h as _ && GetMessageW(&mut m, 0 as _, 0, 0) > 0 {
                 if m.message == WM_LBUTTONUP { break; }
+                if m.message == WM_MOUSEMOVE && sys_idx >= 0 {
+                    let mut pt: POINT = std::mem::zeroed();
+                    GetCursorPos(&mut pt); ScreenToClient(list, &mut pt);
+                    desk_alpha::set_drag_ghost(list, Some((sys_idx, pt.x, pt.y)));
+                }
                 DispatchMessageW(&m);
             }
             ReleaseCapture();
+            desk_alpha::set_drag_ghost(list, None);
         }
         drag_end(h, list);
     }
@@ -2334,56 +2354,56 @@ mod desk {
             set_pos(list, i, g.at(c));
         }
         save(list);
+        unsafe { desk_alpha::request_render(list) };
         true
     }
 
     // ---------- Wallpaper Engine (and other live wallpapers) ----------
     //
-    // They look for the "Progman" window (that is our desktop's class), send it 0x052C and put their window into the
-    // "WorkerW" that appears: Windows 11 24H2 has it as a child of Progman, under the icons. Ours is the same, and while it
-    // holds a wallpaper the icon list turns see-through (colour key) so the wallpaper shows between the icons.
+    // They look for the "Progman" window (our desktop's class), send it 0x052C and place their window into the
+    // "WorkerW" child behind the icons. While WorkerW holds a live wallpaper the icon list switches to a 32-bit
+    // premultiplied ARGB layered surface (UpdateLayeredWindowIndirect) so icons, shadowed labels, and marquee
+    // selection composite cleanly without color-key halos or click-through breakage.
 
     pub unsafe fn spawn_workerw(h: HWND) {
-        if WORKERW.get() != 0 && IsWindow(WORKERW.get() as HWND) != 0 { return; }
+        if WORKERW.get() != 0 && IsWindow(WORKERW.get() as HWND) != 0 { SetTimer(h, 9, 150, None); return; }
         let mut r: RECT = std::mem::zeroed();
         GetClientRect(h, &mut r);
         let ww = CreateWindowExW(0, w("WorkerW").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE, 0, 0, r.right, r.bottom, h, 0 as _, GetModuleHandleW(ptr::null()), ptr::null());
         SetWindowPos(ww, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); // under the icon list
         WORKERW.set(ww as isize);
+        SetTimer(h, 9, 150, None);
     }
 
-    /// Every couple of seconds: a wallpaper window inside WorkerW = live mode on, none = back to the picture.
-    pub unsafe fn check_live(list: HWND) {
+    /// Checks for visible children inside WorkerW and updates live-alpha mode + non-fullscreen widget cutouts.
+    pub unsafe fn check_live(h: HWND, list: HWND) {
         let ww = WORKERW.get() as HWND;
-        let live = !ww.is_null() && IsWindow(ww) != 0 && !GetWindow(ww, GW_CHILD).is_null();
-        if live == LIVE.replace(live) { return; }
-        // the list stays "transparent" (its background is what the desktop paints: the key colour while live, see erase()),
-        // so it keeps drawing the label shadows; the colour key then cuts the background out
-        let ex = GetWindowLongPtrW(list, GWL_EXSTYLE);
-        if live {
-            SetWindowLongPtrW(list, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize);
-            SetLayeredWindowAttributes(list, KEY, 0, LWA_COLORKEY);
-        } else {
-            SetWindowLongPtrW(list, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as isize));
+        let (mut live, mut cutouts) = (false, vec![]);
+        if !ww.is_null() && IsWindow(ww) != 0 {
+            let (vx, vy, ..) = virt();
+            let mons = super::wall::monitors(vx, vy);
+            let mut child = GetWindow(ww, GW_CHILD);
+            while !child.is_null() {
+                if IsWindowVisible(child) != 0 {
+                    live = true;
+                    let mut wr: RECT = std::mem::zeroed();
+                    if GetWindowRect(child, &mut wr) != 0 && wr.right > wr.left && wr.bottom > wr.top {
+                        let (mut tl, mut br) = (POINT { x: wr.left, y: wr.top }, POINT { x: wr.right, y: wr.bottom });
+                        ScreenToClient(h, &mut tl); ScreenToClient(h, &mut br);
+                        let cr = RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y };
+                        if !mons.iter().any(|&m| desk_alpha::covers_monitor(cr, m)) { cutouts.push(cr); }
+                    }
+                }
+                child = GetWindow(child, GW_HWNDNEXT);
+            }
         }
-        InvalidateRect(list, ptr::null(), 1);
+        desk_alpha::set_live(h, list, live, cutouts);
     }
 
-    /// The desktop's background: the key colour while a live wallpaper shows through, else the picture. false = none to paint.
-    pub unsafe fn erase(dc: HDC, h: HWND) -> bool {
+    /// The desktop's static picture background. false = none to paint.
+    pub unsafe fn erase(dc: HDC, _h: HWND) -> bool {
         let (bmp, cw, ch) = WALL.get();
-        if LIVE.get() {
-            let mut r: RECT = std::mem::zeroed();
-            GetClientRect(h, &mut r);
-            let b = CreateSolidBrush(KEY);
-            FillRect(dc, &r, b);
-            DeleteObject(b);
-        } else if bmp != 0 {
-            wall::paint(dc, bmp, cw, ch);
-        } else {
-            return false;
-        }
-        true
+        if bmp != 0 { wall::paint(dc, bmp, cw, ch); true } else { false }
     }
 
     /// Route context-menu keys on the desktop's native list without intercepting the rename editor.
@@ -2515,11 +2535,17 @@ unsafe fn delete_word(h: HWND) {
     }
 }
 
-/// Rename box subclass: only Ctrl+Backspace is ours.
+/// Rename box subclass: Ctrl+Backspace plus layered-desktop refresh while typing.
 unsafe extern "system" fn label_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
-        if m == WM_CHAR && wp == 0x7F { delete_word(h); return 0; }
-        CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(LABEL_OLD.load(std::sync::atomic::Ordering::Relaxed)), h, m, wp, lp)
+        if m == WM_CHAR && wp == 0x7F {
+            delete_word(h);
+            if desk() { desk_alpha::request_render(ST.with_borrow(|st| st.list)); }
+            return 0;
+        }
+        let r = CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(LABEL_OLD.load(std::sync::atomic::Ordering::Relaxed)), h, m, wp, lp);
+        if desk() && matches!(m, WM_CHAR | WM_KEYDOWN | WM_KEYUP | WM_PASTE | WM_CUT) { desk_alpha::request_render(ST.with_borrow(|st| st.list)); }
+        r
     }
 }
 
@@ -2564,7 +2590,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     edit = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32, 0, 0, 0, 0, tab, 0 as _, inst, ptr::null());
                     EDIT_OLD.store(SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed);
                 }
-                let view = if desk() { LVS_ICON } else { LVS_REPORT };
+                let view = if desk() { LVS_ICON | WS_CLIPCHILDREN } else { LVS_REPORT };
                 let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | view | if desk() { 0 } else { LVS_OWNERDATA } | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
                 put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
                 let mut fi: SHFILEINFOW = std::mem::zeroed();
@@ -2578,8 +2604,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, ex as usize, ex as isize);
                     for msg in [LVM_SETBKCOLOR, LVM_SETTEXTBKCOLOR] { put(list, msg, 0, CLR_NONE); }
                     put(list, LVM_SETTEXTCOLOR, 0, 0x00FF_FFFF);
+                    desk_alpha::attach(list);
                     reload_wall();
-                    // grey (not ClearType) smoothing: on a live wallpaper the labels sit on a colour key, where ClearType leaves coloured fringes
                     // like explorer's desktop: wallpaper apps look for a SHELLDLL_DefView under Progman
                     CreateWindowExW(0, w("SHELLDLL_DefView").as_ptr(), ptr::null(), WS_CHILD, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
                     watch_desktop(h as isize);
@@ -2655,6 +2681,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     reload_wall(); // monitors came, went or changed resolution: each one gets its picture again
                     let (vx, vy, vw, vh) = virt();
                     SetWindowPos(h, HWND_BOTTOM, vx, vy, vw, vh, SWP_NOACTIVATE); // WM_SIZE lays out
+                    desk_alpha::invalidate_wallpaper(ST.with_borrow(|st| st.list));
                     InvalidateRect(h, ptr::null(), 1);
                 } else if wp == SPI_SETDESKWALLPAPER as usize {
                     follow_wallpaper(h);
@@ -2686,6 +2713,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 if desk() {
                     place_desk_list(list);
                     desk::size_workerw(cw, ch);
+                    desk::check_live(h, list);
                 } else {
                     ui::layout_children(cw, ch);
                     InvalidateRect(h, ptr::null(), 0);
@@ -2761,7 +2789,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let list = ST.with_borrow(|st| st.list);
                 match nm.code {
                     NM_CUSTOMDRAW if nm.hwndFrom == list && !desk() => return ui::list_draw(lp), // the rows are painted by hand
-                    LVN_ITEMCHANGED | LVN_ODSTATECHANGED => ui::status_dirty(h), // selection count in the status line
+                    LVN_ITEMCHANGED | LVN_ODSTATECHANGED => { ui::status_dirty(h); if desk() { desk_alpha::request_render(list); } }
                     // typing a letter jumps to the next row that starts with it (#81): a virtual list asks us to search
                     LVN_ODFINDITEMW if nm.hwndFrom == list => {
                         let f = &*(lp as *const NMLVFINDITEMW);
@@ -2946,6 +2974,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         if hdr || ST.with_borrow(|st| usize::try_from((*(lp as *const NMLVDISPINFOW)).item.iItem).ok().and_then(|i| st.rows.get(i)).is_some_and(|r| r.name == BIN)) { return 1; } // a heading or the Recycle Bin cannot be renamed
                         let e = SendMessageW(ST.with_borrow(|st| st.list), LVM_GETEDITCONTROL, 0, 0) as HWND;
                         if e != 0 as HWND { LABEL_OLD.store(SetWindowLongPtrW(e, GWLP_WNDPROC, label_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed); }
+                        if desk() { desk_alpha::request_render(list); }
                     }
                     LVN_ENDLABELEDITW => {
                         let it = &(*(lp as *const NMLVDISPINFOW)).item;
@@ -2958,6 +2987,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                                 PostMessageW(h, WM_APP, 0, 0); // reload after the edit control is gone
                             }
                         }
+                        if desk() { desk_alpha::request_render(list); }
                     }
                     _ => {}
                 }
@@ -3037,11 +3067,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 0
             }
             desk::SPAWN_WORKERW if desk() => { desk::spawn_workerw(h); 0 }
+            WM_TIMER if desk() && wp == 9 => { KillTimer(h, 9); desk::check_live(h, ST.with_borrow(|st| st.list)); 0 }
             WM_TIMER if desk() && wp == 7 => {
                 follow_wallpaper(h);
                 let list = ST.with_borrow(|st| st.list);
                 if set_desktop_spacing(list) { reload(h); }
-                desk::check_live(list);
+                desk::check_live(h, list);
                 follow_bin(list);
                 0
             }
