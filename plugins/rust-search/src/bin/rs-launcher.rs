@@ -402,6 +402,9 @@ unsafe fn run_selected(h: HWND, admin: bool) {
 unsafe fn start_cmd(line: &str, admin: bool) -> bool {
     use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
     let (file, args) = run::split_cmd(&run::expand(line), |p| std::path::Path::new(p).exists());
+    if !admin && args.is_empty() && winrust_common::open_this_pc(&file) {
+        return true;
+    }
     let (file, args) = run::control_applet(file, args);
     if !admin && let Some(rx) = winrust_common::replacement_file_manager() {
         use winrust_common::files::{Target, windows_explorer};

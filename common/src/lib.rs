@@ -76,6 +76,18 @@ pub fn reveal(path: &str) {
     };
 }
 
+pub const THIS_PC: &str = "shell:MyComputerFolder";
+
+pub fn is_this_pc_address(address: &str) -> bool {
+    [THIS_PC, "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"]
+        .iter().any(|known| address.eq_ignore_ascii_case(known))
+}
+
+/// Open the supported This PC address in the active replacement; leave other addresses alone.
+pub fn open_this_pc(address: &str) -> bool {
+    is_this_pc_address(address) && replacement_file_manager().is_some_and(|exe| launch::executable_args(&exe, &[THIS_PC]))
+}
+
 /// The UI languages. The Windows display language by default (English if untranslated); the choice lives in %ProgramData%\WinRust\lang.txt.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lang {
