@@ -100,6 +100,8 @@ A escolha fica em `%ProgramData%\WinRust\style.txt`.
 
 Para um dock flutuante verde-azulado, acrescente as duas linhas de [Mist Teal](assets/themes/mist-teal.txt) em `%ProgramData%\WinRust\themes.txt` (UTF-8) e abra **Configurações da barra → Visuais salvos**.
 
+Fundo translúcido nas prévias do Alt+Tab e da barra: **Configurações da barra → Fundo transparente nas prévias**.
+
 ## Benchmark
 
 Medições pontuais em uma única máquina (Windows 11 IoT Enterprise 10.0.26300, RTX 4060 Laptop, NTFS). Trate-as como ordens de grandeza, não como números de laboratório.

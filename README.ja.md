@@ -100,6 +100,8 @@ UAC が**別の管理者**のパスワードを求めた場合でも、ユーザ
 
 ティール色のフローティングドックは、[Mist Teal](assets/themes/mist-teal.txt) の 2 行を `%ProgramData%\WinRust\themes.txt` (UTF-8) に追記し、**バーの設定 → 保存した外観** から選びます。
 
+Alt+Tab とタスクバーのプレビュー背景を半透明にするには、**バーの設定 → プレビューの背景を透過** をオンにします。
+
 ## ベンチマーク
 
 1 台のマシン (Windows 11 IoT Enterprise 10.0.26300、RTX 4060 Laptop、NTFS) での単発の測定です。実験室の数値ではなく、桁の目安として見てください。
