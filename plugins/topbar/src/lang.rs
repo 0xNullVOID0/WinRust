@@ -10,16 +10,122 @@ pub(crate) unsafe fn layouts() -> (Vec<HKL>, HKL) {
     (l[..n].to_vec(), GetKeyboardLayout(GetWindowThreadProcessId(app_window(), null_mut())))
 }
 
-/// A layout's language as Windows names it in the user's language ("Русский (Россия)"), and its short code ("RUS").
+/// How an HKL points at a KLID: a direct 16-bit id (`%08X`), or a `Layout Id` to look up under Keyboard Layouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KlidHint {
+    Direct(u16),
+    LayoutId(u16),
+}
+
+/// The KLID lookup key for an HKL's low 32 bits (no registry, no activation).
+pub(crate) fn klid_hint(hkl: u32) -> KlidHint {
+    let device = ((hkl >> 16) & 0xffff) as u16;
+    let lang = (hkl & 0xffff) as u16;
+    if device & 0xf000 == 0xf000 {
+        KlidHint::LayoutId(device & 0x0fff)
+    } else if device != 0 {
+        KlidHint::Direct(device)
+    } else {
+        KlidHint::Direct(lang)
+    }
+}
+
+fn klid_path(klid: &str) -> String {
+    format!(r"HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layouts\{klid}")
+}
+
+/// KLID whose `Layout Id` matches `layout_id` (the 0xFxxx HKL form).
+fn klid_by_layout_id(layout_id: u16) -> Option<String> {
+    use windows_sys::Win32::System::Registry::*;
+    unsafe {
+        let mut k = null_mut();
+        let path = wide(r"SYSTEM\CurrentControlSet\Control\Keyboard Layouts");
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_READ, &mut k) != 0 {
+            return None;
+        }
+        let mut name = [0u16; 256];
+        let mut i = 0u32;
+        let found = loop {
+            let mut nl = name.len() as u32;
+            if RegEnumKeyExW(k, i, name.as_mut_ptr(), &mut nl, null_mut(), null_mut(), null_mut(), null_mut()) != 0 {
+                break None;
+            }
+            let sub = String::from_utf16_lossy(&name[..nl as usize]);
+            let lid = winrust_common::reg::get_text(&klid_path(&sub), "Layout Id").and_then(|s| u16::from_str_radix(s.trim(), 16).ok());
+            if lid == Some(layout_id) {
+                break Some(sub.to_ascii_uppercase());
+            }
+            i += 1;
+        };
+        RegCloseKey(k);
+        found
+    }
+}
+
+fn klid_of(hkl: u32) -> Option<String> {
+    match klid_hint(hkl) {
+        KlidHint::Direct(id) => Some(format!("{id:08X}")),
+        KlidHint::LayoutId(id) => klid_by_layout_id(id),
+    }
+}
+
+/// Localized keyboard name: `Layout Display Name` via SHLoadIndirectString, else English `Layout Text`.
+fn layout_label(klid: &str) -> Option<String> {
+    let path = klid_path(klid);
+    if let Some(indirect) = winrust_common::reg::get_text(&path, "Layout Display Name").filter(|s| !s.is_empty()) {
+        let mut buf = [0u16; 256];
+        let src = wide(&indirect);
+        if unsafe { SHLoadIndirectString(src.as_ptr(), buf.as_mut_ptr(), buf.len() as u32, null()) } >= 0 {
+            let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            let s = String::from_utf16_lossy(&buf[..n]);
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    winrust_common::reg::get_text(&path, "Layout Text").filter(|s| !s.is_empty())
+}
+
+/// Short tag for the menu/bar: language abbrev for the default layout, else from the layout DLL
+/// (`KBDROPR` → `ROP` for Romanian Programmers; language `ROM` alone was wrong).
+pub(crate) fn layout_short(klid: &str, lang_short: &str) -> String {
+    let variant = u16::from_str_radix(klid.get(..4).unwrap_or("0"), 16).unwrap_or(0);
+    if variant == 0 {
+        return lang_short.to_string();
+    }
+    let file = winrust_common::reg::get_text(&klid_path(klid), "Layout File").unwrap_or_default();
+    let stem = file.rsplit(['\\', '/']).next().unwrap_or(&file);
+    let stem = stem.strip_suffix(".dll").or_else(|| stem.strip_suffix(".DLL")).unwrap_or(stem);
+    let body = stem.strip_prefix("KBD").or_else(|| stem.strip_prefix("kbd")).unwrap_or(stem);
+    let tag: String = body.chars().take(3).collect::<String>().to_uppercase();
+    if tag.len() >= 2 { tag } else { lang_short.to_string() }
+}
+
+fn lang_short_of(lang: u32) -> String {
+    let mut b = [0u16; 16];
+    let n = unsafe { GetLocaleInfoW(lang, 3, b.as_mut_ptr(), 16) }.max(1) as usize - 1; // LOCALE_SABBREVLANGNAME
+    let s = String::from_utf16_lossy(&b[..n]).to_uppercase();
+    if s == "ENU" { "ENG".into() } else { s }
+}
+
+/// Keyboard layout name and its short tag ("ROP", "ITA", …).
 pub(crate) unsafe fn layout_names(k: HKL) -> (String, String) {
-    let id = k as usize as u32 & 0xffff;
-    let get = |what: u32| {
+    let bits = k as usize as u32;
+    let lang = bits & 0xffff;
+    let lang_short = lang_short_of(lang);
+    let get_lang_name = || {
         let mut b = [0u16; 96];
-        let n = GetLocaleInfoW(id, what, b.as_mut_ptr(), 96).max(1) as usize - 1;
+        let n = GetLocaleInfoW(lang, 2, b.as_mut_ptr(), 96).max(1) as usize - 1; // LOCALE_SLOCALIZEDDISPLAYNAME
         String::from_utf16_lossy(&b[..n])
     };
-    let short = get(3).to_uppercase(); // LOCALE_SABBREVLANGNAME
-    (get(2), if short == "ENU" { "ENG".into() } else { short }) // LOCALE_SLOCALIZEDDISPLAYNAME
+    match klid_of(bits) {
+        Some(id) => {
+            let name = layout_label(&id).unwrap_or_else(get_lang_name);
+            let short = layout_short(&id, &lang_short);
+            (name, short)
+        }
+        None => (get_lang_name(), lang_short),
+    }
 }
 
 /// The input language picker above the language button.
@@ -29,11 +135,11 @@ pub(crate) unsafe fn lang_menu(bar: HWND) {
         let (name, short) = layout_names(k);
         fly::MItem::new(name).on(k == cur).hint(short)
     }).collect();
-    items.push(fly::MItem::new(t!("Языковые параметры", "Language settings", ja: "言語設定", pt: "Configurações de idioma", zh: "语言设置")).sep());
+    items.push(fly::MItem::new(t!("Параметры клавиатуры", "Keyboard settings", ja: "キーボード設定", pt: "Configurações do teclado", zh: "键盘设置")).sep());
     let head = (null_mut(), "\u{E775}", t!("Язык ввода", "Input language", ja: "入力言語", pt: "Idioma de entrada", zh: "输入语言").to_string(), t!("Win+Пробел — следующий", "Win+Space — next one", ja: "Win+Space — 次の言語", pt: "Win+Espaço — o próximo", zh: "Win+Space — 下一个").to_string());
     fly::menu(tip_cx(&bar_layout(bar), LANG), Some(head), items, move |i| match list.get(i) {
         Some(&k) => set_lang(bar, k),
-        None if winrust_common::settings::explorer_shell() => open(&wide("ms-settings:regionlanguage")),
+        None if winrust_common::settings::explorer_shell() => open(&wide("ms-settings:keyboard-advanced")),
         // without Explorer the page needs the shell borrowed and could open a file window instead (#328): the classic
         // input languages dialog needs no shell
         None => { let _ = Command::new("rundll32.exe").args(["shell32.dll,Control_RunDLL", "input.dll,,{C07337D3-DB2C-4D0B-9A93-B722A6C106E2}"]).spawn(); }
@@ -80,13 +186,34 @@ pub(crate) unsafe fn set_lang(bar: HWND, next: HKL) {
 
 pub(crate) unsafe fn lang_name() -> String {
     let tid = GetWindowThreadProcessId(app_window(), null_mut());
-    let id = GetKeyboardLayout(tid) as usize as u32 & 0xffff;
-    let mut b = [0u16; 16];
-    let n = GetLocaleInfoW(id, 3, b.as_mut_ptr(), 16).max(1) as usize - 1; // LOCALE_SABBREVLANGNAME
-    let s = String::from_utf16_lossy(&b[..n]).to_uppercase();
-    if s == "ENU" { "ENG".into() } else { s }
+    layout_names(GetKeyboardLayout(tid)).1
 }
 
 thread_local! {
     pub(crate) static SIG: Cell<(u64, u32)> = const { Cell::new((0, 0)) }; // (hash of the last painted state, ticks since the last repaint)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KlidHint, klid_hint, layout_short};
+
+    #[test]
+    fn klid_hint_uses_layout_half_not_only_language() {
+        assert_eq!(klid_hint(0x0409_0409), KlidHint::Direct(0x0409));
+        assert_eq!(klid_hint(0x0000_0410), KlidHint::Direct(0x0410));
+        // US-International style: device id in the high word carries a Layout Id
+        assert_eq!(klid_hint(0xf001_0409), KlidHint::LayoutId(0x0001));
+        assert_eq!(klid_hint(0xf00a_0410), KlidHint::LayoutId(0x000a));
+        // substituted layout id in HIWORD (e.g. another keyboard under Italian)
+        assert_eq!(klid_hint(0x0418_0410), KlidHint::Direct(0x0418));
+    }
+
+    #[test]
+    fn layout_short_uses_rop_for_romanian_programmers() {
+        // primary layout keeps the language tag; variant layouts use the KBD* DLL stem (KBDROPR → ROP)
+        assert_eq!(layout_short("00000418", "ROM"), "ROM");
+        assert_eq!(layout_short("00020418", "ROM"), "ROP");
+        assert_eq!(layout_short("00010418", "ROM"), "ROS");
+        assert_eq!(layout_short("00000410", "ITA"), "ITA");
+    }
 }
