@@ -34,6 +34,9 @@ enum Act {
     CalPrev,
     CalNext,
     CalToday,
+    CalDay(i32), // a day of the shown month: the reminders below are for it
+    RemAdd,
+    RemDel(usize), // the picked day's reminder, by row
     Note(u32), // dismiss this notification
     NoteOpen(u32), // read it in full (#339)
     NoteClear,
@@ -231,6 +234,9 @@ thread_local! {
     static FH: Cell<HWND> = const { Cell::new(null_mut()) };
     static DEACT: Cell<(Option<Kind>, u64)> = const { Cell::new((None, 0)) }; // panel closed by losing focus, and when
     static CAL: Cell<(i32, i32)> = const { Cell::new((2026, 1)) };
+    static SELDAY: Cell<(i32, i32, i32)> = const { Cell::new((0, 0, 0)) }; // the day clicked in the month; 0 = today
+    static REM_TEXT: RefCell<String> = const { RefCell::new(String::new()) }; // the reminder being typed
+    static REM_PAST: Cell<bool> = const { Cell::new(false) }; // the last Add was refused: that time has passed
     static NETS: RefCell<Vec<Net>> = const { RefCell::new(Vec::new()) };
     static CONN: RefCell<Option<Conn>> = const { RefCell::new(None) };
     static NO_ACCESS: Cell<bool> = const { Cell::new(false) };
@@ -1049,17 +1055,59 @@ unsafe fn wifi_join(n: &Net, pass: &str) {
 // ---------- geometry ----------
 
 const CAL_H: i32 = 340; // the month
+const REM_ROWS: usize = 3; // the reminders of the picked day that fit under the month
+const REM_H: i32 = 76 + 30 * REM_ROWS as i32 + 8; // the reminders: title, input, rows
+const NOTE_Y: i32 = CAL_H + REM_H; // the notifications start below the reminders
 const NOTES_H: i32 = 40 + 56 * crate::notif::ROWS as i32 + 8; // the notifications below it (#126)
 
 /// The dismiss button of notification row `i`.
 fn note_x(w: i32, i: i32) -> RECT {
-    r(w - 48, CAL_H + 48 + 56 * i, w - 20, CAL_H + 76 + 56 * i)
+    r(w - 48, NOTE_Y + 48 + 56 * i, w - 20, NOTE_Y + 76 + 56 * i)
+}
+
+/// Monday-first column of the 1st, and the days in month `m` of year `y`.
+fn cal_grid(y: i32, m: i32) -> (i32, i32) {
+    let t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let yy = if m < 3 { y - 1 } else { y };
+    let first = ((yy + yy / 4 - yy / 100 + yy / 400 + t[m as usize - 1] + 1) % 7 + 6) % 7;
+    let dim = match m {
+        2 => if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    (first, dim)
+}
+
+/// The day the reminders are for: the one clicked in the month, else today.
+fn pick_day() -> (i32, i32, i32) {
+    let p = SELDAY.get();
+    if p.0 == 0 { let n = crate::rem::now(); (n.0, n.1, n.2) } else { p }
+}
+
+/// The input pill, its Add button, and the delete button of reminder row `i`.
+fn rem_input(w: i32) -> RECT { r(16, CAL_H + 38, w - 72, CAL_H + 68) }
+fn rem_add(w: i32) -> RECT { r(w - 66, CAL_H + 38, w - 16, CAL_H + 68) }
+fn rem_del(w: i32, i: i32) -> RECT { r(w - 44, CAL_H + 74 + 30 * i, w - 18, CAL_H + 100 + 30 * i) }
+
+/// Adds what is typed as a reminder for the picked day (Enter / the Add button).
+fn rem_commit() {
+    let text = REM_TEXT.take();
+    let now = crate::rem::now();
+    match crate::rem::parse(&text, pick_day(), now) {
+        // a time already gone would fire at once and vanish: refuse it and say so
+        Some(r) if r.at <= now => {
+            REM_TEXT.set(text);
+            REM_PAST.set(true);
+        }
+        Some(r) => crate::rem::add(r),
+        None => REM_TEXT.set(text),
+    }
 }
 
 fn size(k: Kind) -> (i32, i32) {
     match k {
         Kind::Quick => (360, SL_TOP + 44 * sliders() + OUTPUT_H + 12 + (MEDIA_H - 8) + 12 + 48),
-        Kind::Cal => (330, CAL_H + NOTES_H),
+        Kind::Cal => (330, CAL_H + REM_H + NOTES_H),
         Kind::Wifi => (360, wifi_rows().2),
         Kind::Start => (560, start_h()),
         Kind::Menu => (MW, menu_rows().1),
@@ -1294,10 +1342,18 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
         }
         Kind::Cal => {
             let mut v = vec![(r(w - 84, 10, w - 52, 42), Act::CalPrev), (r(w - 48, 10, w - 16, 42), Act::CalNext), (r(16, 10, w - 100, 42), Act::CalToday)];
+            let (y, m) = CAL.get();
+            let (first, dim) = cal_grid(y, m);
+            v.extend((1..=dim).map(|d| {
+                let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
+                (r(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row), Act::CalDay(d))
+            }));
+            v.push((rem_add(w), Act::RemAdd));
+            v.extend((0..crate::rem::on_day(pick_day()).len().min(REM_ROWS)).map(|i| (rem_del(w, i as i32), Act::RemDel(i))));
             if let Some(list) = crate::notif::LIST.lock().unwrap().as_ref().filter(|l| !l.is_empty()) {
-                v.push((r(w - 110, CAL_H + 6, w - 16, CAL_H + 34), Act::NoteClear));
+                v.push((r(w - 110, NOTE_Y + 6, w - 16, NOTE_Y + 34), Act::NoteClear));
                 v.extend(list.iter().take(crate::notif::ROWS).enumerate().flat_map(|(i, n)| {
-                    let top = CAL_H + 40 + 56 * i as i32;
+                    let top = NOTE_Y + 40 + 56 * i as i32;
                     [(r(14, top, w - 14, top + 50), Act::NoteOpen(n.id)), (note_x(w, i as i32), Act::Note(n.id))]
                 }));
             }
@@ -1477,12 +1533,21 @@ pub fn context_menu(x: i32) {
         MItem::new(t!("Настройки панели", "Bar settings", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置", es: "Configuración de la barra", de: "Leisteneinstellungen", fr: "Paramètres de la barre", tr: "Çubuk ayarları", tw: "工作列設定")),
         MItem::new(t!("Закрыть панель", "Close the bar", ja: "バーを閉じる", pt: "Fechar a barra", zh: "关闭任务栏", es: "Cerrar la barra", de: "Leiste schließen", fr: "Fermer la barre", tr: "Çubuğu kapat", tw: "關閉工作列")).danger().sep(),
     ];
+    // one click steps the bar through 100 / 85 / 70 / 55 / 40 %, no need to open the settings
+    let op = i18n::style::bar_opacity();
+    items.insert(6, MItem::new(tf!("Прозрачность панели: {} % (сменить)", "Bar opacity: {} % (next)", ja: "バーの不透明度: {} % (次へ)", pt: "Opacidade da barra: {} % (próxima)", zh: "任务栏不透明度：{} %（切换）", op)));
     if pu {
-        items.insert(6, MItem::new(t!("Удалить мусор Windows (необратимо)", "Remove Windows junk (irreversible)", ja: "Windows の不要なものを削除 (元に戻せません)", pt: "Remover lixo do Windows (irreversível)", zh: "删除 Windows 垃圾文件（不可恢复）", es: "Quitar la basura de Windows (irreversible)", de: "Windows-Ballast entfernen (nicht umkehrbar)", fr: "Supprimer les éléments superflus de Windows (irréversible)", tr: "Windows kalıntılarını sil (geri alınamaz)", tw: "清除 Windows 垃圾檔案（無法復原）")).danger());
+        items.insert(7, MItem::new(t!("Удалить мусор Windows (необратимо)", "Remove Windows junk (irreversible)", ja: "Windows の不要なものを削除 (元に戻せません)", pt: "Remover lixo do Windows (irreversível)", zh: "删除 Windows 垃圾文件（不可恢复）", es: "Quitar la basura de Windows (irreversible)", de: "Windows-Ballast entfernen (nicht umkehrbar)", fr: "Supprimer les éléments superflus de Windows (irréversible)", tr: "Windows kalıntılarını sil (geri alınamaz)", tw: "清除 Windows 垃圾檔案（無法復原）")).danger());
     }
     menu(x, None, items, move |i| unsafe {
-        let i = if pu && i == 6 { 99 } else { i };
+        let i = if pu && i == 7 { 99 } else { i };
         match i {
+            6 => {
+                let steps = [100u8, 85, 70, 55, 40];
+                let next = steps.iter().position(|&v| v == op).map_or(0, |k| (k + 1) % steps.len());
+                i18n::style::set_bar_opacity(steps[next]);
+                crate::settings::relook(false);
+            }
             0 => open(&wide("ms-settings:")),
             1 => open(&wide("ms-settings:personalization")),
             // with rtaskmgr-win32 installed this is our task manager; a full path because explorer.exe does not search PATH
@@ -1655,6 +1720,9 @@ pub fn toggle(k: Kind) {
         let mut t: SYSTEMTIME = zeroed();
         GetLocalTime(&mut t);
         CAL.set((t.wYear as i32, t.wMonth as i32));
+        SELDAY.set((0, 0, 0)); // each opening starts on today
+        REM_TEXT.set(String::new());
+        REM_PAST.set(false);
         match k {
             Kind::Wifi => {
                 // Until the first reply, do not offer an adapter/network from a previous opening.
@@ -1968,6 +2036,20 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             let mut t: SYSTEMTIME = zeroed();
             GetLocalTime(&mut t);
             CAL.set((t.wYear as i32, t.wMonth as i32));
+            SELDAY.set((0, 0, 0));
+        }
+        Act::CalDay(d) => {
+            let (y, m) = CAL.get();
+            SELDAY.set((y, m, d));
+        }
+        Act::RemAdd => {
+            REM_PAST.set(false);
+            rem_commit();
+        }
+        Act::RemDel(i) => {
+            if let Some(r) = crate::rem::on_day(pick_day()).get(i) {
+                crate::rem::remove(r);
+            }
         }
         Act::Net(i) => {
             let n = NETS.with_borrow(|n| n.get(i).map(|n| (n.connected, n.profile.clone(), n.auth, n.secure, n.ssid.clone(), n.g)));
@@ -2319,39 +2401,75 @@ unsafe fn paint(hw: HWND, k: Kind) {
             for (i, d) in weekday_initials().iter().enumerate() {
                 text(dc, d, r(18 + 42 * i as i32, 54, 60 + 42 * i as i32, 78), pal().dim, DT_CENTER);
             }
-            let t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
-            let yy = if m < 3 { y - 1 } else { y };
-            let first = ((yy + yy / 4 - yy / 100 + yy / 400 + t[m as usize - 1] + 1) % 7 + 6) % 7; // Monday = 0
-            let dim = match m {
-                2 => if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 },
-                4 | 6 | 9 | 11 => 30,
-                _ => 31,
-            };
-            let mut now: SYSTEMTIME = zeroed();
-            GetLocalTime(&mut now);
+            let (first, dim) = cal_grid(y, m);
+            let n = crate::rem::now();
+            let picked = pick_day();
             SelectObject(dc, f_txt);
             for d in 1..=dim {
                 let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
                 let cell = r(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row);
-                let today = now.wYear as i32 == y && now.wMonth as i32 == m && now.wDay as i32 == d;
+                let today = (n.0, n.1, n.2) == (y, m, d);
                 if today {
                     fill(dc, cell, pal().accent, sc(18));
+                } else if picked == (y, m, d) {
+                    fill(dc, cell, mix(pal().bg, pal().text, 0.14), sc(18)); // the day the reminders below are for
+                } else {
+                    g(Act::CalDay(d), cell, pal().bg, mix(pal().bg, pal().text, 0.07), sc(18));
                 }
                 text(dc, &d.to_string(), cell, if today { pal().bg } else { pal().text }, DT_CENTER);
+                if !crate::rem::on_day((y, m, d)).is_empty() {
+                    let (cx, by) = ((cell.left + cell.right) / 2, cell.bottom - sc(7)); // a dot: something is set for this day
+                    fill(dc, RECT { left: cx - sc(2), top: by, right: cx + sc(2), bottom: by + sc(4) }, if today { pal().bg } else { pal().accent }, sc(4));
+                }
             }
-            // notifications
+            // reminders for the picked day
             fill(dc, r(16, CAL_H - 2, w - 16, CAL_H - 1), pal().line, 0);
             SelectObject(dc, f_semi);
-            text(dc, t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知", es: "Notificaciones", de: "Benachrichtigungen", tr: "Bildirimler", tw: "通知"), r(20, CAL_H + 6, w - 120, CAL_H + 34), pal().text, DT_LEFT);
+            let rems = crate::rem::on_day(picked);
+            text(dc, &format!("{} · {} {}", t!("Напоминания", "Reminders", ja: "リマインダー", pt: "Lembretes", zh: "提醒"), picked.2, month_title(picked.0, picked.1)), r(20, CAL_H + 6, w - 20, CAL_H + 34), pal().text, DT_LEFT);
+            let (inp, add) = (rem_input(w), rem_add(w));
+            fill(dc, inp, mix(card, pal().text, 0.06), sc(10));
+            SelectObject(dc, f_small);
+            let typed = REM_TEXT.with_borrow(|t| t.clone());
+            let inner = RECT { left: inp.left + sc(10), right: inp.right - sc(8), ..inp };
+            if typed.is_empty() {
+                text(dc, t!("Напр. 15:30 позвонить — Enter", "e.g. 15:30 call mum, then Enter", ja: "例: 15:30 電話 — Enter", pt: "ex.: 15:30 ligar — Enter", zh: "例如 15:30 打电话，回车"), inner, pal().dim, DT_LEFT);
+            } else {
+                text(dc, &format!("{typed}|"), inner, pal().text, DT_LEFT);
+            }
+            fill(dc, add, pal().accent, sc(10)); // g() only paints while hovered, so the button itself is drawn first
+            g(Act::RemAdd, add, pal().accent, mix(pal().accent, pal().text, 0.25), sc(10));
+            text(dc, t!("Добавить", "Add", ja: "追加", pt: "Add", zh: "添加"), add, pal().bg, DT_CENTER);
+            if REM_PAST.get() {
+                text(dc, t!("Это время уже прошло: выберите другое", "That time has already passed: pick a later one", ja: "その時刻は過ぎています: 後の時刻を指定してください", pt: "Esse horário já passou: escolha um mais tarde", zh: "该时间已过：请选择之后的时间"), r(20, CAL_H + 74, w - 20, CAL_H + 100), WARN, DT_LEFT);
+            }
+            for (i, rm) in rems.iter().take(REM_ROWS).enumerate() {
+                let top = CAL_H + 74 + 30 * i as i32;
+                fill(dc, rem_del(w, i as i32), mix(card, pal().text, 0.08), sc(13)); // the delete button, visible without hover
+                text(dc, &format!("{:02}:{:02}", rm.at.3, rm.at.4), r(20, top, 64, top + 26), pal().accent, DT_LEFT);
+                text(dc, &rm.text, r(66, top, w - 48, top + 26), pal().text, DT_LEFT);
+                let x = rem_del(w, i as i32);
+                g(Act::RemDel(i), x, pal().bg, mix(pal().bg, pal().text, 0.12), sc(13));
+                SelectObject(dc, f_gs);
+                text(dc, "\u{E711}", x, pal().dim, DT_CENTER);
+                SelectObject(dc, f_small);
+            }
+            if rems.len() > REM_ROWS {
+                text(dc, &format!("+{}", rems.len() - REM_ROWS), r(20, CAL_H + 74 + 30 * REM_ROWS as i32 - 4, w - 20, CAL_H + REM_H), pal().dim, DT_RIGHT);
+            }
+            // notifications
+            fill(dc, r(16, NOTE_Y - 2, w - 16, NOTE_Y - 1), pal().line, 0);
+            SelectObject(dc, f_semi);
+            text(dc, t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知", es: "Notificaciones", de: "Benachrichtigungen", tr: "Bildirimler", tw: "通知"), r(20, NOTE_Y + 6, w - 120, NOTE_Y + 34), pal().text, DT_LEFT);
             let list = crate::notif::LIST.lock().unwrap().clone();
             match list.as_deref() {
                 Some([_, ..]) => {
-                    let clear = r(w - 110, CAL_H + 6, w - 16, CAL_H + 34);
+                    let clear = r(w - 110, NOTE_Y + 6, w - 16, NOTE_Y + 34);
                     g(Act::NoteClear, clear, pal().bg, pal().hover, sc(8));
                     SelectObject(dc, f_small);
                     text(dc, t!("Очистить", "Clear all", ja: "すべて消去", pt: "Limpar tudo", zh: "全部清除", es: "Borrar todo", de: "Alle löschen", fr: "Tout effacer", tr: "Hepsini temizle", tw: "全部清除"), clear, pal().dim, DT_CENTER);
                     for (i, n) in list.iter().flatten().take(crate::notif::ROWS).enumerate() {
-                        let top = CAL_H + 40 + 56 * i as i32;
+                        let top = NOTE_Y + 40 + 56 * i as i32;
                         g(Act::NoteOpen(n.id), r(14, top, w - 14, top + 50), card, mix(card, pal().text, 0.06), sc(10));
                         SelectObject(dc, f_label);
                         text(dc, &n.app, r(24, top + 6, w - 56, top + 24), pal().text, DT_LEFT);
@@ -2366,7 +2484,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 other => {
                     SelectObject(dc, f_small);
                     let msg = if other.is_some() { t!("Новых уведомлений нет", "No new notifications", ja: "新しい通知はありません", pt: "Nenhuma notificação nova", zh: "没有新通知", es: "No hay notificaciones nuevas", de: "Keine neuen Benachrichtigungen", fr: "Aucune nouvelle notification", tr: "Yeni bildirim yok", tw: "沒有新通知") } else { t!("Windows не отдаёт уведомления", "Windows does not share notifications", ja: "Windows が通知を共有していません", pt: "O Windows não compartilha as notificações", zh: "Windows 未提供通知", es: "Windows no comparte las notificaciones", de: "Windows gibt keine Benachrichtigungen weiter", fr: "Windows ne partage pas les notifications", tr: "Windows bildirimleri paylaşmıyor", tw: "Windows 未提供通知") };
-                    text(dc, msg, r(16, CAL_H + 72, w - 16, CAL_H + 100), pal().dim, DT_CENTER);
+                    text(dc, msg, r(16, NOTE_Y + 72, w - 16, NOTE_Y + 100), pal().dim, DT_CENTER);
                 }
             }
         }
@@ -2939,7 +3057,17 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_CHAR => {
             let c = wp as u32;
-            if c == 27 {
+            if k == Kind::Cal && c != 27 {
+                // typing in the calendar goes to the reminder field
+                REM_PAST.set(false);
+                match c {
+                    13 => rem_commit(),
+                    8 => _ = REM_TEXT.with_borrow_mut(|t| t.pop()),
+                    _ => if let Some(ch) = char::from_u32(c).filter(|_| c >= 32) { REM_TEXT.with_borrow_mut(|t| if t.chars().count() < 80 { t.push(ch) }) },
+                }
+            } else if k == Kind::Cal && REM_TEXT.with_borrow(|t| !t.is_empty()) {
+                REM_TEXT.set(String::new()); // Esc clears the field first, the next one closes
+            } else if c == 27 {
                 if CTX.with_borrow(|c| c.is_some()) {
                     CTX.set(None);
                 } else if PASS.with_borrow(|p| p.is_some()) {
