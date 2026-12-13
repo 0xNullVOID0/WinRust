@@ -232,12 +232,17 @@ pub(crate) fn over_idx() -> Vec<usize> {
     TAPPS.with_borrow(|t| (0..t.len()).filter(|i| !t[*i].hidden && !bar.contains(i)).collect())
 }
 
-pub(crate) fn toggle_shown(key: &str) {
-    let mut cur = SHOWN.with_borrow(|s| s.clone()).unwrap_or_else(|| TAPPS.with_borrow(|t| bar_idx().into_iter().map(|i| t[i].key.clone()).collect()));
+/// Adds `key` to the shown list, or removes it when it is already there.
+pub(crate) fn flip_shown(cur: &mut Vec<String>, key: &str) {
     match cur.iter().position(|k| k == key) {
         Some(p) => drop(cur.remove(p)),
         None => cur.push(key.to_string()),
     }
+}
+
+pub(crate) fn toggle_shown(key: &str) {
+    let mut cur = SHOWN.with_borrow(|s| s.clone()).unwrap_or_else(|| TAPPS.with_borrow(|t| bar_idx().into_iter().map(|i| t[i].key.clone()).collect()));
+    flip_shown(&mut cur, key);
     let _ = std::fs::write(appdata_file("topbar-tray.txt"), cur.join("\n"));
     SHOWN.set(Some(cur));
 }
@@ -245,6 +250,17 @@ pub(crate) fn toggle_shown(key: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flip_shown_adds_and_removes() {
+        let mut v = vec!["a.exe".into(), "b.exe".into()];
+        flip_shown(&mut v, "c.exe");
+        assert_eq!(v, ["a.exe", "b.exe", "c.exe"]);
+        flip_shown(&mut v, "b.exe");
+        assert_eq!(v, ["a.exe", "c.exe"]);
+        flip_shown(&mut v, "b.exe");
+        assert_eq!(v, ["a.exe", "c.exe", "b.exe"]);
+    }
 
     #[test]
     fn reads_an_icon_rect_query() {
