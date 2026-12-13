@@ -56,7 +56,7 @@ pub(crate) unsafe fn read_wifi() {
     let mut q = -1;
     if h.is_null() {
         let mut ver = 0u32;
-        if WlanOpenHandle(2, null(), &mut ver, &mut h) != 0 {
+        if !winrust_common::wlan_api() || WlanOpenHandle(2, null(), &mut ver, &mut h) != 0 {
             h = null_mut();
         }
         WLAN.set(h as usize);

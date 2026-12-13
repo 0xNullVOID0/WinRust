@@ -108,7 +108,7 @@ impl Drop for Client {
 /// A WLAN handle and the GUIDs of all Wi-Fi adapters (None without any).
 fn open_all() -> Option<(Client, Vec<GUID>)> {
     let (mut ver, mut h) = (0u32, null_mut());
-    if unsafe { WlanOpenHandle(WLAN_API_VERSION_2_0, null(), &mut ver, &mut h) } != 0 {
+    if !winrust_common::wlan_api() || unsafe { WlanOpenHandle(WLAN_API_VERSION_2_0, null(), &mut ver, &mut h) } != 0 {
         return None;
     }
     let c = Client(h);
@@ -246,7 +246,7 @@ pub fn forget(profile: &str) -> bool {
 /// Windows' own (localized) text for a WLAN reason code.
 pub fn reason_text(code: u32) -> String {
     let mut buf = [0u16; 512];
-    if unsafe { WlanReasonCodeToString(code, buf.len() as u32, buf.as_mut_ptr(), null()) } == 0 {
+    if winrust_common::wlan_api() && unsafe { WlanReasonCodeToString(code, buf.len() as u32, buf.as_mut_ptr(), null()) } == 0 {
         let s = utf16(&buf);
         if !s.is_empty() {
             return s;
@@ -370,7 +370,7 @@ unsafe extern "system" fn on_event(d: *mut L2_NOTIFICATION_DATA, ctx: *mut core:
 /// Sends the window WLAN events for as long as the process lives (the handle is kept open on purpose).
 pub fn watch(hwnd: HWND) {
     let (mut ver, mut h) = (0u32, null_mut());
-    if unsafe { WlanOpenHandle(WLAN_API_VERSION_2_0, null(), &mut ver, &mut h) } == 0 {
+    if winrust_common::wlan_api() && unsafe { WlanOpenHandle(WLAN_API_VERSION_2_0, null(), &mut ver, &mut h) } == 0 {
         unsafe { WlanRegisterNotification(h, WLAN_NOTIFICATION_SOURCE_ACM, 1, Some(on_event), hwnd as _, null(), null_mut()) };
     }
 }

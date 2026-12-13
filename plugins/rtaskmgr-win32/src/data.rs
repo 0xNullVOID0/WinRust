@@ -21,6 +21,7 @@ pub struct Proc {
     pub cpu: f32, // % от всех ядер
     pub avg: f32, // среднее за ~30 с
     pub mem: u64,
+    pub commit: u64, // private bytes: what the process holds of the commit charge (Windows' "Commit size", #404)
     pub disk: f64, // байт/с (чтение+запись)
     pub net: f64,  // байт/с, только при включённом ETW
     pub gpu: f32,  // %
@@ -347,6 +348,7 @@ impl Data {
                     cpu: cur.get(&pid).copied().unwrap_or(0.0),
                     avg: self.ema.get(&pid).copied().unwrap_or(0.0),
                     mem: p.memory(),
+                    commit: p.virtual_memory(), // sysinfo reads PrivateUsage there on Windows
                     disk: if first { 0.0 } else { (d.read_bytes + d.written_bytes) as f64 / dt },
                     net: self.net.get(&pid).copied().unwrap_or(0.0),
                     gpu: self.sample.gpu_by_pid.get(&pid).copied().unwrap_or(0.0),

@@ -38,7 +38,8 @@ fn targets(name: &str) -> Vec<PathBuf> {
         "topbar.exe" | "reshell.exe" => vec![bar_dir().join(name)],
         "rust-explorer.exe" => vec![rx_dir().join(name), files_dir().join(FILES_EXE)],
         "rs-shell.exe" => vec![rx_dir().join(name)],
-        "wiztree.exe" | "photoview.exe" | "rust-settings.exe" | "purge.exe" => vec![pf.join(name.trim_end_matches(".exe")).join(name)],
+        "wiztree.exe" => vec![wz_dir().join(name)], // never Program Files\wiztree: that path is also the real WizTree.exe (#410)
+        "photoview.exe" | "rust-settings.exe" | "purge.exe" => vec![pf.join(name.trim_end_matches(".exe")).join(name)],
         _ => vec![],
     }
 }
@@ -67,6 +68,13 @@ fn sweep() {
 /// `autoupdate`: one check. Each file is on its own: a failed download leaves the others updated and itself as it was.
 pub(crate) fn autoupdate() -> Result<String, String> {
     sweep();
+    // an older release left WinRust Disk in the real WizTree's folder (#410): move it to its own before anything else
+    if wz_old_install() {
+        match wz_install() {
+            Ok(()) => log(&format!("autoupdate: WinRust Disk -> {}", wz_dir().display())),
+            Err(e) => log(&format!("autoupdate: WinRust Disk: {e}")),
+        }
+    }
     let work = home().join("update"); // under Program Files: a normal user cannot swap a file between check and copy
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;

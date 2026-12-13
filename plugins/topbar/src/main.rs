@@ -119,6 +119,11 @@ unsafe fn bar_y() -> i32 {
 unsafe fn pop_y(h: i32) -> i32 {
     if vert() { GetSystemMetrics(SM_CYSCREEN) - sc(8) - h } else if at_top() { bar_h() + sc(8) } else { bar_top() - sc(8) - h }
 }
+/// Height in px a popup next to the bar can take without leaving the screen (8 px kept free at both ends).
+unsafe fn pop_room() -> i32 {
+    let sh = GetSystemMetrics(SM_CYSCREEN);
+    if vert() { sh - sc(16) } else if at_top() { sh - bar_h() - sc(16) } else { bar_top() - sc(16) }
+}
 const GOOD: u32 = winrust_common::style::GOOD;
 const BAD: u32 = winrust_common::style::BAD;
 const WARN: u32 = winrust_common::style::WARN;
@@ -641,6 +646,12 @@ thread_local! {
     static SW_CLIP: Cell<Option<(RECT, HWND)>> = const { Cell::new(None) };
 }
 
+/// The pointer is still about where the switcher found it: a hand resting on the mouse while typing Alt+Tab nudges it a
+/// few px, and that must not take the pick away from the keyboard (#389). Only a real move hands it to the pointer.
+fn nudged(at: (i32, i32), now: (i32, i32), slack: i32) -> bool {
+    (at.0 - now.0).abs() <= slack && (at.1 - now.1).abs() <= slack
+}
+
 unsafe fn cursor() -> (i32, i32) {
     let mut p: POINT = zeroed();
     GetCursorPos(&mut p);
@@ -783,7 +794,7 @@ unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as isize,
         // the pointer picks a card, a click switches to it, a middle click or × closes it, the wheel steps through
         WM_MOUSEMOVE => {
-            if opt(Opt::NoAltHover) != 0 || SW_PT.get().is_some_and(|p| p == cursor()) {
+            if opt(Opt::NoAltHover) != 0 || SW_PT.get().is_some_and(|p| nudged(p, cursor(), sc(10))) {
                 return 0;
             }
             SW_PT.set(None);
@@ -3027,7 +3038,7 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
         for &w in wins.iter().take(6) {
             let mut b = [0u16; 256];
             let n = GetWindowTextW(w, b.as_mut_ptr(), 256).max(0) as usize;
-            items.push((fly::MItem { icon: icon_of(w), ..fly::MItem::new(String::from_utf16_lossy(&b[..n])) }, A::Win(w)));
+            items.push((fly::MItem { icon: icon_of(w), ..fly::MItem::new(String::from_utf16_lossy(&b[..n])).closable() }, A::Win(w)));
         }
     }
     if !launch.is_empty() {
@@ -3060,6 +3071,7 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
         items.push((fly::MItem::new(t!("Завершить процесс", "End process", ja: "プロセスを終了", pt: "Finalizar processo", zh: "结束进程")).danger(), A::Kill));
     }
     let acts: Vec<A> = items.iter().map(|x| x.1).collect();
+    let rows: Vec<Option<HWND>> = acts.iter().map(|a| if let A::Win(w) = *a { Some(w) } else { None }).collect();
     let items = items.into_iter().map(|x| x.0).collect();
     let first_pid = wins.first().map_or(0, |&w| { let mut pid = 0; GetWindowThreadProcessId(w, &mut pid); pid });
     fly::menu(tip_cx(&bar_layout(hwnd), h), Some((icon, "", name, sub)), items, move |i| {
@@ -3119,6 +3131,12 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
             None => {}
         }
         InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
+    });
+    // the × on a window's row closes just that one: a window gone black hides its own close box (#401)
+    fly::menu_closer(move |i| {
+        if let Some(&Some(w)) = rows.get(i) {
+            close_window(w);
+        }
     });
 }
 
@@ -3364,34 +3382,48 @@ unsafe fn open_launcher() -> bool {
 }
 
 /// Right click on Start: the Win+X menu (Explorer's own is gone with the bar).
+/// Win+X: (label in ru/en/ja/pt/zh, target); "!" targets are actions of ours, the rest goes through `open`.
+const WINX_TOOLS: [(&str, &str, &str, &str, &str, &str); 16] = [
+    ("Центр мобильности", "Mobility Center", "モビリティ センター", "Central de Mobilidade", "移动中心", "mblctr.exe"),
+    ("Приложения и возможности", "Apps and Features", "アプリと機能", "Aplicativos e Recursos", "应用和功能", "ms-settings:appsfeatures"),
+    ("Электропитание", "Power Options", "電源オプション", "Opções de Energia", "电源选项", "powercfg.cpl"),
+    ("Просмотр событий", "Event Viewer", "イベント ビューアー", "Visualizador de Eventos", "事件查看器", "eventvwr.msc"),
+    ("Система", "System", "システム", "Sistema", "系统", "ms-settings:about"),
+    ("Диспетчер устройств", "Device Manager", "デバイス マネージャー", "Gerenciador de Dispositivos", "设备管理器", "devmgmt.msc"),
+    ("Сетевые подключения", "Network Connections", "ネットワーク接続", "Conexões de Rede", "网络连接", "ms-settings:network"),
+    ("Управление дисками", "Disk Management", "ディスクの管理", "Gerenciamento de Disco", "磁盘管理", "diskmgmt.msc"),
+    ("Управление компьютером", "Computer Management", "コンピューターの管理", "Gerenciamento do Computador", "计算机管理", "compmgmt.msc"),
+    ("Терминал", "Terminal", "ターミナル", "Terminal", "终端", "!term"),
+    ("Диспетчер задач", "Task Manager", "タスク マネージャー", "Gerenciador de Tarefas", "任务管理器", "taskmgr.exe"),
+    ("Параметры", "Settings", "設定", "Configurações", "设置", "ms-settings:"),
+    ("Проводник", "File Explorer", "エクスプローラー", "Explorador de Arquivos", "文件资源管理器", "shell:MyComputerFolder"),
+    ("Выполнить", "Run", "ファイル名を指定して実行", "Executar", "运行", "!run"),
+    ("Рабочий стол", "Desktop", "デスクトップ", "Área de Trabalho", "桌面", "!desktop"),
+    ("Представление задач", "Task View", "タスク ビュー", "Visão de Tarefas", "任务视图", "!taskview"),
+];
+const WINX_POWER: [(&str, &str, &str, &str, &str, &str); 5] = [
+    ("Блокировка", "Lock", "ロック", "Bloquear", "锁定", "!lock"),
+    ("Сон", "Sleep", "スリープ", "Suspender", "睡眠", "!sleep"),
+    ("Гибернация", "Hibernate", "休止状態", "Hibernar", "休眠", "!hibernate"),
+    ("Перезагрузка", "Restart", "再起動", "Reiniciar", "重启", "!restart"),
+    ("Завершение работы", "Shut down", "シャットダウン", "Desligar", "关机", "!shutdown"),
+];
+/// The letters of each Win+X item in order, Windows' own (#321): Win+X, U, U shuts down; U, R restarts. The test below
+/// keeps them on their items: one item added on top once shifted them all, and U, U hibernated.
+const WINX_KEYS: [&str; 21] = ["b", "f", "o", "v", "y", "m", "w", "k", "g", "i", "t", "n", "e", "r", "d", "", "", "us", "uh", "ur", "uu"];
+
 unsafe fn start_menu() {
     let bar = BAR.load(Relaxed) as HWND;
-    // (label in ru/en/ja/pt/zh, target); "!" targets are actions of ours, the rest goes through `open`
-    let tools: [(&str, &str, &str, &str, &str, &str); 16] = [
-        ("Центр мобильности", "Mobility Center", "モビリティ センター", "Central de Mobilidade", "移动中心", "mblctr.exe"),
-        ("Приложения и возможности", "Apps and Features", "アプリと機能", "Aplicativos e Recursos", "应用和功能", "ms-settings:appsfeatures"),
-        ("Электропитание", "Power Options", "電源オプション", "Opções de Energia", "电源选项", "powercfg.cpl"),
-        ("Просмотр событий", "Event Viewer", "イベント ビューアー", "Visualizador de Eventos", "事件查看器", "eventvwr.msc"),
-        ("Система", "System", "システム", "Sistema", "系统", "ms-settings:about"),
-        ("Диспетчер устройств", "Device Manager", "デバイス マネージャー", "Gerenciador de Dispositivos", "设备管理器", "devmgmt.msc"),
-        ("Сетевые подключения", "Network Connections", "ネットワーク接続", "Conexões de Rede", "网络连接", "ms-settings:network"),
-        ("Управление дисками", "Disk Management", "ディスクの管理", "Gerenciamento de Disco", "磁盘管理", "diskmgmt.msc"),
-        ("Управление компьютером", "Computer Management", "コンピューターの管理", "Gerenciamento do Computador", "计算机管理", "compmgmt.msc"),
-        ("Терминал", "Terminal", "ターミナル", "Terminal", "终端", "!term"),
-        ("Диспетчер задач", "Task Manager", "タスク マネージャー", "Gerenciador de Tarefas", "任务管理器", "taskmgr.exe"),
-        ("Параметры", "Settings", "設定", "Configurações", "设置", "ms-settings:"),
-        ("Проводник", "File Explorer", "エクスプローラー", "Explorador de Arquivos", "文件资源管理器", "shell:MyComputerFolder"),
-        ("Выполнить", "Run", "ファイル名を指定して実行", "Executar", "运行", "!run"),
-        ("Рабочий стол", "Desktop", "デスクトップ", "Área de Trabalho", "桌面", "!desktop"),
-        ("Представление задач", "Task View", "タスク ビュー", "Visão de Tarefas", "任务视图", "!taskview"),
-    ];
-    let power = [("Блокировка", "Lock", "ロック", "Bloquear", "锁定", "!lock"), ("Сон", "Sleep", "スリープ", "Suspender", "睡眠", "!sleep"), ("Гибернация", "Hibernate", "休止状態", "Hibernar", "休眠", "!hibernate"), ("Перезагрузка", "Restart", "再起動", "Reiniciar", "重启", "!restart"), ("Завершение работы", "Shut down", "シャットダウン", "Desligar", "关机", "!shutdown")];
-    let mut items = Vec::new();
-    let mut targets = Vec::new();
-    for (i, (ru, en, ja, pt, zh, to)) in tools.iter().chain(power.iter()).enumerate() {
+    let (mut items, mut targets, mut letters) = (Vec::new(), Vec::new(), Vec::new());
+    let hibernate = winrust_common::power::can_hibernate();
+    for ((i, (ru, en, ja, pt, zh, to)), k) in WINX_TOOLS.iter().chain(WINX_POWER.iter()).enumerate().zip(WINX_KEYS) {
+        if *to == "!hibernate" && !hibernate {
+            continue; // switched off in Windows: the item would do nothing (#458)
+        }
         let it = fly::MItem::new(t!(*ru, *en, ja: *ja, pt: *pt, zh: *zh));
-        items.push(if i == tools.len() { it.sep() } else { it });
+        items.push(if i == WINX_TOOLS.len() { it.sep() } else { it });
         targets.push(*to);
+        letters.push(k);
     }
     let head = (null_mut(), "\u{E700}", t!("Пуск", "Start", ja: "開始", pt: "Iniciar", zh: "启动").to_string(), String::new());
     fly::menu(tip_cx(&bar_layout(bar), 0), Some(head), items, move |i| {
@@ -3413,8 +3445,7 @@ unsafe fn start_menu() {
             _ => open(&wide(to)),
         }
     });
-    // Windows' own letters (#321): Win+X, U, U shuts down
-    fly::menu_keys(&["f", "o", "v", "y", "m", "w", "k", "g", "i", "t", "n", "e", "r", "d", "", "", "us", "ur", "uu"]);
+    fly::menu_keys(letters);
 }
 
 /// Puts the open, not minimized windows side by side in the work area.
@@ -4001,7 +4032,8 @@ fn main() {
             screenshot();
             return;
         }
-        // `topbar --preview quick|wifi`: one flyout on its own (no bar, no hooks), to look at a style change; the process is closed by hand
+        // `topbar --preview quick|wifi|menu|settings`: one flyout (or the settings window) on its own (no bar, no hooks), to look
+        // at a style change; the process is closed by hand
         if let Some(p) = std::env::args().skip_while(|a| a != "--preview").nth(1) {
             SetProcessDPIAware();
             let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, zeroed());
@@ -4009,7 +4041,25 @@ fn main() {
             GdiplusStartup(&mut tok, &inp, null_mut());
             fly::init(GetModuleHandleW(null()));
             fly::PREVIEW.store(true, Relaxed);
-            fly::toggle(if p == "wifi" { fly::Kind::Wifi } else { fly::Kind::Quick });
+            if p == "settings" {
+                settings::bar_settings();
+            } else if p == "menu" {
+                // an app button's menu with three windows, laid out like app_menu's; nothing in it acts
+                let row = |t: &str| fly::MItem::new(t).closable();
+                let items = vec![
+                    row("README.md - Notepad"),
+                    row("notes.txt - Notepad"),
+                    row("todo.txt - Notepad"),
+                    fly::MItem::new(t!("Новое окно", "New window", ja: "新しいウィンドウ", pt: "Nova janela", zh: "新建窗口")).sep(),
+                    fly::MItem::new(t!("Закрыть все окна", "Close all windows", ja: "すべてのウィンドウを閉じる", pt: "Fechar todas as janelas", zh: "关闭所有窗口")).hint("Alt+F4").sep(),
+                    fly::MItem::new(t!("Завершить процесс", "End process", ja: "プロセスを終了", pt: "Finalizar processo", zh: "结束进程")).danger(),
+                ];
+                let sub = tf!("Запущено · {}", "Running · {}", ja: "実行中 · {}", pt: "Em execução · {}", zh: "运行中 · {}", windows_ru(3));
+                fly::menu(GetSystemMetrics(SM_CXSCREEN) / 2, Some((null_mut(), "\u{E8A5}", "Notepad".into(), sub)), items, |_| {});
+                fly::menu_closer(|_| {});
+            } else {
+                fly::toggle(if p == "wifi" { fly::Kind::Wifi } else { fly::Kind::Quick });
+            }
             let mut msg: MSG = zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);
@@ -4156,6 +4206,29 @@ mod pin_match_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn win_x_letters_sit_on_their_items() {
+        let targets: Vec<&str> = super::WINX_TOOLS.iter().chain(super::WINX_POWER.iter()).map(|t| t.5).collect();
+        assert_eq!(targets.len(), super::WINX_KEYS.len(), "an item without a letter (or a letter without an item)");
+        let key = |to: &str| super::WINX_KEYS[targets.iter().position(|&t| t == to).unwrap()];
+        // the letters Windows' own Win+X menu uses
+        for (to, k) in [("mblctr.exe", "b"), ("ms-settings:appsfeatures", "f"), ("powercfg.cpl", "o"), ("eventvwr.msc", "v"), ("ms-settings:about", "y"),
+            ("devmgmt.msc", "m"), ("ms-settings:network", "w"), ("diskmgmt.msc", "k"), ("compmgmt.msc", "g"), ("!term", "i"), ("taskmgr.exe", "t"),
+            ("ms-settings:", "n"), ("shell:MyComputerFolder", "e"), ("!run", "r"), ("!desktop", "d"), ("!sleep", "us"), ("!hibernate", "uh"),
+            ("!restart", "ur"), ("!shutdown", "uu")]
+        {
+            assert_eq!(key(to), k, "{to}");
+        }
+    }
+
+    #[test]
+    fn a_nudge_does_not_pick_an_alt_tab_card() {
+        assert!(super::nudged((500, 300), (500, 300), 10)); // the switcher appeared under a still pointer
+        assert!(super::nudged((500, 300), (507, 296), 10)); // the hand on the mouse while typing
+        assert!(!super::nudged((500, 300), (512, 300), 10)); // a real move: the pointer picks
+        assert!(!super::nudged((500, 300), (500, 280), 10));
+    }
+
     #[test]
     fn work_area_fights_end() {
         let mut g = (0, 0);

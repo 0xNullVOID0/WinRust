@@ -29,6 +29,7 @@ enum Act {
     Ctx(u8), // an item of the Wi-Fi panel's right-click menu
     Settings(&'static str),
     Menu(u8),
+    MenuClose(u8), // the × of a closable menu row
     CalPrev,
     CalNext,
     CalToday,
@@ -112,6 +113,21 @@ static BRIGHT: AtomicI32 = AtomicI32::new(-1); // -1 = no controllable display (
 const ROWS: usize = 10;
 /// The app list starts under the store banner, or in its place (#352).
 fn list_y() -> i32 { if crate::opt(crate::Opt::NoStore) != 0 { 66 } else { 128 } }
+/// Start's height below its app list: the gap and the power buttons.
+const START_FOOT: i32 = 112;
+/// Start's height in logical px: 640, less when that does not fit next to the bar. On 1600x1200 at 175 % (or a bigger
+/// scale) the panel began above the top of the screen and the search field was gone (#474). Never under three rows.
+fn start_h() -> i32 {
+    let room = (unsafe { pop_room() } as f32 / SCALE.get()) as i32;
+    room.min(640).max(list_y() + 40 * 3 + START_FOOT)
+}
+/// App rows that fit in Start.
+fn start_rows() -> usize {
+    rows_in(start_h(), list_y())
+}
+fn rows_in(h: i32, top: i32) -> usize {
+    ((h - top - START_FOOT) / 40).clamp(0, ROWS as i32) as usize
+}
 
 thread_local! {
     static FLY: Cell<Option<Kind>> = const { Cell::new(None) };
@@ -521,7 +537,7 @@ fn set_brightness(v: i32) {
 /// Runs `f` for every Wi-Fi adapter with one open WLAN handle.
 unsafe fn for_each_wlan(mut f: impl FnMut(HANDLE, &windows_sys::core::GUID)) {
     let (mut h, mut ver) = (null_mut(), 0u32);
-    if WlanOpenHandle(2, null(), &mut ver, &mut h) != 0 {
+    if !winrust_common::wlan_api() || WlanOpenHandle(2, null(), &mut ver, &mut h) != 0 {
         return;
     }
     let mut list: *mut WLAN_INTERFACE_INFO_LIST = null_mut();
@@ -538,7 +554,7 @@ unsafe fn for_each_wlan(mut f: impl FnMut(HANDLE, &windows_sys::core::GUID)) {
 /// Runs `f` with an open WLAN handle for the adapter `g`.
 unsafe fn with_iface<T>(g: &windows_sys::core::GUID, f: impl FnOnce(HANDLE, &windows_sys::core::GUID) -> T) -> Option<T> {
     let (mut h, mut ver) = (null_mut(), 0u32);
-    if WlanOpenHandle(2, null(), &mut ver, &mut h) != 0 {
+    if !winrust_common::wlan_api() || WlanOpenHandle(2, null(), &mut ver, &mut h) != 0 {
         return None;
     }
     let r = f(h, g);
@@ -700,7 +716,7 @@ fn size(k: Kind) -> (i32, i32) {
         Kind::Quick => (360, 252 + 84 + MEDIA_H + 44 * sliders()),
         Kind::Cal => (330, CAL_H + NOTES_H),
         Kind::Wifi => (360, wifi_rows().2),
-        Kind::Start => (560, 640),
+        Kind::Start => (560, start_h()),
         Kind::Menu => (MW, menu_rows().1),
     }
 }
@@ -948,12 +964,19 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v
         }
         Kind::Menu => {
-            menu_rows().0.into_iter().enumerate().map(|(i, (t, b))| (r(6, t, w - 6, b), Act::Menu(i as u8))).collect()
+            let rows = menu_rows().0;
+            let mut v: Vec<_> = rows.iter().enumerate().map(|(i, &(t, b))| (r(6, t, w - 6, b), Act::Menu(i as u8))).collect();
+            // after the rows: the × wins over the row it sits on
+            MITEMS.with_borrow(|m| {
+                let closable = rows.iter().enumerate().filter(|(i, _)| m.get(*i).is_some_and(|it| it.close));
+                v.extend(closable.map(|(i, &(t, b))| (close_box(w, t, b), Act::MenuClose(i as u8))));
+            });
+            v
         }
         Kind::Start => {
             let f = filtered();
             let s = SCROLL.get();
-            let mut v: Vec<_> = (0..ROWS).filter(|i| s + i < f.len()).map(|i| (r(12, list_y() + 40 * i as i32, w - 12, list_y() + 40 * (i as i32 + 1)), Act::App(s + i))).collect();
+            let mut v: Vec<_> = (0..start_rows()).filter(|i| s + i < f.len()).map(|i| (r(12, list_y() + 40 * i as i32, w - 12, list_y() + 40 * (i as i32 + 1)), Act::App(s + i))).collect();
             if crate::opt(crate::Opt::NoStore) == 0 {
                 v.push((r(20, 66, w - 20, 118), Act::Store));
             }
@@ -988,11 +1011,16 @@ pub struct MItem {
     pub on: bool,
     pub danger: bool,
     pub sep: bool,
+    pub close: bool, // a window's row: a × on hover (and a middle click) closes that window only (#401)
 }
 
 impl MItem {
     pub fn new(label: impl Into<String>) -> Self {
-        MItem { icon: null_mut(), label: label.into(), hint: "".into(), on: false, danger: false, sep: false }
+        MItem { icon: null_mut(), label: label.into(), hint: "".into(), on: false, danger: false, sep: false, close: false }
+    }
+    pub fn closable(mut self) -> Self {
+        self.close = true;
+        self
     }
     pub fn hint(mut self, h: impl Into<std::borrow::Cow<'static, str>>) -> Self {
         self.hint = h.into();
@@ -1017,7 +1045,8 @@ thread_local! {
     static MITEMS: RefCell<Vec<MItem>> = const { RefCell::new(Vec::new()) };
     static MHEAD: RefCell<Option<(HICON, &'static str, String, String)>> = const { RefCell::new(None) }; // icon (or a glyph when null), title, subtitle
     static MPICK: RefCell<Option<Pick>> = const { RefCell::new(None) };
-    static MKEYS: RefCell<(String, &'static [&'static str])> = const { RefCell::new((String::new(), &[])) };
+    static MCLOSE: RefCell<Option<Pick>> = const { RefCell::new(None) }; // gets the index of a closable row whose × was clicked
+    static MKEYS: RefCell<(String, Vec<&'static str>)> = const { RefCell::new((String::new(), Vec::new())) };
 }
 const MW: i32 = 272; // menu width
 const MROW: i32 = 38;
@@ -1032,16 +1061,28 @@ pub fn menu(cx: i32, head: Option<(HICON, &'static str, String, String)>, items:
     MITEMS.set(items);
     MHEAD.set(head);
     MPICK.set(Some(Box::new(pick)));
-    MKEYS.set((String::new(), &[]));
+    MCLOSE.set(None);
+    MKEYS.set((String::new(), Vec::new()));
     MENU_X.set(if vert() { cx } else { cx - sc(MW) / 2 }); // along a side bar it holds the anchor y
     toggle(Kind::Menu);
 }
 
+/// What the × of a closable row of the menu just opened does: gets that row's index. The menu closes, nothing is picked.
+pub fn menu_closer(close: impl FnOnce(usize) + 'static) {
+    MCLOSE.set(Some(Box::new(close)));
+}
+
+/// The × of a closable menu row, at its right end (logical px; the row runs from `t` to `b`).
+fn close_box(w: i32, t: i32, b: i32) -> RECT {
+    let s = (b - t - 8).clamp(14, 28);
+    r(w - 12 - s, (t + b - s) / 2, w - 12, (t + b + s) / 2)
+}
+
 /// Letters that pick an item of the menu just opened, by its index ("" = none, two letters = typed one after the other).
-pub fn menu_keys(keys: &'static [&'static str]) {
+pub fn menu_keys(keys: Vec<&'static str>) {
     // shown after the name: the letters were there but nothing told which (#321)
     MITEMS.with_borrow_mut(|items| {
-        for (it, k) in items.iter_mut().zip(keys).filter(|(_, k)| !k.is_empty()) {
+        for (it, k) in items.iter_mut().zip(&keys).filter(|(_, k)| !k.is_empty()) {
             it.label += &format!(" ({})", k.to_uppercase());
         }
     });
@@ -1194,6 +1235,10 @@ pub(crate) fn move_to_bar(k: Kind, bar: RECT, top: bool) {
     let (w, h) = (sc(size(k).0), sc(size(k).1));
     let x = if k == Kind::Start { (bar.left + bar.right - w) / 2 } else { bar.right - w - sc(8) };
     let y = if top { bar.bottom + sc(8) } else { bar.top - sc(8) - h };
+    // a shorter monitor than the main one: keep the top (Start's search field) on it, the bar may cover the bottom (#474)
+    let mut mi: MONITORINFO = unsafe { zeroed() };
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    let y = if unsafe { GetMonitorInfoW(MonitorFromRect(&bar, MONITOR_DEFAULTTONEAREST), &mut mi) } != 0 { y.max(mi.rcMonitor.top + sc(8)) } else { y };
     FIN.set((x, y));
     unsafe { SetWindowPos(FH.get(), null_mut(), x, y + sc(14), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
 }
@@ -1430,6 +1475,13 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             close();
             if let Some(pick) = MPICK.take() {
                 pick(i as usize);
+            }
+        }
+        Act::MenuClose(i) => {
+            close();
+            MPICK.take();
+            if let Some(shut) = MCLOSE.take() {
+                shut(i as usize);
             }
         }
         Act::Settings(u) => {
@@ -1987,7 +2039,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         fill(dc, RECT { left: rc.left + sc(6), top: rc.top - sc(5), right: rc.right - sc(6), bottom: rc.top - sc(5) + 1 }, pal().line, 0);
                     }
                     let col = if it.danger { BAD } else { pal().text };
-                    g(*a, *rc, pal().bg, if it.danger { mix(pal().bg, BAD, 0.22) } else { pal().hover }, sc(8));
+                    // the row stays lit while the pointer is on its ×
+                    let lit = hot(*a) || hot(Act::MenuClose(i));
+                    glow(dc, rc.top * 4096 + rc.left + 1_000_000, lit, *rc, pal().bg, if it.danger { mix(pal().bg, BAD, 0.22) } else { pal().hover }, sc(8));
                     // plain text rows: a window's own icon is the only picture; the current choice gets an accent dot
                     let mut lx = rc.left + sc(14);
                     if !it.icon.is_null() {
@@ -1995,6 +2049,14 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         lx += sc(26);
                     }
                     let mut rx = rc.right - sc(14);
+                    if let Some(&(xr, xa)) = rs.iter().find(|(_, b)| *b == Act::MenuClose(i)) {
+                        if lit {
+                            g(xa, xr, pal().hover, mix(pal().hover, BAD, 0.3), sc(6));
+                            SelectObject(dc, f_gs);
+                            text(dc, "\u{E711}", xr, if hot(xa) { BAD } else { pal().dim }, DT_CENTER);
+                        }
+                        rx = xr.left - sc(6);
+                    }
                     if it.on {
                         let (cy, d) = ((rc.top + rc.bottom) / 2, sc(4));
                         fill(dc, RECT { left: rx - 2 * d, top: cy - d, right: rx, bottom: cy + d }, pal().accent, 2 * d);
@@ -2244,6 +2306,14 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             InvalidateRect(hw, null(), 0);
         }
+        // a middle click on a window's row closes that window, as on a bar button (#401)
+        WM_MBUTTONUP if k == Kind::Menu => {
+            if let Some((rc, Act::Menu(i) | Act::MenuClose(i))) = act_at(k, x, y) {
+                if MITEMS.with_borrow(|m| m.get(i as usize).is_some_and(|it| it.close)) {
+                    run_act(Act::MenuClose(i), rc, x);
+                }
+            }
+        }
         WM_LBUTTONUP => {
             if let Some(g) = TILE_GRAB.take() {
                 ReleaseCapture();
@@ -2272,7 +2342,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             let up = (wp >> 16) as i16 > 0;
             match k {
                 Kind::Quick => add_volume(if up { 2 } else { -2 }),
-                Kind::Start => SCROLL.set(if up { SCROLL.get().saturating_sub(2) } else { (SCROLL.get() + 2).min(filtered().len().saturating_sub(ROWS)) }),
+                Kind::Start => SCROLL.set(if up { SCROLL.get().saturating_sub(2) } else { (SCROLL.get() + 2).min(filtered().len().saturating_sub(start_rows())) }),
                 _ => {}
             }
             InvalidateRect(hw, null(), 0);
@@ -2283,7 +2353,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             if n > 0 {
                 let s = if wp == VK_DOWN as usize { (SEL.get() + 1).min(n - 1) } else { SEL.get().saturating_sub(1) };
                 SEL.set(s);
-                SCROLL.set(SCROLL.get().min(s).max((s + 1).saturating_sub(ROWS)));
+                SCROLL.set(SCROLL.get().min(s).max((s + 1).saturating_sub(start_rows())));
                 InvalidateRect(hw, null(), 0);
             }
         }
@@ -2396,6 +2466,36 @@ mod group_tests {
 #[cfg(test)]
 mod tests {
     use super::{flip_layout, score, init, is_open, toggle, close_now, Kind, FLY, FH, GetModuleHandleW, SetProcessDPIAware, null, null_mut, DestroyWindow, IsWindow};
+
+    #[test]
+    fn start_keeps_its_rows_on_a_short_screen() {
+        use super::{rows_in, ROWS};
+        assert_eq!(rows_in(640, 128), ROWS); // the usual panel: ten rows under the store banner
+        assert_eq!(rows_in(640, 66), ROWS, "no banner: still ten, the panel keeps its size");
+        assert_eq!(rows_in(480, 128), 6); // 1600x1200 at 200 %: a shorter panel, the search field stays on screen
+        assert_eq!(rows_in(128 + 112 + 3 * 40, 128), 3);
+        assert_eq!(rows_in(100, 128), 0, "nonsense in, nothing out");
+    }
+
+    /// A window's row in an app's menu has a × of its own, inside the row and on top of it; other rows have none (#401).
+    #[test]
+    fn a_window_row_has_its_own_close_box() {
+        use super::{act_at, rects, Act, MItem, MHEAD, MITEMS};
+        MHEAD.set(None);
+        MITEMS.set(vec![MItem::new("Edge – a").closable(), MItem::new("Edge – b").closable(), MItem::new("New window").sep()]);
+        let rs = rects(Kind::Menu);
+        let at = |a: Act| rs.iter().find(|(_, b)| *b == a).map(|(r, _)| *r);
+        for i in 0..2u8 {
+            let (row, x) = (at(Act::Menu(i)).unwrap(), at(Act::MenuClose(i)).unwrap());
+            assert!(x.left > row.left && x.right <= row.right && x.top >= row.top && x.bottom <= row.bottom, "inside its row");
+            let hit = act_at(Kind::Menu, (x.left + x.right) / 2, (x.top + x.bottom) / 2).map(|a| a.1);
+            assert!(hit == Some(Act::MenuClose(i)), "a click on the × closes, it does not activate");
+            let hit = act_at(Kind::Menu, row.left + 4, (row.top + row.bottom) / 2).map(|a| a.1);
+            assert!(hit == Some(Act::Menu(i)), "the rest of the row still activates the window");
+        }
+        assert!(at(Act::MenuClose(2)).is_none(), "only window rows");
+        MITEMS.set(Vec::new());
+    }
 
     #[test]
     fn layout_flip_both_ways() {

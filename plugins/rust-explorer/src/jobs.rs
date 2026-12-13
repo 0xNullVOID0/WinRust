@@ -127,6 +127,11 @@ pub fn can_fast_copy(from: &[PathBuf], to: &Path) -> bool {
     to.is_dir() && to.has_root() && !from.is_empty() && from.iter().all(|p| p.has_root() && fs::symlink_metadata(p).is_ok() && !to.starts_with(p))
 }
 
+/// Some source's name is already taken in `to` (its own folder included).
+pub fn clashes(from: &[PathBuf], to: &Path) -> bool {
+    from.iter().any(|p| p.file_name().is_some_and(|n| fs::symlink_metadata(to.join(n)).is_ok()))
+}
+
 /// The destination accepts new files without elevation (otherwise the shell copy asks for it).
 pub fn writable(dir: &Path) -> bool {
     let t = dir.join(format!(".winrust-{}.tmp", std::process::id()));
@@ -373,6 +378,22 @@ mod tests {
         assert_eq!(free_name(&d, "dir.v2", true), d.join("dir.v2 (2)"));
         assert_eq!(free_name(&d, ".gitignore", false), d.join(".gitignore"));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_taken_name_is_a_clash() {
+        let (src, dst) = (tmp("clash-src"), tmp("clash-dst"));
+        fs::write(src.join("a.txt"), "src").unwrap();
+        fs::write(src.join("b.txt"), "b").unwrap();
+        fs::create_dir(src.join("sub")).unwrap();
+        assert!(!clashes(&[src.join("a.txt"), src.join("b.txt"), src.join("sub")], &dst), "an empty destination");
+        fs::write(dst.join("A.TXT"), "dst").unwrap(); // names are compared the way NTFS does: case aside
+        assert!(clashes(&[src.join("b.txt"), src.join("a.txt")], &dst));
+        assert!(!clashes(&[src.join("b.txt")], &dst));
+        fs::create_dir(dst.join("sub")).unwrap();
+        assert!(clashes(&[src.join("sub")], &dst), "a folder of the same name");
+        assert!(clashes(&[src.join("b.txt")], &src), "a paste into the folder it came from");
+        let _ = (fs::remove_dir_all(&src), fs::remove_dir_all(&dst));
     }
 
     #[test]

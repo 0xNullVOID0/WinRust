@@ -857,10 +857,19 @@ mod tests {
         assert!(matches!(reg_val(nt, "CurrentMajorVersionNumber"), Val::Dword(d) if d >= 10));
         assert_eq!(reg_val(nt, "ProductName"), Val::Other, "REG_SZ is not ours to overwrite");
         assert_eq!(reg_val(nt, "no-such-value-winrust"), Val::Missing);
-        // the native start mode agrees with what sc.exe (the old way) reports, for every service debloat touches
+        // the native start mode agrees with what sc.exe (the old way) reports, for every service debloat touches.
+        // sc.exe translates the field name (START_TYPE is TIPO_INICIO on a Spanish Windows) but not the value
+        // ("2   AUTO_START"), so the line is found by its value: a number, then the mode.
         for (svc, _) in services().into_iter().chain(upd_services()) {
             let (ok, out) = run("sc.exe", &["qc", svc]);
-            let line = out.lines().find(|l| ok && l.contains("START_TYPE")).unwrap_or("");
+            let line = out
+                .lines()
+                .find(|l| {
+                    ok && l.split_once(':').is_some_and(|(_, v)| {
+                        v.trim_start().starts_with(|c: char| c.is_ascii_digit()) && (v.contains("_START") || v.contains("DISABLED"))
+                    })
+                })
+                .unwrap_or("");
             let sc = if line.contains("DISABLED") { Some("disabled") } else if line.contains("DEMAND_START") { Some("demand") } else if line.contains("AUTO_START") { Some(if line.contains("DELAYED") { "delayed-auto" } else { "auto" }) } else { None };
             assert_eq!(start_mode(svc), sc, "{svc}");
         }

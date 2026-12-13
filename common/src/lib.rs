@@ -41,6 +41,18 @@ pub fn utf8_console() {
     }
 }
 
+/// wlanapi.dll exists. Windows Server without the Wireless LAN Service feature has none; topbar and rust-settings load it
+/// only on first use (/DELAYLOAD in their build.rs) so they start there anyway (#390). Ask this before any Wlan* call:
+/// a delay-loaded call into a missing DLL ends the process.
+pub fn wlan_api() -> bool {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| {
+        use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+        let name: Vec<u16> = "wlanapi.dll".encode_utf16().chain([0]).collect();
+        !unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_null() // stays loaded for the delay-load stubs
+    })
+}
+
 /// The installed rust-explorer.
 pub fn file_manager() -> Option<PathBuf> {
     std::env::var_os("ProgramFiles").map(|pf| PathBuf::from(pf).join(r"rust-explorer\rust-explorer.exe")).filter(|p| p.is_file())

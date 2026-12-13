@@ -45,7 +45,14 @@ fn own_icon(guid: &[u8; 16]) -> bool {
 
 /// WM_COPYDATA (dwData 1) from Shell_NotifyIcon: u32 magic, u32 NIM_*, then the platform-neutral NOTIFYICONDATA
 /// (32-bit handles): hWnd@12 uID@16 uFlags@20 callback@24 hIcon@28 dwState@288 mask@292 version@808 guid@944.
+pub(crate) const TRAY_DATA: usize = 964;
+
+/// Any process may send this (the bar lets WM_COPYDATA through UIPI), so a short payload is dropped here as well as by the
+/// caller: with panic = "abort" one bad slice would end the bar (#423).
 pub(crate) unsafe fn tray_msg(d: &[u8]) {
+    if d.len() < TRAY_DATA {
+        return;
+    }
     let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
     let (op, flags, uid) = (u(4), u(20), u(16));
     let h = u(12) as i32 as isize as HWND;
@@ -147,12 +154,12 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
     }
     if msg == WM_COPYDATA {
         let c = &*(lp as *const Cds);
-        if c.dw == 1 && c.cb >= 964 {
+        if c.dw == 1 && c.cb as usize >= TRAY_DATA && !c.p.is_null() {
             tray_msg(std::slice::from_raw_parts(c.p, c.cb as usize));
             second::invalidate(); // the icons kept on the other monitors' bars
             return 1;
         }
-        if c.dw == 3 && c.cb >= 40 {
+        if c.dw == 3 && c.cb >= 40 && !c.p.is_null() {
             if let Some(r) = icon_rect(std::slice::from_raw_parts(c.p, c.cb as usize)) {
                 return r;
             }
@@ -246,6 +253,18 @@ mod tests {
         assert!(icon_query(&d).is_none());
         d.resize(40, 0);
         assert_eq!(icon_query(&d), Some((2, 0x360210, 7, [0; 16])));
+    }
+
+    #[test]
+    fn a_short_tray_message_is_dropped_not_a_crash() {
+        // NIM_ADD with the icon flag set, cut short anywhere: nothing is read past the end, nothing is added
+        let mut d = vec![0u8; TRAY_DATA];
+        d[4] = 0; // NIM_ADD
+        d[20] = 0x20; // NIF_GUID: the guid at 944..960 is read
+        for n in [0, 4, 20, 300, 812, 950, TRAY_DATA - 1] {
+            unsafe { tray_msg(&d[..n]) };
+        }
+        assert!(TAPPS.with_borrow(|t| t.is_empty()));
     }
 
     #[test]

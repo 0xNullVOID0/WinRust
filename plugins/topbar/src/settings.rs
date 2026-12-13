@@ -138,6 +138,9 @@ pub(crate) fn size_name(n: u8) -> &'static str {
 /// Repaints the bar in the new look; `moved` = its place or size may have changed too.
 pub(crate) unsafe fn relook(moved: bool) {
     let bar = BAR.load(Relaxed) as HWND;
+    if bar.is_null() {
+        return; // `--preview settings`: no bar to move, and no work area of anyone else's to reserve
+    }
     place(bar);
     if moved {
         bar_anim(bar);
@@ -523,7 +526,16 @@ unsafe fn key(h: HWND, vk: u16) {
 }
 
 unsafe fn hit(x: i32, y: i32) -> Option<Hit> {
-    HITS.with_borrow(|v| v.iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|&(_, h)| h))
+    HITS.with_borrow(|v| pick(v, x, y))
+}
+
+/// What is under (x, y). A chip lies inside its row's rectangle, and the row alone does nothing on a row of choices,
+/// so a chip wins whatever order the rectangles were recorded in (#414, #420, #432).
+fn pick(v: &[(RECT, Hit)], x: i32, y: i32) -> Option<Hit> {
+    let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+    let mut under = v.iter().rev().filter(|(r, _)| inside(r)).map(|&(_, h)| h);
+    let first = under.next()?;
+    Some(if matches!(first, Hit::Chip(..)) { first } else { under.find(|h| matches!(h, Hit::Chip(..))).unwrap_or(first) })
 }
 
 unsafe fn paint(h: HWND) {
@@ -790,6 +802,20 @@ mod tests {
         let s = keep_visible(0, 19, 600);
         assert!(TOP + ROW * 20 - s <= 600 && s > 0); // scrolled down just enough
         assert_eq!(keep_visible(s, 0, 600), 0); // and back up for the first row
+    }
+
+    #[test]
+    fn a_click_on_a_chip_picks_the_chip_not_its_row() {
+        let rc = |l, t, r, b| RECT { left: l, top: t, right: r, bottom: b };
+        // the order paint() records them in: the side list, then each chip of a row, then the whole row on top
+        let v = [(rc(0, 0, 100, 400), Hit::Side(0)), (rc(300, 10, 350, 30), Hit::Chip(2, 0)), (rc(360, 10, 410, 30), Hit::Chip(2, 1)), (rc(120, 0, 420, 40), Hit::Row(2)), (rc(120, 40, 420, 80), Hit::Row(3))];
+        assert!(pick(&v, 380, 20) == Some(Hit::Chip(2, 1)));
+        assert!(pick(&v, 310, 20) == Some(Hit::Chip(2, 0)));
+        assert!(pick(&v, 200, 20) == Some(Hit::Row(2)), "beside the chips: the row");
+        assert!(pick(&v, 355, 20) == Some(Hit::Row(2)), "the gap between two chips: the row");
+        assert!(pick(&v, 200, 60) == Some(Hit::Row(3)));
+        assert!(pick(&v, 50, 60) == Some(Hit::Side(0)));
+        assert!(pick(&v, 500, 500).is_none());
     }
 
     #[test]
