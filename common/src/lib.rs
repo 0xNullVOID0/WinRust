@@ -84,6 +84,7 @@ pub enum Lang {
     De,
     Fr,
     Tr,
+    ZhTw,
 }
 
 impl Lang {
@@ -96,6 +97,7 @@ impl Lang {
             Lang::Pt => "Português",
             Lang::Zh => "简体中文",
             Lang::Cs => "Čeština",
+            Lang::ZhTw => "繁體中文",
             Lang::Tr => "Türkçe",
             Lang::Fr => "Français",
             Lang::De => "Deutsch",
@@ -114,15 +116,19 @@ impl Lang {
             Lang::Es => Lang::De,
             Lang::De => Lang::Fr,
             Lang::Fr => Lang::Tr,
-            Lang::Tr => Lang::En,
+            Lang::Tr => Lang::ZhTw,
+            Lang::ZhTw => Lang::En,
         }
     }
     fn code(self) -> &'static str {
-        ["en", "ru", "ja", "pt", "zh", "cs", "es", "de", "fr", "tr"][self as usize]
+        ["en", "ru", "ja", "pt", "zh", "cs", "es", "de", "fr", "tr", "zh-TW"][self as usize]
     }
     /// The language of a code or a lang.txt line (`en`, `ru`, `ja`, `pt`, `zh`; `zh-CN` and `zh_CN` work too).
     pub fn parse(s: &str) -> Lang {
-        let s = s.trim().to_ascii_lowercase();
+        let s = s.trim().to_ascii_lowercase().replace('_', "-");
+        if ["zh-tw", "zh-hk", "zh-mo", "zh-hant"].iter().any(|p| s.starts_with(p)) {
+            return Lang::ZhTw;
+        }
         match s.get(..2) {
             Some("ru") => Lang::Ru,
             Some("ja") => Lang::Ja,
@@ -161,6 +167,7 @@ pub fn lang() -> Lang {
         7 => Lang::De,
         8 => Lang::Fr,
         9 => Lang::Tr,
+        10 => Lang::ZhTw,
         _ => {
             let l = file().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(system_lang, |s| Lang::parse(&s));
             LANG.store(l as u8, Relaxed);
@@ -182,6 +189,7 @@ fn lang_of_langid(id: u16) -> Lang {
         0x19 => Lang::Ru,
         0x11 => Lang::Ja,
         0x16 => Lang::Pt,
+        0x04 if matches!(id >> 10, 1 | 3 | 5) => Lang::ZhTw, // Taiwan, Hong Kong, Macau
         0x04 => Lang::Zh,
         0x05 => Lang::Cs,
         0x1F => Lang::Tr,
@@ -251,7 +259,7 @@ macro_rules! en {
 #[macro_export]
 macro_rules! dot {
     () => {
-        matches!($crate::lang!(), $crate::Lang::En | $crate::Lang::Ja | $crate::Lang::Zh)
+        matches!($crate::lang!(), $crate::Lang::En | $crate::Lang::Ja | $crate::Lang::Zh | $crate::Lang::ZhTw)
     };
 }
 
@@ -305,6 +313,7 @@ macro_rules! __lang {
     (pt) => { $crate::Lang::Pt };
     (zh) => { $crate::Lang::Zh };
     (cs) => { $crate::Lang::Cs };
+    (tw) => { $crate::Lang::ZhTw };
     (tr) => { $crate::Lang::Tr };
     (fr) => { $crate::Lang::Fr };
     (de) => { $crate::Lang::De };
@@ -332,7 +341,9 @@ mod tests {
         assert_eq!(Lang::Es.next(), Lang::De);
         assert_eq!(Lang::De.next(), Lang::Fr);
         assert_eq!(Lang::Fr.next(), Lang::Tr);
-        assert_eq!(Lang::Tr.next(), Lang::En);
+        assert_eq!(Lang::Tr.next(), Lang::ZhTw);
+        assert_eq!(Lang::ZhTw.next(), Lang::En);
+        assert_eq!(Lang::parse("zh-TW"), Lang::ZhTw);
         assert_eq!(Lang::parse("tr"), Lang::Tr);
         assert_eq!(Lang::parse("fr"), Lang::Fr);
         assert_eq!(Lang::parse("de"), Lang::De);

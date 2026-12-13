@@ -64,10 +64,10 @@ impl Sec {
         match self {
             Sec::Open | Sec::Owe => Ok(""),
             Sec::Wep { .. } if [5, 13].contains(&key.len()) && key.is_ascii() || hex(10) || hex(26) => Ok("networkKey"),
-            Sec::Wep { .. } => Err(t!("Ключ WEP: 5 или 13 символов (или 10/26 шестнадцатеричных)", "WEP key: 5 or 13 characters (or 10/26 hex digits)", ja: "WEP キー: 5 または 13 文字 (または 10/26 桁の 16 進数)", pt: "Chave WEP: 5 ou 13 caracteres (ou 10/26 dígitos hexadecimais)", zh: "WEP 密钥：5 或 13 个字符（或 10/26 位十六进制数字）", es: "Clave WEP: 5 o 13 caracteres (o 10/26 dígitos hexadecimales)", de: "WEP-Schlüssel: 5 oder 13 Zeichen (oder 10/26 Hexadezimalziffern)", fr: "Clé WEP : 5 ou 13 caractères (ou 10/26 chiffres hexadécimaux)", tr: "WEP anahtarı: 5 veya 13 karakter (ya da 10/26 onaltılık basamak)").into()),
+            Sec::Wep { .. } => Err(t!("Ключ WEP: 5 или 13 символов (или 10/26 шестнадцатеричных)", "WEP key: 5 or 13 characters (or 10/26 hex digits)", ja: "WEP キー: 5 または 13 文字 (または 10/26 桁の 16 進数)", pt: "Chave WEP: 5 ou 13 caracteres (ou 10/26 dígitos hexadecimais)", zh: "WEP 密钥：5 或 13 个字符（或 10/26 位十六进制数字）", es: "Clave WEP: 5 o 13 caracteres (o 10/26 dígitos hexadecimales)", de: "WEP-Schlüssel: 5 oder 13 Zeichen (oder 10/26 Hexadezimalziffern)", fr: "Clé WEP : 5 ou 13 caractères (ou 10/26 chiffres hexadécimaux)", tr: "WEP anahtarı: 5 veya 13 karakter (ya da 10/26 onaltılık basamak)", tw: "WEP 金鑰：5 或 13 個字元（或 10/26 位十六進位數字）").into()),
             Sec::Wpa { .. } | Sec::Wpa2 { .. } if hex(64) => Ok("networkKey"),
             _ if (8..=63).contains(&key.len()) => Ok("passPhrase"),
-            _ => Err(t!("Пароль: от 8 до 63 символов", "Password: 8 to 63 characters", ja: "パスワード: 8 ～ 63 文字", pt: "Senha: de 8 a 63 caracteres", zh: "密码：8 到 63 个字符", es: "Contraseña: de 8 a 63 caracteres", de: "Kennwort: 8 bis 63 Zeichen", fr: "Mot de passe : 8 à 63 caractères", tr: "Parola: 8-63 karakter").into()),
+            _ => Err(t!("Пароль: от 8 до 63 символов", "Password: 8 to 63 characters", ja: "パスワード: 8 ～ 63 文字", pt: "Senha: de 8 a 63 caracteres", zh: "密码：8 到 63 个字符", es: "Contraseña: de 8 a 63 caracteres", de: "Kennwort: 8 bis 63 Zeichen", fr: "Mot de passe : 8 à 63 caractères", tr: "Parola: 8-63 karakter", tw: "密碼：8 至 63 個字元").into()),
         }
     }
 }
@@ -252,7 +252,7 @@ pub fn reason_text(code: u32) -> String {
             return s;
         }
     }
-    tf!("код {}", "code {}", ja: "コード {}", pt: "código {}", zh: "代码 {}", es: "código {}", de: "Code {}", tr: "kod {}", code)
+    tf!("код {}", "code {}", ja: "コード {}", pt: "código {}", zh: "代码 {}", es: "código {}", de: "Code {}", tr: "kod {}", tw: "代碼 {}", code)
 }
 
 fn xml_escape(s: &str) -> String {
