@@ -16,9 +16,11 @@ pub enum Style {
     Ruby,     // deep ruby, a smooth glossy gradient
     Win98,    // BETA: classic grey, navy accent, square corners, Tahoma
     Win7,     // BETA: Aero-like glass blue
+    Win11Light,
+    Win11Dark,
 }
 
-pub const ALL: [Style; 8] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Win98, Style::Win7];
+pub const ALL: [Style; 10] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Win98, Style::Win7, Style::Win11Light, Style::Win11Dark];
 
 impl Style {
     pub fn name(self) -> &'static str {
@@ -31,6 +33,8 @@ impl Style {
             Style::Ruby => "ruby",
             Style::Win98 => "win98",
             Style::Win7 => "win7",
+            Style::Win11Light => "win11-light",
+            Style::Win11Dark => "win11-dark",
         }
     }
     /// Unknown or empty text (no file yet, a hand edit) is the normal style.
@@ -51,7 +55,7 @@ impl Style {
     }
     /// Dark text on a light background.
     pub fn light(self) -> bool {
-        matches!(self, Style::Road | Style::Win98)
+        matches!(self, Style::Road | Style::Win98 | Style::Win11Light)
     }
 }
 
@@ -271,7 +275,7 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 }
 
 /// In the order of `ALL`. Neutral, low-contrast surfaces and one restrained accent (the look of macOS / modern fintech apps).
-pub const PALS: [Pal; 8] = [
+pub const PALS: [Pal; 10] = [
     // normal: graphite with the Apple system blue
     Pal { bg: rgb(22, 22, 24), line: rgb(46, 46, 50), hover: rgb(36, 36, 40), active: rgb(44, 44, 49), accent: rgb(10, 132, 255), text: rgb(245, 245, 247), dim: rgb(142, 142, 147) },
     // terminal: green on black
@@ -288,6 +292,10 @@ pub const PALS: [Pal; 8] = [
     Pal { bg: rgb(192, 192, 192), line: rgb(128, 128, 128), hover: rgb(212, 208, 200), active: rgb(160, 160, 160), accent: rgb(0, 0, 128), text: rgb(0, 0, 0), dim: rgb(64, 64, 64) },
     // win7: Aero glass blue
     Pal { bg: rgb(31, 58, 96), line: rgb(72, 108, 154), hover: rgb(58, 92, 138), active: rgb(74, 112, 160), accent: rgb(120, 190, 255), text: rgb(255, 255, 255), dim: rgb(176, 198, 226) },
+    // Windows 11 light: neutral surfaces, subtle borders, and the system blue accent
+    Pal { bg: rgb(243, 243, 243), line: rgb(229, 229, 229), hover: rgb(234, 234, 234), active: rgb(214, 214, 214), accent: rgb(0, 103, 192), text: rgb(26, 26, 26), dim: rgb(97, 97, 97) },
+    // Windows 11 dark: charcoal surfaces and the brighter dark-mode system accent
+    Pal { bg: rgb(32, 32, 32), line: rgb(59, 59, 59), hover: rgb(42, 42, 42), active: rgb(51, 51, 51), accent: rgb(96, 205, 255), text: rgb(255, 255, 255), dim: rgb(157, 157, 157) },
 ];
 
 /// Status colours shared by every style (Apple's dark-mode system green, yellow, red).
@@ -504,8 +512,9 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
 /// Does nothing in the other styles. Needs GDI+ started (GdiplusStartup) by the program.
 pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sys::Win32::Foundation::RECT, scale: f32) {
     use windows_sys::Win32::Graphics::GdiPlus::*;
-    let ruby = style() == Style::Ruby;
-    if !style().light() && !ruby {
+    let s = style();
+    let ruby = s == Style::Ruby;
+    if s != Style::Road && !ruby {
         return;
     }
     let mut g: *mut GpGraphics = std::ptr::null_mut();
@@ -616,6 +625,20 @@ mod tests {
         assert_eq!(Style::parse(""), Style::Normal);
         assert_eq!(Style::parse("neon"), Style::Normal);
         assert_eq!(PALS.len(), ALL.len());
+    }
+
+    #[test]
+    fn windows_11_styles_have_light_and_dark_palettes() {
+        assert_eq!(Style::parse("WIN11-LIGHT"), Style::Win11Light);
+        assert_eq!(Style::parse("win11-dark"), Style::Win11Dark);
+        assert!(Style::Win11Light.light());
+        assert!(!Style::Win11Dark.light());
+        assert!(!Style::Win11Light.square() && !Style::Win11Dark.square());
+        assert!(!Style::Win11Light.beta() && !Style::Win11Dark.beta());
+        assert_eq!(PALS[8].bg, rgb(243, 243, 243));
+        assert_eq!(PALS[9].bg, rgb(32, 32, 32));
+        assert_eq!(PALS[8].accent, rgb(0, 103, 192));
+        assert_eq!(PALS[9].accent, rgb(96, 205, 255));
     }
 
     #[test]
