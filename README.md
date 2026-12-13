@@ -32,6 +32,8 @@
 
 > [!WARNING]
 > **Read this first.** WinRust turns off Windows Search, hides the taskbar and can turn off Explorer as the shell. The exe is not code-signed, so SmartScreen will warn you. A restore point is created before install, but try it on a spare machine or a VM first.
+>
+> **Download only from [GitHub Releases](https://github.com/Lemxy/WinRust/releases).** WinRust has no website: `winrust.com` is not ours.
 
 ## Why WinRust
 

@@ -2792,6 +2792,9 @@ fn bin_wanted() -> bool {
 }
 
 fn main() {
+    if env::args().nth(1).as_deref() == Some("--settings") {
+        return winrust_common::settings::open_and_wait(&env::args().nth(2).unwrap_or_default());
+    }
     let bin = bin_wanted();
     if let Some(t) = namespace_target().filter(|_| !bin) {
         // control.exe opens its own window; explorer.exe given a namespace address opens it directly (no folder verb involved)

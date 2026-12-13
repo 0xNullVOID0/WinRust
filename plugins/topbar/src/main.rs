@@ -176,6 +176,12 @@ const VOLKEY: u32 = WM_APP + 14; // posted by the keyboard hook: a volume key (w
 const WIN_V: u32 = WM_APP + 18; // posted by the keyboard hook: Win+V with no explorer (our clipboard history, #171)
 const SNIP: u32 = WM_APP + 13; // posted by the keyboard hook: PrtSc / Win+Shift+S with no explorer to handle them
 static EXPLORER_UP: AtomicBool = AtomicBool::new(true); // explorer's taskbar exists (it handles PrtSc itself then); refreshed by the bar
+static SHELL_EXPLORER: AtomicBool = AtomicBool::new(true); // Explorer is the shell, even without a taskbar of its own
+
+/// Windows' own Win+Space switcher lives in Explorer (#400: seen as the shell with no taskbar but ours).
+fn system_switcher() -> bool {
+    EXPLORER_UP.load(Relaxed) || SHELL_EXPLORER.load(Relaxed)
+}
 
 struct Pin {
     lnk: Vec<u16>,
@@ -1685,6 +1691,12 @@ fn refresh_status() {
         BAT.set(if ok { (p.BatteryLifePercent as i32, p.ACLineStatus == 1) } else { (-1, false) });
         read_volume();
         let up = !find_other("Shell_TrayWnd").is_null();
+        // asked again only for a new shell window: it walks the process list
+        thread_local!(static SHELL: Cell<usize> = const { Cell::new(usize::MAX) });
+        let shell = GetShellWindow() as usize;
+        if SHELL.replace(shell) != shell {
+            SHELL_EXPLORER.store(winrust_common::settings::explorer_shell(), Relaxed);
+        }
         if EXPLORER_UP.swap(up, Relaxed) && !up {
             place(BAR.load(Relaxed) as HWND); // Explorer (started for Settings) is gone and took the reserved strip with it
             // icons that apps put into Explorer's (hidden) tray went with it: ask every app to register again, now with us.
@@ -3832,7 +3844,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER if wp == 7 => {
             KillTimer(hwnd, 7);
             let (tid, before, next) = LANG_TRY.get();
-            if GetKeyboardLayout(tid) as usize == before && !EXPLORER_UP.load(Relaxed) {
+            if GetKeyboardLayout(tid) as usize == before && !system_switcher() {
                 // no explorer, so no system switcher to fall back on: ask the app's top-level window as well (some apps
                 // only listen there, not on the focused child)
                 PostMessageW(app_window(), WM_INPUTLANGCHANGEREQUEST, 0, next as isize);

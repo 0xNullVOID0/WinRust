@@ -32,6 +32,8 @@
 
 > [!WARNING]
 > **请先读这里。** WinRust 会关闭 Windows 搜索、隐藏任务栏，还可以把资源管理器当作外壳关掉。exe 没有代码签名，SmartScreen 会报警。安装前会创建还原点，但仍建议先在一台备用机器或虚拟机里试。
+>
+> **请只从 [GitHub Releases](https://github.com/Lemxy/WinRust/releases) 下载。** WinRust 没有官方网站：`winrust.com` 与本项目无关。
 
 ## 安装
 

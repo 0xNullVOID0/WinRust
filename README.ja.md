@@ -32,6 +32,8 @@
 
 > [!WARNING]
 > **最初にお読みください。** WinRust は Windows 検索を無効にし、タスクバーを隠し、シェルとしてのエクスプローラーを無効にすることもできます。exe にはコード署名がないため、SmartScreen が警告を表示します。インストール前に復元ポイントが作成されますが、まず予備のマシンか VM で試してください。
+>
+> **ダウンロードは [GitHub Releases](https://github.com/Lemxy/WinRust/releases) からのみ。** WinRust に公式サイトはありません。`winrust.com` は当プロジェクトとは無関係です。
 
 ## インストール
 
