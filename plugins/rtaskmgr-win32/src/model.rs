@@ -19,18 +19,18 @@ pub enum Page {
 
 /// Пункты боковой панели: страница, символ значка, подпись.
 pub static NAV: std::sync::LazyLock<[(Page, char, &'static str); 11]> = std::sync::LazyLock::new(|| [
-    (Page::Processes, '\u{E9D9}', t!("Процессы", "Processes", ja: "プロセス", pt: "Processos", zh: "进程", es: "Procesos")),
-    (Page::Performance, '\u{E9D2}', t!("Производительность", "Performance", ja: "パフォーマンス", pt: "Desempenho", zh: "性能", es: "Rendimiento")),
-    (Page::History, '\u{E81C}', t!("Журнал приложений", "App history", ja: "アプリの履歴", pt: "Histórico de apps", zh: "应用历史记录", es: "Historial de aplicaciones")),
-    (Page::Startup, '\u{EC4A}', t!("Автозагрузка", "Startup", ja: "スタートアップ", pt: "Inicialização", zh: "启动项", es: "Inicio")),
-    (Page::Users, '\u{E77B}', t!("Пользователи", "Users", ja: "ユーザー", pt: "Usuários", zh: "用户", es: "Usuarios")),
+    (Page::Processes, '\u{E9D9}', t!("Процессы", "Processes", ja: "プロセス", pt: "Processos", zh: "进程", es: "Procesos", de: "Prozesse")),
+    (Page::Performance, '\u{E9D2}', t!("Производительность", "Performance", ja: "パフォーマンス", pt: "Desempenho", zh: "性能", es: "Rendimiento", de: "Leistung")),
+    (Page::History, '\u{E81C}', t!("Журнал приложений", "App history", ja: "アプリの履歴", pt: "Histórico de apps", zh: "应用历史记录", es: "Historial de aplicaciones", de: "App-Verlauf")),
+    (Page::Startup, '\u{EC4A}', t!("Автозагрузка", "Startup", ja: "スタートアップ", pt: "Inicialização", zh: "启动项", es: "Inicio", de: "Autostart")),
+    (Page::Users, '\u{E77B}', t!("Пользователи", "Users", ja: "ユーザー", pt: "Usuários", zh: "用户", es: "Usuarios", de: "Benutzer")),
     (Page::Details, '\u{EA37}', t!("Подробности", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息", es: "Detalles")),
-    (Page::Services, '\u{E9F5}', t!("Службы", "Services", ja: "サービス", pt: "Serviços", zh: "服务", es: "Servicios")),
-    (Page::Insights, '\u{E946}', t!("Что тормозит", "What's slow", ja: "遅い原因", pt: "O que está lento", zh: "什么在变慢", es: "Qué va lento")),
-    (Page::Rules, '\u{E7BA}', t!("Правила", "Rules", ja: "ルール", pt: "Regras", zh: "规则", es: "Reglas")),
-    (Page::Settings, '\u{E713}', t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración")),
+    (Page::Services, '\u{E9F5}', t!("Службы", "Services", ja: "サービス", pt: "Serviços", zh: "服务", es: "Servicios", de: "Dienste")),
+    (Page::Insights, '\u{E946}', t!("Что тормозит", "What's slow", ja: "遅い原因", pt: "O que está lento", zh: "什么在变慢", es: "Qué va lento", de: "Was bremst")),
+    (Page::Rules, '\u{E7BA}', t!("Правила", "Rules", ja: "ルール", pt: "Regras", zh: "规则", es: "Reglas", de: "Regeln")),
+    (Page::Settings, '\u{E713}', t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen")),
     // последней: настройки хранят номер открытой страницы, вставка в середину сдвинула бы его
-    (Page::Boost, '\u{E945}', t!("Ускорение", "Speed", ja: "速度", pt: "Velocidade", zh: "速度", es: "Velocidad")),
+    (Page::Boost, '\u{E945}', t!("Ускорение", "Speed", ja: "速度", pt: "Velocidade", zh: "速度", es: "Velocidad", de: "Beschleunigung")),
 ]);
 
 pub fn page_title(p: Page) -> &'static str {
@@ -75,27 +75,27 @@ pub fn columns(p: Page) -> Vec<Col> {
             col(t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称", es: "Nombre"), 270.0, Left),
             col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态", es: "Estado"), 112.0, Left),
             mcol(t!("ЦП", "CPU", ja: "CPU", pt: "CPU", zh: "CPU"), Cpu),
-            mcol(t!("Память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存", es: "Memoria"), Mem),
-            mcol(t!("Диск", "Disk", ja: "ディスク", pt: "Disco", zh: "磁盘", es: "Disco"), Disk),
-            mcol(t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络", es: "Red"), Net),
+            mcol(t!("Память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存", es: "Memoria", de: "Arbeitsspeicher"), Mem),
+            mcol(t!("Диск", "Disk", ja: "ディスク", pt: "Disco", zh: "磁盘", es: "Disco", de: "Datenträger"), Disk),
+            mcol(t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络", es: "Red", de: "Netzwerk"), Net),
             mcol("GPU", Gpu),
-            col(t!("Подозрительное", "Suspicious", ja: "不審", pt: "Suspeito", zh: "可疑", es: "Sospechoso"), 140.0, Left),
+            col(t!("Подозрительное", "Suspicious", ja: "不審", pt: "Suspeito", zh: "可疑", es: "Sospechoso", de: "Verdächtig"), 140.0, Left),
         ],
         Page::Users => vec![
-            col(t!("Пользователь", "User", ja: "ユーザー", pt: "Usuário", zh: "用户", es: "Usuario"), 270.0, Left),
-            col(t!("Процессов", "Processes", ja: "プロセス", pt: "Processos", zh: "进程", es: "Procesos"), 112.0, Right),
+            col(t!("Пользователь", "User", ja: "ユーザー", pt: "Usuário", zh: "用户", es: "Usuario", de: "Benutzer"), 270.0, Left),
+            col(t!("Процессов", "Processes", ja: "プロセス", pt: "Processos", zh: "进程", es: "Procesos", de: "Prozesse"), 112.0, Right),
             mcol(t!("ЦП", "CPU", ja: "CPU", pt: "CPU", zh: "CPU"), Cpu),
-            mcol(t!("Память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存", es: "Memoria"), Mem),
-            mcol(t!("Диск", "Disk", ja: "ディスク", pt: "Disco", zh: "磁盘", es: "Disco"), Disk),
-            mcol(t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络", es: "Red"), Net),
+            mcol(t!("Память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存", es: "Memoria", de: "Arbeitsspeicher"), Mem),
+            mcol(t!("Диск", "Disk", ja: "ディスク", pt: "Disco", zh: "磁盘", es: "Disco", de: "Datenträger"), Disk),
+            mcol(t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络", es: "Red", de: "Netzwerk"), Net),
             mcol("GPU", Gpu),
         ],
-        Page::Details => vec![col(t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称", es: "Nombre"), 220.0, Left), col("PID", 70.0, Right), col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态", es: "Estado"), 100.0, Left), col(t!("ЦП", "CPU", ja: "CPU", pt: "CPU", zh: "CPU"), 70.0, Right), col(t!("Память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存", es: "Memoria"), 110.0, Right), col(t!("Выделено", "Commit size", ja: "コミット サイズ", pt: "Tamanho da confirmação", zh: "提交大小", es: "Tamaño de confirmación"), 110.0, Right), col(t!("Диск", "Disk", ja: "ディスク", pt: "Disco", zh: "磁盘", es: "Disco"), 100.0, Right), col(t!("Командная строка", "Command line", ja: "コマンド ライン", pt: "Linha de comando", zh: "命令行", es: "Línea de comandos"), 0.0, Left)],
-        Page::Services => vec![col(t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称", es: "Nombre"), 200.0, Left), col("PID", 70.0, Right), col(t!("Описание", "Description", ja: "説明", pt: "Descrição", zh: "描述", es: "Descripción"), 360.0, Left), col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态", es: "Estado"), 110.0, Left)],
-        Page::Startup => vec![col(t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称", es: "Nombre"), 240.0, Left), col(t!("Издатель", "Publisher", ja: "発行元", pt: "Editor", zh: "发布者", es: "Editor"), 180.0, Left), col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态", es: "Estado"), 100.0, Left), col(t!("Замедляет загрузку", "Slows boot by", ja: "起動を遅らせる時間", pt: "Atrasa a inicialização em", zh: "拖慢启动", es: "Retrasa el arranque"), 150.0, Right), col(t!("Команда", "Command", ja: "コマンド", pt: "Comando", zh: "命令", es: "Comando"), 0.0, Left)],
-        Page::History => vec![col(t!("Время", "Time", ja: "時刻", pt: "Hora", zh: "时间", es: "Hora"), 150.0, Left), col(t!("ЦП %", "CPU %", ja: "CPU %", pt: "CPU %", zh: "CPU %"), 80.0, Right), col(t!("Память %", "Memory %", ja: "メモリ %", pt: "Memória %", zh: "内存 %", es: "Memoria %"), 90.0, Right), col(t!("Ввод-вывод КБ/с", "I/O KB/s", ja: "I/O KB/秒", pt: "E/S KB/s", zh: "I/O KB/s", es: "E/S KB/s"), 130.0, Right), col(t!("Сеть КБ/с", "Network KB/s", ja: "ネットワーク KB/秒", pt: "Rede KB/s", zh: "网络 KB/s", es: "Red KB/s"), 110.0, Right), col(t!("Основной потребитель", "Top consumer", ja: "最大の使用元", pt: "Maior consumidor", zh: "占用最多", es: "Mayor consumidor"), 0.0, Left)],
-        Page::Boost => vec![col(t!("Что", "What", ja: "対象", pt: "O quê", zh: "项目", es: "Qué"), 320.0, Left), col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态", es: "Estado"), 220.0, Left), col(t!("Что делает", "What it does", ja: "動作", pt: "O que faz", zh: "作用", es: "Qué hace"), 0.0, Left)],
-        Page::Rules => vec![col(t!("Процесс", "Process", ja: "プロセス", pt: "Processo", zh: "进程", es: "Proceso"), 220.0, Left), col(t!("Условие", "Condition", ja: "条件", pt: "Condição", zh: "条件", es: "Condición"), 280.0, Left), col(t!("Действие", "Action", ja: "操作", pt: "Ação", zh: "操作", es: "Acción"), 200.0, Left), col(t!("Сработало, раз", "Times triggered", ja: "発動回数", pt: "Vezes acionada", zh: "触发次数", es: "Veces activada"), 130.0, Right)],
+        Page::Details => vec![col(t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称", es: "Nombre"), 220.0, Left), col("PID", 70.0, Right), col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态", es: "Estado"), 100.0, Left), col(t!("ЦП", "CPU", ja: "CPU", pt: "CPU", zh: "CPU"), 70.0, Right), col(t!("Память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存", es: "Memoria", de: "Arbeitsspeicher"), 110.0, Right), col(t!("Выделено", "Commit size", ja: "コミット サイズ", pt: "Tamanho da confirmação", zh: "提交大小", es: "Tamaño de confirmación"), 110.0, Right), col(t!("Диск", "Disk", ja: "ディスク", pt: "Disco", zh: "磁盘", es: "Disco", de: "Datenträger"), 100.0, Right), col(t!("Командная строка", "Command line", ja: "コマンド ライン", pt: "Linha de comando", zh: "命令行", es: "Línea de comandos", de: "Befehlszeile"), 0.0, Left)],
+        Page::Services => vec![col(t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称", es: "Nombre"), 200.0, Left), col("PID", 70.0, Right), col(t!("Описание", "Description", ja: "説明", pt: "Descrição", zh: "描述", es: "Descripción", de: "Beschreibung"), 360.0, Left), col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态", es: "Estado"), 110.0, Left)],
+        Page::Startup => vec![col(t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称", es: "Nombre"), 240.0, Left), col(t!("Издатель", "Publisher", ja: "発行元", pt: "Editor", zh: "发布者", es: "Editor", de: "Herausgeber"), 180.0, Left), col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态", es: "Estado"), 100.0, Left), col(t!("Замедляет загрузку", "Slows boot by", ja: "起動を遅らせる時間", pt: "Atrasa a inicialização em", zh: "拖慢启动", es: "Retrasa el arranque", de: "Verlangsamt den Start um"), 150.0, Right), col(t!("Команда", "Command", ja: "コマンド", pt: "Comando", zh: "命令", es: "Comando", de: "Befehl"), 0.0, Left)],
+        Page::History => vec![col(t!("Время", "Time", ja: "時刻", pt: "Hora", zh: "时间", es: "Hora", de: "Zeit"), 150.0, Left), col(t!("ЦП %", "CPU %", ja: "CPU %", pt: "CPU %", zh: "CPU %"), 80.0, Right), col(t!("Память %", "Memory %", ja: "メモリ %", pt: "Memória %", zh: "内存 %", es: "Memoria %", de: "Arbeitsspeicher %"), 90.0, Right), col(t!("Ввод-вывод КБ/с", "I/O KB/s", ja: "I/O KB/秒", pt: "E/S KB/s", zh: "I/O KB/s", es: "E/S KB/s", de: "E/A KB/s"), 130.0, Right), col(t!("Сеть КБ/с", "Network KB/s", ja: "ネットワーク KB/秒", pt: "Rede KB/s", zh: "网络 KB/s", es: "Red KB/s", de: "Netzwerk KB/s"), 110.0, Right), col(t!("Основной потребитель", "Top consumer", ja: "最大の使用元", pt: "Maior consumidor", zh: "占用最多", es: "Mayor consumidor", de: "Größter Verbraucher"), 0.0, Left)],
+        Page::Boost => vec![col(t!("Что", "What", ja: "対象", pt: "O quê", zh: "项目", es: "Qué", de: "Was"), 320.0, Left), col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态", es: "Estado"), 220.0, Left), col(t!("Что делает", "What it does", ja: "動作", pt: "O que faz", zh: "作用", es: "Qué hace", de: "Was es tut"), 0.0, Left)],
+        Page::Rules => vec![col(t!("Процесс", "Process", ja: "プロセス", pt: "Processo", zh: "进程", es: "Proceso", de: "Prozess"), 220.0, Left), col(t!("Условие", "Condition", ja: "条件", pt: "Condição", zh: "条件", es: "Condición", de: "Bedingung"), 280.0, Left), col(t!("Действие", "Action", ja: "操作", pt: "Ação", zh: "操作", es: "Acción", de: "Aktion"), 200.0, Left), col(t!("Сработало, раз", "Times triggered", ja: "発動回数", pt: "Vezes acionada", zh: "触发次数", es: "Veces activada", de: "Ausgelöst (Anzahl)"), 130.0, Right)],
         _ => vec![],
     }
 }
@@ -150,7 +150,7 @@ pub fn fmt_net_ru(bps: f64, known: bool) -> String {
         return "—".into();
     }
     let mbit = bps * 8.0 / 1e6;
-    if mbit < 0.05 { t!("0 Мбит/с", "0 Mbps", ja: "0 Mbps", pt: "0 Mbps", zh: "0 Mbps").into() } else { tf!("{} Мбит/с", "{} Mbps", ja: "{} Mbps", pt: "{} Mbps", zh: "{} Mbps", dec(mbit, 1)) }
+    if mbit < 0.05 { t!("0 Мбит/с", "0 Mbps", ja: "0 Mbps", pt: "0 Mbps", zh: "0 Mbps", de: "0 Mbit/s").into() } else { tf!("{} Мбит/с", "{} Mbps", ja: "{} Mbps", pt: "{} Mbps", zh: "{} Mbps", de: "{} Mbit/s", dec(mbit, 1)) }
 }
 
 /// Описание/имя для отображения: описание файла, если известно, иначе имя без «.exe».
@@ -170,7 +170,7 @@ fn svc_display(d: &Data, pid: u32) -> Option<String> {
 fn child_name(d: &Data, p: &Proc) -> String {
     if p.name.eq_ignore_ascii_case("svchost.exe")
         && let Some(s) = svc_display(d, p.pid) {
-            return tf!("Узел службы: {s}", "Service host: {s}", ja: "サービス ホスト: {s}", pt: "Host de serviço: {s}", zh: "服务主机：{s}", es: "Host de servicio: {s}");
+            return tf!("Узел службы: {s}", "Service host: {s}", ja: "サービス ホスト: {s}", pt: "Host de serviço: {s}", zh: "服务主机：{s}", es: "Host de servicio: {s}", de: "Dienst-Host: {s}");
         }
     if let Some(t) = &p.title {
         return t.clone();
@@ -193,13 +193,13 @@ fn tip_for(procs: &[&Proc], group: bool) -> String {
     }
     by_text.sort_by_key(|e| std::cmp::Reverse(e.0));
     let total = by_text.len();
-    let mut s = String::from(t!("Почему помечено:", "Why flagged:", ja: "フラグが付いた理由:", pt: "Por que foi sinalizado:", zh: "标记原因：", es: "Por qué se marcó:"));
+    let mut s = String::from(t!("Почему помечено:", "Why flagged:", ja: "フラグが付いた理由:", pt: "Por que foi sinalizado:", zh: "标记原因：", es: "Por qué se marcó:", de: "Grund der Markierung:"));
     for (sev, t, pids) in by_text.into_iter().take(6) {
-        let who = if pids.len() > 1 { tf!(" (процессов: {})", " (processes: {})", ja: " (プロセス: {})", pt: " (processos: {})", zh: " （进程数：{}）", es: " (procesos: {})", pids.len()) } else if group && procs.len() > 1 { format!(" [PID {}]", pids[0]) } else { String::new() };
+        let who = if pids.len() > 1 { tf!(" (процессов: {})", " (processes: {})", ja: " (プロセス: {})", pt: " (processos: {})", zh: " （进程数：{}）", es: " (procesos: {})", de: " (Prozesse: {})", pids.len()) } else if group && procs.len() > 1 { format!(" [PID {}]", pids[0]) } else { String::new() };
         s += &format!("\n{} — {t}{who}", suspect::sev_word(sev));
     }
     if total > 6 {
-        s += &tf!("\n… и ещё причин: {}", "\n… and {} more reasons", ja: "\n… ほか {} 件の理由", pt: "\n… e mais {} motivos", zh: "\n…以及另外 {} 个原因", es: "\n… y {} motivos más", total - 6);
+        s += &tf!("\n… и ещё причин: {}", "\n… and {} more reasons", ja: "\n… ほか {} 件の理由", pt: "\n… e mais {} motivos", zh: "\n…以及另外 {} 个原因", es: "\n… y {} motivos más", de: "\n… und {} weitere Gründe", total - 6);
     }
     s
 }
@@ -212,9 +212,9 @@ fn proc_row(d: &Data, key: String, depth: u8, name: String, members: &[&Proc], e
     let gpu: f32 = members.iter().map(|p| p.gpu).fold(0.0, f32::max);
     let sev = members.iter().flat_map(|p| p.reasons.iter()).map(|r| r.sev).max().unwrap_or(0);
     let status = if members.iter().all(|p| d.suspended.contains(&p.pid)) {
-        t!("Приостановлен", "Suspended", ja: "中断中", pt: "Suspenso", zh: "已挂起", es: "Suspendido")
+        t!("Приостановлен", "Suspended", ja: "中断中", pt: "Suspenso", zh: "已挂起", es: "Suspendido", de: "Angehalten")
     } else if members.iter().all(|p| d.efficiency.contains(&p.pid)) {
-        t!("Эффективность", "Efficiency", ja: "効率", pt: "Eficiência", zh: "能效", es: "Eficiencia")
+        t!("Эффективность", "Efficiency", ja: "効率", pt: "Eficiência", zh: "能效", es: "Eficiencia", de: "Effizienz")
     } else {
         ""
     };
@@ -265,7 +265,7 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
                 }
                 members.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
                 let multi = members.len() > 1;
-                let base = if members[0].name.eq_ignore_ascii_case("svchost.exe") { t!("Узел службы", "Service host", ja: "サービス ホスト", pt: "Host de serviço", zh: "服务主机", es: "Host de servicio").to_string() } else { friendly(d, members[0]) };
+                let base = if members[0].name.eq_ignore_ascii_case("svchost.exe") { t!("Узел службы", "Service host", ja: "サービス ホスト", pt: "Host de serviço", zh: "服务主机", es: "Host de servicio", de: "Dienst-Host").to_string() } else { friendly(d, members[0]) };
                 let name = if multi { format!("{base} ({})", members.len()) } else if members[0].name.eq_ignore_ascii_case("svchost.exe") { child_name(d, members[0]) } else { members[0].title.clone().filter(|_| false).unwrap_or(base) };
                 let expanded = multi && c.expanded.contains(&key);
                 let head = proc_row(d, key.clone(), 0, name, &members, multi, expanded);
@@ -310,7 +310,7 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
             .map(|p| Row {
                 key: p.pid.to_string(),
                 icon_path: p.exe.clone(),
-                cells: vec![p.name.clone(), p.pid.to_string(), (if d.suspended.contains(&p.pid) { t!("Приостановлен", "Suspended", ja: "中断中", pt: "Suspenso", zh: "已挂起", es: "Suspendido") } else { t!("Выполняется", "Running", ja: "実行中", pt: "Em execução", zh: "正在运行", es: "En ejecución") }).into(), fmt_cpu(p.cpu), fmt_mem_ru(p.mem), fmt_mem_ru(p.commit), fmt_disk_ru(p.disk), process_cmd(d, p.pid)],
+                cells: vec![p.name.clone(), p.pid.to_string(), (if d.suspended.contains(&p.pid) { t!("Приостановлен", "Suspended", ja: "中断中", pt: "Suspenso", zh: "已挂起", es: "Suspendido", de: "Angehalten") } else { t!("Выполняется", "Running", ja: "実行中", pt: "Em execução", zh: "正在运行", es: "En ejecución", de: "Wird ausgeführt") }).into(), fmt_cpu(p.cpu), fmt_mem_ru(p.mem), fmt_mem_ru(p.commit), fmt_disk_ru(p.disk), process_cmd(d, p.pid)],
                 sortv: vec![f64::NAN, p.pid as f64, f64::NAN, p.cpu as f64, p.mem as f64, p.commit as f64, p.disk, f64::NAN],
                 pids: vec![p.pid],
                 heat: vec![None; 8],
@@ -323,7 +323,7 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
             .filter(|s| q.is_empty() || s.name.to_lowercase().contains(&q) || s.display.to_lowercase().contains(&q))
             .map(|s| Row {
                 key: s.name.clone(),
-                cells: vec![s.name.clone(), if s.pid != 0 { s.pid.to_string() } else { String::new() }, s.display.clone(), (if s.running { t!("Выполняется", "Running", ja: "実行中", pt: "Em execução", zh: "正在运行", es: "En ejecución") } else { t!("Остановлена", "Stopped", ja: "停止", pt: "Parado", zh: "已停止", es: "Detenido") }).into()],
+                cells: vec![s.name.clone(), if s.pid != 0 { s.pid.to_string() } else { String::new() }, s.display.clone(), (if s.running { t!("Выполняется", "Running", ja: "実行中", pt: "Em execução", zh: "正在运行", es: "En ejecución", de: "Wird ausgeführt") } else { t!("Остановлена", "Stopped", ja: "停止", pt: "Parado", zh: "已停止", es: "Detenido", de: "Beendet") }).into()],
                 sortv: vec![f64::NAN, s.pid as f64, f64::NAN, f64::NAN],
                 pids: vec![s.pid],
                 heat: vec![None; 4],
@@ -343,15 +343,15 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
                 let impact_txt = match impact {
                     Some(ms) => tf!("+{} с", "+{} s", ja: "+{} 秒", pt: "+{} s", zh: "+{} 秒", dec(ms as f64 / 1000.0, 1)),
                     None if d.is_admin => "—".into(),
-                    None => t!("нужен администратор", "administrator needed", ja: "管理者権限が必要です", pt: "requer administrador", zh: "需要管理员权限", es: "se necesita administrador").into(),
+                    None => t!("нужен администратор", "administrator needed", ja: "管理者権限が必要です", pt: "requer administrador", zh: "需要管理员权限", es: "se necesita administrador", de: "Administrator erforderlich").into(),
                 };
                 Row {
                     key: s.key(),
                     icon_path: exe,
-                    cells: vec![s.name.clone(), company, (if s.enabled { t!("Включено", "Enabled", ja: "有効", pt: "Ativada", zh: "已启用", es: "Habilitada") } else { t!("Отключено", "Disabled", ja: "無効", pt: "Desativada", zh: "已禁用", es: "Deshabilitada") }).into(), impact_txt, s.command.clone()],
+                    cells: vec![s.name.clone(), company, (if s.enabled { t!("Включено", "Enabled", ja: "有効", pt: "Ativada", zh: "已启用", es: "Habilitada", de: "Aktiviert") } else { t!("Отключено", "Disabled", ja: "無効", pt: "Desativada", zh: "已禁用", es: "Deshabilitada", de: "Deaktiviert") }).into(), impact_txt, s.command.clone()],
                     sortv: vec![f64::NAN, f64::NAN, f64::NAN, impact.unwrap_or(0) as f64, f64::NAN],
                     heat: vec![None; 5],
-                    tip: tf!("Источник: {}.{}", "Source: {}.{}", ja: "ソース: {}.{}", pt: "Fonte: {}.{}", zh: "来源：{}.{}", es: "Origen: {}.{}", s.source_label(), if s.needs_admin() && !d.is_admin { t!(" Для изменения нужны права администратора.", " Administrator rights are needed to change it.", ja: " 変更するには管理者権限が必要です。", pt: " São necessários direitos de administrador para alterar isso.", zh: " 更改此项需要管理员权限。", es: " Se necesitan permisos de administrador para cambiarlo.") } else { "" }),
+                    tip: tf!("Источник: {}.{}", "Source: {}.{}", ja: "ソース: {}.{}", pt: "Fonte: {}.{}", zh: "来源：{}.{}", es: "Origen: {}.{}", de: "Quelle: {}.{}", s.source_label(), if s.needs_admin() && !d.is_admin { t!(" Для изменения нужны права администратора.", " Administrator rights are needed to change it.", ja: " 変更するには管理者権限が必要です。", pt: " São necessários direitos de administrador para alterar isso.", zh: " 更改此项需要管理员权限。", es: " Se necesitan permisos de administrador para cambiarlo.", de: " Zum Ändern sind Administratorrechte erforderlich.") } else { "" }),
                     ..Default::default()
                 }
             })
@@ -362,11 +362,11 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
                 use crate::boost::State;
                 let st = crate::boost::state(id, d.is_admin);
                 let text = match &st {
-                    State::On => t!("Включено", "On", ja: "オン", pt: "Ligado", zh: "开", es: "Activado").to_string(),
-                    State::Off => t!("Выключено", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado").to_string(),
-                    State::Busy => t!("Выполняется…", "Running…", ja: "実行中…", pt: "Executando…", zh: "正在运行…", es: "En ejecución…").to_string(),
+                    State::On => t!("Включено", "On", ja: "オン", pt: "Ligado", zh: "开", es: "Activado", de: "Ein").to_string(),
+                    State::Off => t!("Выключено", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus").to_string(),
+                    State::Busy => t!("Выполняется…", "Running…", ja: "実行中…", pt: "Executando…", zh: "正在运行…", es: "En ejecución…", de: "Wird ausgeführt …").to_string(),
                     State::Info(s) => s.clone(),
-                    State::Unavailable(s) => tf!("Недоступно: {s}", "Unavailable: {s}", ja: "利用できません: {s}", pt: "Indisponível: {s}", zh: "不可用：{s}", es: "No disponible: {s}"),
+                    State::Unavailable(s) => tf!("Недоступно: {s}", "Unavailable: {s}", ja: "利用できません: {s}", pt: "Indisponível: {s}", zh: "不可用：{s}", es: "No disponible: {s}", de: "Nicht verfügbar: {s}"),
                 };
                 Row {
                     key: id.key().into(),
@@ -397,9 +397,9 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
             .map(|(i, r)| Row {
                 key: i.to_string(),
                 cells: vec![
-                    if r.proc == "*" { t!("любой", "any", ja: "任意", pt: "qualquer", zh: "任意", es: "cualquiera").into() } else { r.proc.clone() },
-                    tf!("ЦП > {:.0}% дольше {} с", "CPU > {:.0}% for over {} s", ja: "CPU {:.0}% 超が {} 秒を超えて継続", pt: "CPU > {:.0}% por mais de {} s", zh: "CPU 超过 {:.0}% 持续 {} 秒以上", es: "CPU > {:.0}% durante más de {} s", r.cpu, r.secs),
-                    (if r.act == crate::store::RuleAct::Lower { t!("Понизить приоритет", "Lower priority", ja: "優先度を下げる", pt: "Reduzir a prioridade", zh: "降低优先级", es: "Bajar prioridad") } else { t!("Уведомить", "Notify", ja: "通知", pt: "Avisar", zh: "通知", es: "Avisar") }).into(),
+                    if r.proc == "*" { t!("любой", "any", ja: "任意", pt: "qualquer", zh: "任意", es: "cualquiera", de: "beliebig").into() } else { r.proc.clone() },
+                    tf!("ЦП > {:.0}% дольше {} с", "CPU > {:.0}% for over {} s", ja: "CPU {:.0}% 超が {} 秒を超えて継続", pt: "CPU > {:.0}% por mais de {} s", zh: "CPU 超过 {:.0}% 持续 {} 秒以上", es: "CPU > {:.0}% durante más de {} s", de: "CPU > {:.0} % länger als {} s", r.cpu, r.secs),
+                    (if r.act == crate::store::RuleAct::Lower { t!("Понизить приоритет", "Lower priority", ja: "優先度を下げる", pt: "Reduzir a prioridade", zh: "降低优先级", es: "Bajar prioridad", de: "Priorität senken") } else { t!("Уведомить", "Notify", ja: "通知", pt: "Avisar", zh: "通知", es: "Avisar", de: "Benachrichtigen") }).into(),
                     r.hits.to_string(),
                 ],
                 sortv: vec![f64::NAN, f64::NAN, f64::NAN, r.hits as f64],

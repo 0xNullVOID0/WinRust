@@ -81,6 +81,7 @@ pub enum Lang {
     /// Czech: texts without `cs:` show the English one (#259).
     Cs,
     Es,
+    De,
 }
 
 impl Lang {
@@ -93,6 +94,7 @@ impl Lang {
             Lang::Pt => "Português",
             Lang::Zh => "简体中文",
             Lang::Cs => "Čeština",
+            Lang::De => "Deutsch",
             Lang::Es => "Español",
         }
     }
@@ -105,11 +107,12 @@ impl Lang {
             Lang::Pt => Lang::Zh,
             Lang::Zh => Lang::Cs,
             Lang::Cs => Lang::Es,
-            Lang::Es => Lang::En,
+            Lang::Es => Lang::De,
+            Lang::De => Lang::En,
         }
     }
     fn code(self) -> &'static str {
-        ["en", "ru", "ja", "pt", "zh", "cs", "es"][self as usize]
+        ["en", "ru", "ja", "pt", "zh", "cs", "es", "de"][self as usize]
     }
     /// The language of a code or a lang.txt line (`en`, `ru`, `ja`, `pt`, `zh`; `zh-CN` and `zh_CN` work too).
     pub fn parse(s: &str) -> Lang {
@@ -120,6 +123,7 @@ impl Lang {
             Some("pt") => Lang::Pt,
             Some("zh") => Lang::Zh,
             Some("cs") => Lang::Cs,
+            Some("de") => Lang::De,
             Some("es") => Lang::Es,
             _ => Lang::En,
         }
@@ -146,6 +150,7 @@ pub fn lang() -> Lang {
         4 => Lang::Zh,
         5 => Lang::Cs,
         6 => Lang::Es,
+        7 => Lang::De,
         _ => {
             let l = file().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(system_lang, |s| Lang::parse(&s));
             LANG.store(l as u8, Relaxed);
@@ -169,6 +174,7 @@ fn lang_of_langid(id: u16) -> Lang {
         0x16 => Lang::Pt,
         0x04 => Lang::Zh,
         0x05 => Lang::Cs,
+        0x07 => Lang::De,
         0x0A => Lang::Es,
         _ => Lang::En,
     }
@@ -287,6 +293,7 @@ macro_rules! __lang {
     (pt) => { $crate::Lang::Pt };
     (zh) => { $crate::Lang::Zh };
     (cs) => { $crate::Lang::Cs };
+    (de) => { $crate::Lang::De };
     (es) => { $crate::Lang::Es };
 }
 
@@ -308,7 +315,9 @@ mod tests {
         assert_eq!(Lang::parse("zh_Hans"), Lang::Zh);
         assert_eq!(Lang::Zh.next(), Lang::Cs);
         assert_eq!(Lang::Cs.next(), Lang::Es);
-        assert_eq!(Lang::Es.next(), Lang::En);
+        assert_eq!(Lang::Es.next(), Lang::De);
+        assert_eq!(Lang::De.next(), Lang::En);
+        assert_eq!(Lang::parse("de"), Lang::De);
         assert_eq!(Lang::parse("es"), Lang::Es);
         assert_eq!(Lang::parse("cs-CZ"), Lang::Cs);
         assert_eq!(Lang::parse("JA"), Lang::Ja);

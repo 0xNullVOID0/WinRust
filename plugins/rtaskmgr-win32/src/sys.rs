@@ -111,11 +111,11 @@ fn with_proc<T>(pid: u32, access: u32, f: impl FnOnce(HANDLE) -> T) -> Option<T>
 }
 
 pub static PRIORITIES: std::sync::LazyLock<[(&'static str, u32); 5]> = std::sync::LazyLock::new(|| [
-    (t!("Низкий", "Low", ja: "低", pt: "Baixa", zh: "低", es: "Baja"), IDLE_PRIORITY_CLASS),
-    (t!("Ниже среднего", "Below normal", ja: "通常以下", pt: "Abaixo do normal", zh: "低于正常", es: "Por debajo de lo normal"), BELOW_NORMAL_PRIORITY_CLASS),
+    (t!("Низкий", "Low", ja: "低", pt: "Baixa", zh: "低", es: "Baja", de: "Niedrig"), IDLE_PRIORITY_CLASS),
+    (t!("Ниже среднего", "Below normal", ja: "通常以下", pt: "Abaixo do normal", zh: "低于正常", es: "Por debajo de lo normal", de: "Niedriger als normal"), BELOW_NORMAL_PRIORITY_CLASS),
     (t!("Обычный", "Normal", ja: "通常", pt: "Normal", zh: "正常"), NORMAL_PRIORITY_CLASS),
-    (t!("Выше среднего", "Above normal", ja: "通常以上", pt: "Acima do normal", zh: "高于正常", es: "Por encima de lo normal"), ABOVE_NORMAL_PRIORITY_CLASS),
-    (t!("Высокий", "High", ja: "高", pt: "Alta", zh: "高", es: "Alta"), HIGH_PRIORITY_CLASS),
+    (t!("Выше среднего", "Above normal", ja: "通常以上", pt: "Acima do normal", zh: "高于正常", es: "Por encima de lo normal", de: "Höher als normal"), ABOVE_NORMAL_PRIORITY_CLASS),
+    (t!("Высокий", "High", ja: "高", pt: "Alta", zh: "高", es: "Alta", de: "Hoch"), HIGH_PRIORITY_CLASS),
 ]);
 
 pub fn set_priority(pid: u32, class: u32) -> bool {

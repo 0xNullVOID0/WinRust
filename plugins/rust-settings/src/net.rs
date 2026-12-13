@@ -30,8 +30,8 @@ pub struct Adapter {
 pub fn speed_text(bits_per_sec: u64) -> Option<String> {
     match bits_per_sec / 1_000_000 {
         0 => None,
-        m if m >= 1000 => Some(tf!("{} Гбит/с", "{} Gbps", ja: "{} Gbps", pt: "{} Gbps", zh: "{} Gbps", m as f64 / 1000.0)),
-        m => Some(tf!("{} Мбит/с", "{} Mbps", ja: "{} Mbps", pt: "{} Mbps", zh: "{} Mbps", m)),
+        m if m >= 1000 => Some(tf!("{} Гбит/с", "{} Gbps", ja: "{} Gbps", pt: "{} Gbps", zh: "{} Gbps", de: "{} Gbit/s", m as f64 / 1000.0)),
+        m => Some(tf!("{} Мбит/с", "{} Mbps", ja: "{} Mbps", pt: "{} Mbps", zh: "{} Mbps", de: "{} Mbit/s", m)),
     }
 }
 
@@ -51,13 +51,13 @@ impl Adapter {
     /// The short status on the right of the adapter's row.
     pub fn status(&self) -> String {
         if !self.up {
-            return t!("Не подключено", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接", es: "No conectado").into();
+            return t!("Не подключено", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接", es: "No conectado", de: "Nicht verbunden").into();
         }
         match (self.internet, self.ipv4.first()) {
             (Some(true), _) => t!("Интернет", "Internet", ja: "インターネット", pt: "Internet", zh: "Internet").into(),
-            (_, Some((ip, _))) if apipa(ip) && self.ipv6.is_empty() => t!("Нет адреса (DHCP)", "No address (DHCP)", ja: "アドレスなし (DHCP)", pt: "Sem endereço (DHCP)", zh: "无地址 (DHCP)", es: "Sin dirección (DHCP)").into(),
-            (Some(false), _) => t!("Без интернета", "No internet", ja: "インターネットなし", pt: "Sem internet", zh: "无 Internet", es: "Sin internet").into(),
-            _ => t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado").into(),
+            (_, Some((ip, _))) if apipa(ip) && self.ipv6.is_empty() => t!("Нет адреса (DHCP)", "No address (DHCP)", ja: "アドレスなし (DHCP)", pt: "Sem endereço (DHCP)", zh: "无地址 (DHCP)", es: "Sin dirección (DHCP)", de: "Keine Adresse (DHCP)").into(),
+            (Some(false), _) => t!("Без интернета", "No internet", ja: "インターネットなし", pt: "Sem internet", zh: "无 Internet", es: "Sin internet", de: "Kein Internet").into(),
+            _ => t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden").into(),
         }
     }
 
@@ -71,7 +71,7 @@ impl Adapter {
     /// (label, value) rows of the expanded adapter.
     pub fn details(&self) -> Vec<(String, String)> {
         let join = |v: Vec<String>| if v.is_empty() { "—".to_string() } else { v.join(", ") };
-        let mut out = vec![(t!("Описание", "Description", ja: "説明", pt: "Descrição", zh: "描述", es: "Descripción").to_string(), self.desc.clone())];
+        let mut out = vec![(t!("Описание", "Description", ja: "説明", pt: "Descrição", zh: "描述", es: "Descripción", de: "Beschreibung").to_string(), self.desc.clone())];
         if self.up {
             // an unplugged adapter keeps a link-local address and Windows' placeholder DNS: noise, not shown
             out.push(("IPv4".into(), join(self.ipv4.iter().map(|(ip, p)| format!("{ip}/{p}")).collect())));
@@ -81,9 +81,9 @@ impl Adapter {
             out.push((t!("Шлюз", "Gateway", ja: "ゲートウェイ", pt: "Gateway", zh: "网关", es: "Puerta de enlace").into(), join(self.gateway.clone())));
             out.push(("DNS".into(), join(self.dns.clone())));
         }
-        out.push((t!("Адрес IP", "IP assignment", ja: "IP の割り当て", pt: "Atribuição de IP", zh: "IP 分配", es: "Asignación de IP").into(), if self.dhcp { t!("Автоматически (DHCP)", "Automatic (DHCP)", ja: "自動 (DHCP)", pt: "Automática (DHCP)", zh: "自动 (DHCP)", es: "Automática (DHCP)").into() } else { t!("Вручную", "Manual", ja: "手動", pt: "Manual", zh: "手动").into() }));
+        out.push((t!("Адрес IP", "IP assignment", ja: "IP の割り当て", pt: "Atribuição de IP", zh: "IP 分配", es: "Asignación de IP", de: "IP-Zuweisung").into(), if self.dhcp { t!("Автоматически (DHCP)", "Automatic (DHCP)", ja: "自動 (DHCP)", pt: "Automática (DHCP)", zh: "自动 (DHCP)", es: "Automática (DHCP)", de: "Automatisch (DHCP)").into() } else { t!("Вручную", "Manual", ja: "手動", pt: "Manual", zh: "手动", de: "Manuell").into() }));
         out.push(("MAC".into(), self.mac.clone()));
-        out.push((t!("Получено / отправлено", "Received / sent", ja: "受信 / 送信", pt: "Recebido / enviado", zh: "已接收 / 已发送", es: "Recibido / enviado").into(), format!("{} / {}", bytes_text(self.traffic.0), bytes_text(self.traffic.1))));
+        out.push((t!("Получено / отправлено", "Received / sent", ja: "受信 / 送信", pt: "Recebido / enviado", zh: "已接收 / 已发送", es: "Recibido / enviado", de: "Empfangen / gesendet").into(), format!("{} / {}", bytes_text(self.traffic.0), bytes_text(self.traffic.1))));
         out
     }
 }
