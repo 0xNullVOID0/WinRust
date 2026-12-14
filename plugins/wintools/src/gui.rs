@@ -15,6 +15,9 @@ use windows_sys::Win32::{
     UI::{Controls::Dialogs::*, HiDpi::GetDpiForSystem},
 };
 
+/// Resource id of this tool's icon (app.rc), set once by main.
+pub static ICON: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+
 pub fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
@@ -75,6 +78,7 @@ pub fn window(class: &str, title: &str, width: i32, height: i32, proc: Proc, sty
             lpfnWndProc: Some(proc),
             hInstance: GetModuleHandleW(null()),
             lpszClassName: class.as_ptr(),
+            hIcon: LoadIconW(GetModuleHandleW(null()), ICON.load(std::sync::atomic::Ordering::Relaxed) as *const u16),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             hbrBackground: (COLOR_BTNFACE + 1) as usize as HBRUSH,
             ..std::mem::zeroed()

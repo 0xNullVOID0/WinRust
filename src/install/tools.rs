@@ -104,31 +104,85 @@ pub(crate) fn wt_dir() -> PathBuf {
     program_files().join("wintools")
 }
 
-/// Start Menu shortcut name and the tool it opens.
-const WT_LINKS: [(&str, &str); 8] = [
-    ("WinRust Notepad", "notepad"),
-    ("WinRust Calculator", "calc"),
-    ("WinRust Registry Editor", "regedit"),
-    ("WinRust Event Viewer", "events"),
-    ("WinRust Device Manager", "devices"),
-    ("WinRust Disk Management", "disks"),
-    ("WinRust Player", "player"),
-    ("WinRust Notifications", "notify"),
+/// (Russian name, English name, tool); the position + 1 is the icon in wintools.exe.
+const WT_LINKS: [(&str, &str, &str); 8] = [
+    ("Блокнот WinRust", "WinRust Notepad", "notepad"),
+    ("Калькулятор WinRust", "WinRust Calculator", "calc"),
+    ("Редактор реестра WinRust", "WinRust Registry Editor", "regedit"),
+    ("Просмотр событий WinRust", "WinRust Event Viewer", "events"),
+    ("Диспетчер устройств WinRust", "WinRust Device Manager", "devices"),
+    ("Управление дисками WinRust", "WinRust Disk Management", "disks"),
+    ("Плеер WinRust", "WinRust Player", "player"),
+    ("Уведомления WinRust", "WinRust Notifications", "notify"),
 ];
 
-/// Shortcuts only: Windows' own tools and file associations stay as they are.
-pub(crate) fn wt_install() -> Result<(), String> {
-    tool_install("wintools.exe", &wt_dir(), None)?;
-    for (name, tool) in WT_LINKS {
-        soft(name, shortcut(&start_lnk(name), &wt_dir().join("wintools.exe"), tool));
+/// Windows' programs that wintools stands in for. mmc.exe: only eventvwr/devmgmt/diskmgmt.msc, the rest passes through.
+const WT_REPLACES: [&str; 5] = ["notepad.exe", "calc.exe", "regedit.exe", "mmc.exe", "wmplayer.exe"];
+
+fn ifeo(exe: &str) -> String {
+    format!(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{exe}")
+}
+
+fn wt_redirected(key: &str) -> bool {
+    reg_str(key, "Debugger").is_some_and(|d| d.to_lowercase().contains("wintools.exe"))
+}
+
+/// IFEO Debugger, as for Task Manager: the system files stay untouched. Another program's Debugger is left alone.
+fn wt_redirect() -> Result<(), String> {
+    let exe = format!("\"{}\"", wt_dir().join("wintools.exe").display());
+    for name in WT_REPLACES {
+        let key = ifeo(name);
+        if reg_str(&key, "Debugger").is_some() && !wt_redirected(&key) {
+            soft(name, Err(tf!("уже заменён другой программой, не трогаю", "already replaced by another program, left alone")));
+            continue;
+        }
+        // Windows 11 filters notepad.exe to its Store app, which skips the Debugger above
+        if reg_dword(&key, "UseFilter") == Some(1) {
+            run("reg", &["add", &key, "/v", "WinRustUseFilter", "/t", "REG_DWORD", "/d", "1", "/f"])?;
+            run("reg", &["add", &key, "/v", "UseFilter", "/t", "REG_DWORD", "/d", "0", "/f"])?;
+        }
+        run("reg", &["add", &key, "/v", "Debugger", "/t", "REG_SZ", "/d", &exe, "/f"])?;
     }
     Ok(())
 }
 
-pub(crate) fn wt_uninstall() -> Result<(), String> {
-    for (name, _) in WT_LINKS {
-        let _ = fs::remove_file(start_lnk(name));
+fn wt_restore() -> Result<(), String> {
+    for name in WT_REPLACES {
+        let key = ifeo(name);
+        if wt_redirected(&key) {
+            run("reg", &["delete", &key, "/v", "Debugger", "/f"])?;
+        }
+        if reg_dword(&key, "WinRustUseFilter") == Some(1) {
+            run("reg", &["add", &key, "/v", "UseFilter", "/t", "REG_DWORD", "/d", "1", "/f"])?;
+            run("reg", &["delete", &key, "/v", "WinRustUseFilter", "/f"])?;
+        }
     }
+    Ok(())
+}
+
+fn wt_unlink() {
+    for (ru, en, _) in WT_LINKS {
+        let _ = fs::remove_file(start_lnk(ru));
+        let _ = fs::remove_file(start_lnk(en));
+    }
+}
+
+/// Shortcuts, then Windows' own programs are redirected to ours.
+pub(crate) fn wt_install() -> Result<(), String> {
+    tool_install("wintools.exe", &wt_dir(), None)?;
+    wt_unlink(); // the language may have changed since the last install
+    let exe = wt_dir().join("wintools.exe");
+    for (i, (ru, en, tool)) in WT_LINKS.into_iter().enumerate() {
+        let name = t!(ru, en);
+        let script = format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath='{}'; $s.Arguments='{tool}'; $s.IconLocation='{},{i}'; $s.Save()", start_lnk(name).display(), exe.display(), exe.display());
+        soft(name, run("powershell", &["-NoProfile", "-Command", &script]));
+    }
+    wt_redirect()
+}
+
+pub(crate) fn wt_uninstall() -> Result<(), String> {
+    wt_restore()?; // first: with the exe gone, Notepad and the rest would not start at all
+    wt_unlink();
     tool_remove("wintools.exe", &wt_dir(), None);
     Ok(())
 }

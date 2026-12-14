@@ -94,6 +94,12 @@ impl Parser {
     }
 }
 
+/// What may stand in the field: digits, operators and the word the sqrt button writes.
+pub fn clean(s: &str) -> String {
+    let keep = |p: &str| p.chars().filter(|c| c.is_ascii_digit() || " .,+-*/^%()√×÷−".contains(*c)).collect::<String>();
+    s.split("sqrt").map(keep).collect::<Vec<_>>().join("sqrt")
+}
+
 /// 15 significant digits, so 0.1+0.2 reads as 0.3. The output parses back with `eval`.
 pub fn show(v: f64) -> String {
     let r: f64 = format!("{v:.14e}").parse().unwrap_or(v);
@@ -156,7 +162,18 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         }
         WM_COMMAND => {
             let id = wp & 0xffff;
-            if id == 2 {
+            if id == 1 && (wp >> 16) as u32 == EN_CHANGE {
+                // typed or pasted letters vanish, the caret stays where it was
+                let s = text(field());
+                let good = clean(&s);
+                if good != s {
+                    let mut end = 0u32;
+                    send(field(), EM_GETSEL, 0, &mut end as *mut u32 as isize);
+                    let at = (end as usize).saturating_sub(s.encode_utf16().count() - good.encode_utf16().count());
+                    set_text(field(), &good);
+                    send(field(), EM_SETSEL, at, at as isize);
+                }
+            } else if id == 2 {
                 equals(h);
             } else if id == 3 {
                 put("");
@@ -189,6 +206,12 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn letters_are_dropped() {
+        assert_eq!(clean("2+аб3qx*(4,5)"), "2+3*(4,5)");
+        assert_eq!(clean("sqrt(9)s"), "sqrt(9)");
+    }
 
     #[test]
     fn evaluates_with_precedence() {

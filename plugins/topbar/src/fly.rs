@@ -479,6 +479,10 @@ pub fn load_apps() {
     ] {
         v.push(AppEntry::new(name.to_string(), wide(&format!(r"{sys}\System32\{file}")), false));
     }
+    // with wintools installed, list its programs instead of the ones it replaces
+    if std::env::var_os("ProgramFiles").is_some_and(|p| PathBuf::from(p).join(r"wintools\wintools.exe").is_file()) {
+        v.retain(|a| !replaced_by_wintools(&a.path_str));
+    }
     v.sort_unstable_by(|a, b| a.lower.cmp(&b.lower));
     v.dedup_by(|a, b| a.lower == b.lower);
     // a row for every Start menu folder with several apps in it (#273): "group:<folder>" opens and closes it
@@ -507,6 +511,14 @@ pub fn load_apps() {
     if hw != 0 {
         unsafe { PostMessageW(hw as HWND, WM_APP_APPS, 0, 0) };
     }
+}
+
+/// A Start entry of a Microsoft program that wintools stands in for.
+fn replaced_by_wintools(path: &str) -> bool {
+    let p = path.to_lowercase();
+    ["microsoft.windowscalculator_", "microsoft.windowsnotepad_", "microsoft.zunemusic_", r"\devmgmt.msc", r"\diskmgmt.msc", r"\notepad.lnk", r"\calculator.lnk", r"\registry editor.lnk", r"\event viewer.lnk", r"\windows media player legacy.lnk"]
+        .iter()
+        .any(|x| p.contains(x))
 }
 
 const GROUP: &str = "group:";
