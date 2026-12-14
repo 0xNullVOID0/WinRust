@@ -163,7 +163,12 @@ fn check(work: &Path) -> Result<String, String> {
     // overwrite a local build of the same version.
     let new_v = ver(&m.version).ok_or("manifest version is not like v1.2.3")?;
     let vfile = home().join("version.txt");
-    if let Some(cur) = fs::read_to_string(&vfile).ok().and_then(|s| ver(s.trim())) {
+    let mut installed = fs::read_to_string(&vfile).ok().and_then(|s| ver(s.trim()));
+    let running = env::current_exe().ok().and_then(|p| p.canonicalize().ok()).zip(self_exe().canonicalize().ok());
+    if running.is_some_and(|(running, own)| running == own) {
+        installed = installed.max(ver(current())); // a fresh install can check before there is a version file
+    }
+    if let Some(cur) = installed {
         if new_v < cur {
             return Err(tf!("{}: релиз старше установленного, отказ", "{}: older than the installed release, refused", ja: "{}: インストール済みのリリースより古いため拒否しました", pt: "{}: mais antiga que a versão instalada, recusada", zh: "{}：比已安装的版本旧，已拒绝", es: "{}: es anterior a la versión instalada, rechazada", de: "{}: Version älter als die installierte, abgelehnt", fr: "{} : version antérieure à celle installée, mise à jour refusée", tr: "{}: kurulu sürümden eski; reddedildi", tw: "{}：版本舊於目前已安裝的發行版本，已拒絕", m.version));
         }
