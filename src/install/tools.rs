@@ -182,11 +182,13 @@ pub(crate) fn wt_install() -> Result<(), String> {
     wt_redirect()
 }
 
-const WT_TEXT: [&str; 6] = ["txt", "log", "ini", "cfg", "md", "env"];
-const WT_PROG: &str = "WinRustText";
-const WT_APP: &str = "WinRust Notepad";
+/// (ProgID, name in "Open with", tool, what it is, extensions).
+const WT_TYPES: [(&str, &str, &str, &str, &[&str]); 2] = [
+    ("WinRustText", "WinRust Notepad", "notepad", "Text file", &["txt", "log", "ini", "cfg", "md", "env"]),
+    ("WinRustMedia", "WinRust Player", "player", "Media file", &["mp3", "wav", "wma", "m4a", "aac", "flac", "ogg", "opus", "mp4", "m4v", "mkv", "avi", "wmv", "mov", "webm", "3gp"]),
+];
 
-/// "Open with" and Default apps entries for text files; Windows lets only the user pick the default.
+/// "Open with" and Default apps entries; Windows lets only the user pick the default.
 fn wt_open_with() -> Result<(), String> {
     let exe = wt_dir().join("wintools.exe").display().to_string();
     let add = |key: &str, name: Option<&str>, data: &str| {
@@ -197,23 +199,29 @@ fn wt_open_with() -> Result<(), String> {
         }
         run("reg", &a)
     };
-    add(&format!(r"HKLM\SOFTWARE\Classes\{WT_PROG}\shell\open\command"), None, &format!("\"{exe}\" notepad \"%1\""))?;
-    let caps = r"HKLM\SOFTWARE\WinRust\wintools\Capabilities";
-    add(caps, Some("ApplicationName"), WT_APP)?;
-    add(caps, Some("ApplicationDescription"), "Text editor")?;
-    for e in WT_TEXT {
-        add(&format!(r"{caps}\FileAssociations"), Some(&format!(".{e}")), WT_PROG)?;
-        add(&format!(r"HKLM\SOFTWARE\Classes\.{e}\OpenWithProgids"), Some(WT_PROG), "")?;
+    for (prog, app, tool, what, exts) in WT_TYPES {
+        add(&format!(r"HKLM\SOFTWARE\Classes\{prog}"), None, what)?;
+        add(&format!(r"HKLM\SOFTWARE\Classes\{prog}\shell\open\command"), None, &format!("\"{exe}\" {tool} \"%1\""))?;
+        let caps = format!(r"SOFTWARE\WinRust\wintools\{tool}\Capabilities");
+        add(&format!(r"HKLM\{caps}"), Some("ApplicationName"), app)?;
+        add(&format!(r"HKLM\{caps}"), Some("ApplicationDescription"), what)?;
+        for e in exts {
+            add(&format!(r"HKLM\{caps}\FileAssociations"), Some(&format!(".{e}")), prog)?;
+            add(&format!(r"HKLM\SOFTWARE\Classes\.{e}\OpenWithProgids"), Some(prog), "")?;
+        }
+        add(r"HKLM\SOFTWARE\RegisteredApplications", Some(app), &caps)?;
     }
-    add(r"HKLM\SOFTWARE\RegisteredApplications", Some(WT_APP), r"SOFTWARE\WinRust\wintools\Capabilities")
+    Ok(())
 }
 
 fn wt_open_without() {
-    for e in WT_TEXT {
-        let _ = run("reg", &["delete", &format!(r"HKLM\SOFTWARE\Classes\.{e}\OpenWithProgids"), "/v", WT_PROG, "/f"]);
+    for (prog, app, _, _, exts) in WT_TYPES {
+        for e in exts {
+            let _ = run("reg", &["delete", &format!(r"HKLM\SOFTWARE\Classes\.{e}\OpenWithProgids"), "/v", prog, "/f"]);
+        }
+        let _ = run("reg", &["delete", r"HKLM\SOFTWARE\RegisteredApplications", "/v", app, "/f"]);
+        let _ = run("reg", &["delete", &format!(r"HKLM\SOFTWARE\Classes\{prog}"), "/f"]);
     }
-    let _ = run("reg", &["delete", r"HKLM\SOFTWARE\RegisteredApplications", "/v", WT_APP, "/f"]);
-    let _ = run("reg", &["delete", &format!(r"HKLM\SOFTWARE\Classes\{WT_PROG}"), "/f"]);
     let _ = run("reg", &["delete", r"HKLM\SOFTWARE\WinRust\wintools", "/f"]);
 }
 
