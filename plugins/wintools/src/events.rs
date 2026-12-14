@@ -143,6 +143,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             let list = list(h, 2, &[(t!("Уровень", "Level"), 130), (t!("Время", "Time"), 150), (t!("Источник", "Source"), 340), (t!("Код", "ID"), 70)]);
             let text = ctl(h, "EDIT", "", WS_VSCROLL | (ES_MULTILINE | ES_READONLY) as u32, WS_EX_CLIENTEDGE, 3);
             CTL.set([combo as isize, list as isize, text as isize]);
+            menu(h, &[(t!("Действие", "Action"), &[(2, t!("Обновить\tF5", "Refresh\tF5")), (3, t!("Перезапустить от администратора", "Restart as administrator"))])]);
         }
         WM_SIZE => {
             let (cx, cy) = client(h);
@@ -163,6 +164,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_COMMAND => {
             if (wp & 0xffff == 1 && (wp >> 16) as u32 == CBN_SELCHANGE) || wp == 2 {
                 load(h);
+            } else if wp == 3 {
+                elevate(h, "events");
             }
         }
         WM_DESTROY => unsafe { PostQuitMessage(0) },
@@ -172,7 +175,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
 }
 
 pub fn run() {
-    let h = window("wintools-events", t!("Просмотр событий (F5 — обновить)", "Event Viewer (F5 refreshes)"), 900, 620, proc, MAIN, 0);
+    let h = window("wintools-events", t!("Просмотр событий", "Event Viewer"), 900, 620, proc, MAIN, 0);
     load(h);
     crate::gui::run(h, &[(false, VK_F5, 2)]);
 }

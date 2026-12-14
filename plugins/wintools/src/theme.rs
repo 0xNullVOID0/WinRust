@@ -1,0 +1,293 @@
+//! Paints every window in the style picked in the bar's menu (common::style), live. One subclass per top-level window,
+//! so the tools themselves know nothing about colours. Message boxes and file dialogs are Windows' own and stay so.
+use crate::gui::*;
+use std::cell::{Cell, RefCell};
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::{
+    Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*},
+    UI::Shell::{DefSubclassProc, SetWindowSubclass},
+};
+use winrust_common::style::{self, Style, pal};
+
+thread_local! {
+    static BG: Cell<isize> = const { Cell::new(0) };
+    static FONT: Cell<isize> = const { Cell::new(0) };
+    static MENU: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) }; // labels of the owner-drawn menu items
+}
+
+/// The interface font of the current style.
+pub fn ui_font() -> HFONT {
+    FONT.with(|f| {
+        if f.get() == 0 {
+            f.set(font(face(style::style()), 9) as isize);
+        }
+        f.get() as HFONT
+    })
+}
+
+fn face(s: Style) -> &'static str {
+    match s {
+        Style::Terminal => "Consolas",
+        Style::Win98 => "Tahoma",
+        _ => "Segoe UI",
+    }
+}
+
+fn brush() -> HBRUSH {
+    BG.with(|b| {
+        if b.get() == 0 {
+            b.set(unsafe { CreateSolidBrush(pal().bg) } as isize);
+        }
+        b.get() as HBRUSH
+    })
+}
+
+fn fill(dc: HDC, r: &RECT, colour: u32) {
+    unsafe {
+        let b = CreateSolidBrush(colour);
+        FillRect(dc, r, b);
+        DeleteObject(b);
+    }
+}
+
+fn label(dc: HDC, s: &str, mut r: RECT, colour: u32, format: u32) {
+    unsafe {
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(dc, colour);
+        DrawTextW(dc, w(s).as_ptr(), -1, &mut r, format | DT_SINGLELINE | DT_VCENTER);
+    }
+}
+
+/// Call once the controls exist.
+pub fn attach(main: HWND) {
+    hook(main);
+    apply(main);
+}
+
+/// Before a menu is set: Windows measures its items right away.
+pub fn hook(main: HWND) {
+    unsafe { SetWindowSubclass(main, Some(window_proc), 1, 0) };
+}
+
+pub fn add_menu_label(s: &str) -> usize {
+    MENU.with_borrow_mut(|m| {
+        m.push(s.to_string());
+        m.len() - 1
+    })
+}
+
+unsafe extern "system" fn style_child(h: HWND, _: LPARAM) -> i32 {
+    let p = pal();
+    let mut name = [0u16; 64];
+    unsafe { GetClassNameW(h, name.as_mut_ptr(), 64) };
+    let class = from_w(&name).to_ascii_lowercase();
+    let theme = match (class.as_str(), style::style().light()) {
+        ("edit" | "combobox", false) => "DarkMode_CFD",
+        (_, false) => "DarkMode_Explorer",
+        _ => "Explorer",
+    };
+    unsafe { SetWindowTheme(h, w(theme).as_ptr(), null()) };
+    match class.as_str() {
+        "syslistview32" => {
+            send(h, LVM_SETBKCOLOR, 0, p.bg as isize);
+            send(h, LVM_SETTEXTBKCOLOR, 0, p.bg as isize);
+            send(h, LVM_SETTEXTCOLOR, 0, p.text as isize);
+            unsafe { SetWindowSubclass(h, Some(header_proc), 2, 0) };
+        }
+        "systreeview32" => {
+            send(h, TVM_SETBKCOLOR, 0, p.bg as isize);
+            send(h, TVM_SETTEXTCOLOR, 0, p.text as isize);
+        }
+        _ => {}
+    }
+    1
+}
+
+struct Fonts {
+    old: isize,
+    new: isize,
+}
+
+unsafe extern "system" fn swap_font(h: HWND, lp: LPARAM) -> i32 {
+    let f = unsafe { &*(lp as *const Fonts) };
+    if send(h, WM_GETFONT, 0, 0) == f.old {
+        send(h, WM_SETFONT, f.new as usize, 1);
+    }
+    1
+}
+
+/// (Re)colours the window, its title bar, menu and controls.
+fn apply(main: HWND) {
+    let p = pal();
+    let old = BG.replace(0);
+    if old != 0 {
+        unsafe { DeleteObject(old as HBRUSH) };
+    }
+    let dark = !style::style().light() as i32;
+    unsafe {
+        // 20 dark title bar, 35 caption colour, 36 caption text (the last two are Windows 11 only, ignored elsewhere)
+        for (attr, value) in [(20, dark as u32), (35, p.bg), (36, p.text)] {
+            DwmSetWindowAttribute(main, attr, (&value as *const u32).cast(), 4);
+        }
+        EnumChildWindows(main, Some(style_child), 0);
+        let bar = GetMenu(main);
+        if !bar.is_null() {
+            let mut mi: MENUINFO = std::mem::zeroed();
+            mi.cbSize = size_of::<MENUINFO>() as u32;
+            mi.fMask = MIM_BACKGROUND | MIM_APPLYTOSUBMENUS;
+            mi.hbrBack = brush();
+            SetMenuInfo(bar, &mi);
+            DrawMenuBar(main);
+        }
+        RedrawWindow(main, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+    }
+}
+
+fn restyle(main: HWND) {
+    style::reload();
+    let old = FONT.get();
+    if old != 0 {
+        FONT.set(0);
+        let f = Fonts { old, new: ui_font() as isize };
+        unsafe {
+            EnumChildWindows(main, Some(swap_font), &f as *const Fonts as isize);
+            DeleteObject(old as HFONT);
+        }
+    }
+    apply(main);
+}
+
+fn draw_menu(d: &DRAWITEMSTRUCT) {
+    let p = pal();
+    let text = MENU.with_borrow(|m| m.get(d.itemData).cloned()).unwrap_or_default();
+    let hot = d.itemState & (ODS_SELECTED | ODS_HOTLIGHT) != 0;
+    fill(d.hDC, &d.rcItem, if hot { p.hover } else { p.bg });
+    if text.is_empty() {
+        let mid = (d.rcItem.top + d.rcItem.bottom) / 2;
+        return fill(d.hDC, &RECT { top: mid, bottom: mid + 1, ..d.rcItem }, p.line);
+    }
+    let (name, key) = text.split_once('\t').unwrap_or((&text, ""));
+    let r = RECT { left: d.rcItem.left + px(8), right: d.rcItem.right - px(8), ..d.rcItem };
+    unsafe { SelectObject(d.hDC, ui_font()) };
+    label(d.hDC, name, r, p.text, DT_LEFT);
+    label(d.hDC, key, r, p.dim, DT_RIGHT);
+}
+
+fn measure_menu(h: HWND, m: &mut MEASUREITEMSTRUCT) {
+    let text = MENU.with_borrow(|v| v.get(m.itemData).cloned()).unwrap_or_default();
+    let u: Vec<u16> = text.replace('\t', "    ").encode_utf16().collect();
+    let mut size = SIZE { cx: 0, cy: 0 };
+    unsafe {
+        let dc = GetDC(h);
+        let old = SelectObject(dc, ui_font());
+        GetTextExtentPoint32W(dc, u.as_ptr(), u.len() as i32, &mut size);
+        SelectObject(dc, old);
+        ReleaseDC(h, dc);
+    }
+    m.itemWidth = (size.cx + px(16)) as u32;
+    m.itemHeight = if text.is_empty() { px(9) } else { size.cy + px(8) } as u32;
+}
+
+/// Push buttons are drawn whole; other custom-draw notifications are left to the control.
+fn draw_button(c: &NMCUSTOMDRAW) -> Option<LRESULT> {
+    let mut name = [0u16; 16];
+    unsafe { GetClassNameW(c.hdr.hwndFrom, name.as_mut_ptr(), 16) };
+    if !from_w(&name).eq_ignore_ascii_case("button") || c.dwDrawStage != CDDS_PREPAINT {
+        return None;
+    }
+    let p = pal();
+    let border = if c.uItemState & CDIS_FOCUS != 0 { p.accent } else { p.line };
+    let back = if c.uItemState & CDIS_SELECTED != 0 { p.active } else if c.uItemState & CDIS_HOT != 0 { p.hover } else { p.bg };
+    let radius = if style::style().square() { 0 } else { px(8) };
+    unsafe {
+        fill(c.hdc, &c.rc, p.bg);
+        let (pen, brush) = (CreatePen(PS_SOLID, 1, border), CreateSolidBrush(back));
+        let (op, ob) = (SelectObject(c.hdc, pen), SelectObject(c.hdc, brush));
+        RoundRect(c.hdc, c.rc.left, c.rc.top, c.rc.right, c.rc.bottom, radius, radius);
+        SelectObject(c.hdc, op);
+        SelectObject(c.hdc, ob);
+        DeleteObject(pen);
+        DeleteObject(brush);
+        SelectObject(c.hdc, send(c.hdr.hwndFrom, WM_GETFONT, 0, 0) as HFONT);
+    }
+    label(c.hdc, &text(c.hdr.hwndFrom), c.rc, p.text, DT_CENTER | DT_NOPREFIX);
+    Some(CDRF_SKIPDEFAULT as LRESULT)
+}
+
+/// On the list view: its header reports custom draw to the list, not to the main window.
+unsafe extern "system" fn header_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    if msg == WM_NOTIFY && unsafe { (*(lp as *const NMHDR)).code } == NM_CUSTOMDRAW {
+        let c = unsafe { &*(lp as *const NMCUSTOMDRAW) };
+        match c.dwDrawStage {
+            CDDS_PREPAINT => {
+                return (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as LRESULT;
+            }
+            // the header paints its own background right of the last column: cover it afterwards
+            CDDS_POSTPAINT => {
+                let mut r = c.rc;
+                unsafe { GetClientRect(c.hdr.hwndFrom, &mut r) };
+                for i in 0..send(c.hdr.hwndFrom, HDM_GETITEMCOUNT, 0, 0) {
+                    let mut item: RECT = unsafe { std::mem::zeroed() };
+                    send(c.hdr.hwndFrom, HDM_GETITEMRECT, i as usize, &mut item as *mut _ as isize);
+                    r.left = r.left.max(item.right);
+                }
+                if r.left < r.right {
+                    fill(c.hdc, &r, pal().bg);
+                }
+            }
+            CDDS_ITEMPREPAINT => {
+                let p = pal();
+                let mut b = [0u16; 128];
+                let mut it: HDITEMW = unsafe { std::mem::zeroed() };
+                it.mask = HDI_TEXT;
+                it.pszText = b.as_mut_ptr();
+                it.cchTextMax = 128;
+                send(c.hdr.hwndFrom, HDM_GETITEMW, c.dwItemSpec, &mut it as *mut _ as isize);
+                fill(c.hdc, &c.rc, p.bg);
+                fill(c.hdc, &RECT { left: c.rc.right - 1, ..c.rc }, p.line);
+                fill(c.hdc, &RECT { top: c.rc.bottom - 1, ..c.rc }, p.line);
+                label(c.hdc, &from_w(&b), RECT { left: c.rc.left + px(6), ..c.rc }, p.dim, DT_LEFT | DT_END_ELLIPSIS);
+                return CDRF_SKIPDEFAULT as LRESULT;
+            }
+            _ => {}
+        }
+    }
+    unsafe { DefSubclassProc(h, msg, wp, lp) }
+}
+
+unsafe extern "system" fn window_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    if msg == style::msg() {
+        restyle(h);
+        return 0;
+    }
+    unsafe {
+        match msg {
+            WM_ERASEBKGND => {
+                let mut r: RECT = std::mem::zeroed();
+                GetClientRect(h, &mut r);
+                FillRect(wp as HDC, &r, brush());
+                return 1;
+            }
+            WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
+                SetTextColor(wp as HDC, pal().text);
+                SetBkColor(wp as HDC, pal().bg);
+                return brush() as LRESULT;
+            }
+            WM_MEASUREITEM if (*(lp as *const MEASUREITEMSTRUCT)).CtlType == ODT_MENU => {
+                measure_menu(h, &mut *(lp as *mut MEASUREITEMSTRUCT));
+                return 1;
+            }
+            WM_DRAWITEM if (*(lp as *const DRAWITEMSTRUCT)).CtlType == ODT_MENU => {
+                draw_menu(&*(lp as *const DRAWITEMSTRUCT));
+                return 1;
+            }
+            WM_NOTIFY if (*(lp as *const NMHDR)).code == NM_CUSTOMDRAW => {
+                if let Some(r) = draw_button(&*(lp as *const NMCUSTOMDRAW)) {
+                    return r;
+                }
+            }
+            _ => {}
+        }
+        DefSubclassProc(h, msg, wp, lp)
+    }
+}

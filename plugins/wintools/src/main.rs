@@ -10,6 +10,7 @@ mod notepad;
 mod notify;
 mod player;
 mod regedit;
+mod theme;
 
 fn main() {
     let mut args = std::env::args_os().skip(1);

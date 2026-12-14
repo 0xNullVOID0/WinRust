@@ -1,5 +1,6 @@
 //! The few Win32 wrappers every tool here needs: a window, native controls, a list, a tree, dialogs.
 //! Rule for callers: never hold a RefCell borrow across a call here that can pump or send messages.
+use crate::theme::{self, ui_font};
 use std::{
     cell::Cell,
     ptr::{null, null_mut},
@@ -58,19 +59,8 @@ pub fn os_error(owner: HWND, what: &str, code: u32) {
     info(owner, &format!("{what}: {}", std::io::Error::from_raw_os_error(code as i32)));
 }
 
-thread_local!(static FONT: Cell<isize> = const { Cell::new(0) });
-
 pub fn font(face: &str, pt: i32) -> HFONT {
     unsafe { CreateFontW(-px(pt * 96 / 72), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, w(face).as_ptr()) }
-}
-
-fn ui_font() -> HFONT {
-    FONT.with(|f| {
-        if f.get() == 0 {
-            f.set(font("Segoe UI", 9) as isize);
-        }
-        f.get() as HFONT
-    })
 }
 
 pub type Proc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
@@ -98,6 +88,7 @@ pub fn window(class: &str, title: &str, width: i32, height: i32, proc: Proc, sty
 
 /// Shows the window and pumps messages. `keys`: (Ctrl held, virtual key, command id) sent to the window as WM_COMMAND.
 pub fn run(main: HWND, keys: &[(bool, u16, usize)]) {
+    theme::attach(main);
     unsafe {
         ShowWindow(main, SW_SHOW);
         let mut m: MSG = std::mem::zeroed();
@@ -136,14 +127,16 @@ pub fn client(h: HWND) -> (i32, i32) {
 pub type Item<'a> = (usize, &'a str); // command id and label; id 0 = separator
 
 pub fn menu(h: HWND, items: &[(&str, &[Item])]) {
+    theme::hook(h);
     unsafe {
         let bar = CreateMenu();
         for (title, sub) in items {
             let m = CreatePopupMenu();
             for &(id, label) in *sub {
-                AppendMenuW(m, if id == 0 { MF_SEPARATOR } else { MF_STRING }, id, w(label).as_ptr());
+                let kind = MF_OWNERDRAW | if id == 0 { MF_SEPARATOR } else { 0 };
+                AppendMenuW(m, kind, id, theme::add_menu_label(label) as *const u16);
             }
-            AppendMenuW(bar, MF_POPUP, m as usize, w(title).as_ptr());
+            AppendMenuW(bar, MF_POPUP | MF_OWNERDRAW, m as usize, theme::add_menu_label(title) as *const u16);
         }
         SetMenu(h, bar);
     }
@@ -279,6 +272,7 @@ pub fn prompt(owner: HWND, title: &str, initial: &str) -> Option<String> {
     place(edit, px(12), px(16), cx - px(24), px(24));
     place(ok, cx - px(196), cy - px(40), px(90), px(28));
     place(no, cx - px(100), cy - px(40), px(90), px(28));
+    theme::attach(h);
     PROMPT.set(0);
     unsafe {
         let mut r: RECT = std::mem::zeroed();

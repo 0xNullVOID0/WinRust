@@ -65,6 +65,7 @@ fn toast(title: &str, body: &str) {
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
         let slots = ((area.bottom - area.top) / px(122)).max(1);
         SetWindowPos(h, HWND_TOPMOST, area.right - px(372), area.bottom - px(122) * (open % slots + 1), 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+        crate::theme::attach(h);
         ShowWindow(h, SW_SHOWNOACTIVATE);
         SetTimer(h, 1, 6000, None);
         let mut m: MSG = std::mem::zeroed();
