@@ -12,6 +12,7 @@ mod notify;
 mod player;
 mod redirect;
 mod regedit;
+mod richedit;
 mod theme;
 
 /// Order = icon resource ids 1.. in app.rc.

@@ -76,6 +76,22 @@ pub fn add_menu_label(s: &str) -> usize {
     })
 }
 
+/// RichEdit takes its colours through messages of its own.
+pub fn colour(edit: HWND) {
+    use crate::richedit::*;
+    let p = pal();
+    send(edit, EM_SETBKGNDCOLOR, 0, p.bg as isize);
+    let mut f: CHARFORMATW = unsafe { std::mem::zeroed() };
+    f.cbSize = size_of::<CHARFORMATW>() as u32;
+    f.dwMask = CFM_COLOR;
+    f.crTextColor = p.text;
+    let dirty = send(edit, EM_GETMODIFY, 0, 0);
+    for scope in [SCF_DEFAULT, SCF_ALL] {
+        send(edit, EM_SETCHARFORMAT, scope as usize, &f as *const _ as isize);
+    }
+    send(edit, EM_SETMODIFY, dirty as usize, 0);
+}
+
 unsafe extern "system" fn style_child(h: HWND, _: LPARAM) -> i32 {
     let p = pal();
     let mut name = [0u16; 64];
@@ -88,6 +104,7 @@ unsafe extern "system" fn style_child(h: HWND, _: LPARAM) -> i32 {
     };
     unsafe { SetWindowTheme(h, w(theme).as_ptr(), null()) };
     match class.as_str() {
+        "richedit50w" => colour(h),
         "syslistview32" => {
             send(h, LVM_SETBKCOLOR, 0, p.bg as isize);
             send(h, LVM_SETTEXTBKCOLOR, 0, p.bg as isize);
@@ -212,7 +229,10 @@ fn draw_button(c: &NMCUSTOMDRAW) -> Option<LRESULT> {
         DeleteObject(brush);
         SelectObject(c.hdc, send(c.hdr.hwndFrom, WM_GETFONT, 0, 0) as HFONT);
     }
-    label(c.hdc, &text(c.hdr.hwndFrom), c.rc, p.text, DT_CENTER | DT_NOPREFIX);
+    label(c.hdc, &text(c.hdr.hwndFrom), c.rc, p.text, DT_CENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    if !unsafe { GetPropW(c.hdr.hwndFrom, w("wr-active").as_ptr()) }.is_null() {
+        fill(c.hdc, &RECT { left: c.rc.left + px(8), right: c.rc.right - px(8), top: c.rc.bottom - px(3), bottom: c.rc.bottom - px(1) }, p.accent);
+    }
     Some(CDRF_SKIPDEFAULT as LRESULT)
 }
 

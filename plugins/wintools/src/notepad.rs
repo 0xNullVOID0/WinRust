@@ -1,15 +1,19 @@
-use crate::gui::*;
+//! Tabs of RichEdit controls in plain-text mode: many-step undo and redo, find and replace, zoom, font and printing.
+use crate::{gui::*, richedit::*};
 use std::{
     cell::{Cell, RefCell},
     path::{Path, PathBuf},
 };
 use windows_sys::Win32::{
     Globalization::{CP_ACP, MultiByteToWideChar, WideCharToMultiByte},
-    UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP},
+    Graphics::Gdi::*,
+    Storage::Xps::*,
+    System::LibraryLoader::LoadLibraryW,
+    UI::{Controls::Dialogs::*, Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP}},
 };
 use winrust_common::{t, tf};
 
-const MAX: u64 = 50 << 20; // the EDIT control gets unusable far before this
+const MAX: u64 = 50 << 20;
 
 /// How the file was stored; saving keeps it, so opening and saving changes nothing else.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -73,43 +77,23 @@ pub fn encode(s: &str, e: Enc) -> Option<Vec<u8>> {
     })
 }
 
-#[derive(Clone)]
-struct Doc {
-    path: Option<PathBuf>,
-    enc: Enc,
-    lf: bool, // the file used bare \n
-}
-
-thread_local! {
-    static DOC: RefCell<Doc> = const { RefCell::new(Doc { path: None, enc: Enc::Utf8, lf: false }) };
-    static EDIT: Cell<isize> = const { Cell::new(0) };
-    static FIND: RefCell<String> = const { RefCell::new(String::new()) };
-}
-
-fn edit() -> HWND {
-    EDIT.get() as HWND
-}
-
-fn modified() -> bool {
-    send(edit(), EM_GETMODIFY, 0, 0) != 0
-}
-
-fn title(main: HWND) {
-    let name = DOC.with_borrow(|d| d.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()));
-    let name = name.unwrap_or_else(|| t!("Без имени", "Untitled").into());
-    set_text(main, &format!("{}{name} — {}", if modified() { "*" } else { "" }, t!("Блокнот", "Notepad")));
-}
-
-/// true = the current text may be thrown away (saved, or the user said so).
-fn may_discard(main: HWND) -> bool {
-    if !modified() {
-        return true;
+/// Case-insensitive replacement of every match; returns the new text and how many there were.
+pub fn replace_all(text: &str, needle: &str, with: &str) -> (String, usize) {
+    let low = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let n: Vec<char> = needle.chars().map(low).collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut out, mut i, mut count) = (String::new(), 0, 0);
+    while i < t.len() {
+        if !n.is_empty() && t.len() - i >= n.len() && t[i..i + n.len()].iter().map(|&c| low(c)).eq(n.iter().copied()) {
+            out.push_str(with);
+            i += n.len();
+            count += 1;
+        } else {
+            out.push(t[i]);
+            i += 1;
+        }
     }
-    match msg_box(main, t!("Сохранить изменения?", "Save changes?"), MB_YESNOCANCEL | MB_ICONQUESTION) {
-        IDYES => save(main, false),
-        IDNO => true,
-        _ => false,
-    }
+    (out, count)
 }
 
 /// Writes beside the target and renames over it: a failed write leaves the old file whole.
@@ -123,16 +107,163 @@ pub fn write_atomic(p: &Path, b: &[u8]) -> std::io::Result<()> {
     r
 }
 
-fn save(main: HWND, ask: bool) -> bool {
-    let mut d = DOC.with_borrow(Clone::clone);
+#[derive(Clone)]
+struct Doc {
+    edit: isize,
+    tab: isize,
+    path: Option<PathBuf>,
+    enc: Enc,
+    lf: bool, // the file used bare \n
+}
+
+thread_local! {
+    static DOCS: RefCell<Vec<Doc>> = const { RefCell::new(Vec::new()) };
+    static CUR: Cell<usize> = const { Cell::new(0) };
+    static MAIN_H: Cell<isize> = const { Cell::new(0) };
+    static FIND: RefCell<(String, String)> = const { RefCell::new((String::new(), String::new())) };
+    static FACE: RefCell<Option<LOGFONTW>> = const { RefCell::new(None) };
+    static ZOOM: Cell<u32> = const { Cell::new(100) };
+}
+
+fn main_h() -> HWND {
+    MAIN_H.get() as HWND
+}
+
+fn doc() -> Doc {
+    DOCS.with_borrow(|d| d[CUR.get()].clone())
+}
+
+fn edit() -> HWND {
+    doc().edit as HWND
+}
+
+fn modified(e: HWND) -> bool {
+    send(e, EM_GETMODIFY, 0, 0) != 0
+}
+
+fn name(d: &Doc) -> String {
+    d.path.as_ref().and_then(|p| p.file_name()).map_or_else(|| t!("Без имени", "Untitled").into(), |n| n.to_string_lossy().into_owned())
+}
+
+fn titles() {
+    let docs = DOCS.with_borrow(Clone::clone);
+    for d in &docs {
+        let label = format!("{}{}", if modified(d.edit as HWND) { "● " } else { "" }, name(d));
+        if text(d.tab as HWND) != label {
+            set_text(d.tab as HWND, &label);
+        }
+    }
+    let d = doc();
+    let title = format!("{}{} — {}", if modified(d.edit as HWND) { "*" } else { "" }, name(&d), t!("Блокнот", "Notepad"));
+    set_text(main_h(), &title);
+}
+
+fn apply_font(e: HWND) {
+    let f = FACE.with_borrow(|f| *f);
+    let font = f.map_or_else(|| crate::gui::font("Consolas", 11), |lf| unsafe { CreateFontIndirectW(&lf) });
+    let dirty = send(e, EM_GETMODIFY, 0, 0);
+    send(e, WM_SETFONT, font as usize, 1);
+    send(e, EM_SETMODIFY, dirty as usize, 0);
+    send(e, EM_SETZOOM, ZOOM.get() as usize, 100);
+}
+
+fn layout() {
+    let h = main_h();
+    let (cx, cy) = client(h);
+    let docs = DOCS.with_borrow(Clone::clone);
+    let top = px(34);
+    let plus = px(34);
+    let width = ((cx - plus - px(8)) / docs.len().max(1) as i32).min(px(180));
+    for (i, d) in docs.iter().enumerate() {
+        place(d.tab as HWND, px(4) + i as i32 * width, px(3), width - px(3), top - px(5));
+        place(d.edit as HWND, 0, top, cx, cy - top);
+    }
+    place(unsafe { GetDlgItem(h, 90) }, px(4) + docs.len() as i32 * width, px(3), plus - px(4), top - px(5));
+}
+
+fn switch(i: usize) {
+    CUR.set(i);
+    for (k, d) in DOCS.with_borrow(Clone::clone).iter().enumerate() {
+        unsafe {
+            ShowWindow(d.edit as HWND, if k == i { SW_SHOW } else { SW_HIDE });
+            SetPropW(d.tab as HWND, w("wr-active").as_ptr(), (k == i) as usize as HANDLE);
+            InvalidateRect(d.tab as HWND, std::ptr::null(), 0);
+        }
+    }
+    titles();
+    unsafe { SetFocus(edit()) };
+}
+
+fn new_tab() {
+    let h = main_h();
+    let e = ctl(h, "RICHEDIT50W", "", WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL | ES_WANTRETURN) as u32, 0, 1);
+    send(e, EM_SETTEXTMODE, TM_PLAINTEXT as usize, 0);
+    send(e, EM_EXLIMITTEXT, 0, 0x7FFF_FFFE);
+    send(e, EM_SETUNDOLIMIT, 1000, 0);
+    send(e, EM_SETEVENTMASK, 0, ENM_CHANGE as isize);
+    crate::theme::colour(e);
+    apply_font(e);
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(200);
+    let tab = ctl(h, "BUTTON", "", BS_PUSHBUTTON as u32, 0, NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    DOCS.with_borrow_mut(|d| d.push(Doc { edit: e as isize, tab: tab as isize, path: None, enc: Enc::Utf8, lf: false }));
+    layout();
+    switch(DOCS.with_borrow(Vec::len) - 1);
+}
+
+/// true = the current text may be thrown away (saved, or the user said so).
+fn may_discard() -> bool {
+    if !modified(edit()) {
+        return true;
+    }
+    let ask = tf!("Сохранить изменения в «{}»?", "Save changes to '{}'?", name(&doc()));
+    match msg_box(main_h(), &ask, MB_YESNOCANCEL | MB_ICONQUESTION) {
+        IDYES => save(false),
+        IDNO => true,
+        _ => false,
+    }
+}
+
+fn close_tab() {
+    if !may_discard() {
+        return;
+    }
+    if DOCS.with_borrow(Vec::len) == 1 {
+        unsafe { DestroyWindow(main_h()) };
+        return;
+    }
+    let d = DOCS.with_borrow_mut(|d| d.remove(CUR.get()));
+    unsafe {
+        DestroyWindow(d.edit as HWND);
+        DestroyWindow(d.tab as HWND);
+    }
+    let last = DOCS.with_borrow(Vec::len) - 1;
+    layout();
+    switch(CUR.get().min(last));
+}
+
+fn close_all() {
+    for i in 0..DOCS.with_borrow(Vec::len) {
+        if modified(DOCS.with_borrow(|d| d[i].edit) as HWND) {
+            switch(i);
+            if !may_discard() {
+                return;
+            }
+        }
+    }
+    unsafe { DestroyWindow(main_h()) };
+}
+
+fn save(ask: bool) -> bool {
+    let main = main_h();
+    let mut d = doc();
     if ask || d.path.is_none() {
         let initial = d.path.as_ref().map_or(String::new(), |p| p.display().to_string());
         let Some(p) = save_file(main, &initial, "*.txt|*.txt|*.*|*.*|") else { return false };
         d.path = Some(p);
     }
-    let mut s = text(edit());
-    if d.lf {
-        s = s.replace("\r\n", "\n");
+    let mut s = text(d.edit as HWND).replace("\r\n", "\n").replace('\r', "\n");
+    if !d.lf {
+        s = s.replace('\n', "\r\n");
     }
     let bytes = match encode(&s, d.enc) {
         Some(b) => b,
@@ -149,13 +280,19 @@ fn save(main: HWND, ask: bool) -> bool {
         info(main, &format!("{}: {e}", p.display()));
         return false;
     }
-    DOC.set(d);
-    send(edit(), EM_SETMODIFY, 0, 0);
-    title(main);
+    let e = d.edit as HWND;
+    DOCS.with_borrow_mut(|all| all[CUR.get()] = d);
+    send(e, EM_SETMODIFY, 0, 0);
+    titles();
     true
 }
 
-fn open(main: HWND, p: PathBuf) {
+/// Into the current tab when it is new and untouched, else into a new one.
+fn open(p: PathBuf) {
+    let main = main_h();
+    if let Some(i) = DOCS.with_borrow(|d| d.iter().position(|d| d.path.as_ref() == Some(&p))) {
+        return switch(i);
+    }
     let read = std::fs::metadata(&p).and_then(|m| if m.len() > MAX { Err(std::io::Error::other("> 50 MB")) } else { std::fs::read(&p) });
     let bytes = match read {
         Ok(b) => b,
@@ -164,110 +301,233 @@ fn open(main: HWND, p: PathBuf) {
     let Some((s, enc)) = decode(&bytes) else {
         return info(main, &tf!("{}: это не текстовый файл", "{}: not a text file", p.display()));
     };
+    let d = doc();
+    if d.path.is_some() || modified(d.edit as HWND) || !text(d.edit as HWND).is_empty() {
+        new_tab();
+    }
+    let e = edit();
     let lf = s.contains('\n') && !s.contains("\r\n");
-    set_text(edit(), &if lf { s.replace('\n', "\r\n") } else { s });
-    DOC.set(Doc { path: Some(p), enc, lf });
-    send(edit(), EM_SETMODIFY, 0, 0);
-    title(main);
+    set_text(e, &s);
+    send(e, EM_EMPTYUNDOBUFFER, 0, 0);
+    send(e, EM_SETMODIFY, 0, 0);
+    DOCS.with_borrow_mut(|all| {
+        let d = &mut all[CUR.get()];
+        (d.path, d.enc, d.lf) = (Some(p), enc, lf);
+    });
+    titles();
 }
 
-/// Next match after the selection, wrapping around; case-insensitive.
-fn find_next(main: HWND) {
-    // per unit lowering keeps the offsets the EDIT control uses
-    let low = |s: &str| -> Vec<u16> {
-        s.encode_utf16().map(|c| char::from_u32(c as u32).and_then(|c| c.to_lowercase().next()).map_or(c, |l| u16::try_from(l as u32).unwrap_or(c))).collect()
-    };
-    let needle = FIND.with_borrow(|f| low(f));
-    if needle.is_empty() {
+/// The next match after the selection, wrapping around. false when there is none.
+fn find_next() -> bool {
+    let needle = w(&FIND.with_borrow(|f| f.0.clone()));
+    if needle.len() < 2 {
+        return false;
+    }
+    let e = edit();
+    let mut sel: CHARRANGE = unsafe { std::mem::zeroed() };
+    send(e, EM_EXGETSEL, 0, &mut sel as *mut _ as isize);
+    for from in [sel.cpMax, 0] {
+        let mut f: FINDTEXTEXW = unsafe { std::mem::zeroed() };
+        f.chrg = CHARRANGE { cpMin: from, cpMax: -1 };
+        f.lpstrText = needle.as_ptr();
+        if send(e, EM_FINDTEXTEXW, FR_DOWN as usize, &mut f as *mut _ as isize) >= 0 {
+            send(e, EM_EXSETSEL, 0, &f.chrgText as *const _ as isize);
+            send(e, EM_SCROLLCARET, 0, 0);
+            unsafe { SetFocus(e) };
+            return true;
+        }
+    }
+    false
+}
+
+fn ask_find() -> bool {
+    let last = FIND.with_borrow(|f| f.0.clone());
+    let Some(s) = prompt(main_h(), t!("Найти", "Find"), &last) else { return false };
+    FIND.with_borrow_mut(|f| f.0 = s);
+    true
+}
+
+fn replace() {
+    if !ask_find() {
         return;
     }
-    let hay = low(&text(edit()));
-    let mut end = 0u32;
-    send(edit(), EM_GETSEL, 0, &mut end as *mut u32 as isize);
-    let at = |from: usize| hay.get(from..).and_then(|h| h.windows(needle.len()).position(|w| w == needle)).map(|i| i + from);
-    match at(end as usize).or_else(|| at(0)) {
-        Some(i) => {
-            send(edit(), EM_SETSEL, i, (i + needle.len()) as isize);
-            send(edit(), EM_SCROLLCARET, 0, 0);
-            unsafe { SetFocus(edit()) };
+    let last = FIND.with_borrow(|f| f.1.clone());
+    let Some(with) = prompt(main_h(), t!("Заменить на", "Replace with"), &last) else { return };
+    FIND.with_borrow_mut(|f| f.1 = with.clone());
+    let e = edit();
+    let old = text(e).replace("\r\n", "\n").replace('\r', "\n");
+    let (new, n) = replace_all(&old, &FIND.with_borrow(|f| f.0.clone()), &with);
+    if n == 0 {
+        return info(main_h(), t!("Не найдено", "Not found"));
+    }
+    if confirm(main_h(), &tf!("Заменить совпадений: {n}?", "Replace {n} matches?")) {
+        // one replacement of everything, so one Ctrl+Z takes it all back
+        send(e, EM_SETSEL, 0, -1);
+        send(e, EM_REPLACESEL, 1, w(&new).as_ptr() as isize);
+        titles();
+    }
+}
+
+fn choose_font() {
+    let mut lf: LOGFONTW = FACE.with_borrow(|f| *f).unwrap_or_else(|| {
+        let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
+        unsafe { GetObjectW(crate::gui::font("Consolas", 11), size_of::<LOGFONTW>() as i32, (&mut lf as *mut LOGFONTW).cast()) };
+        lf
+    });
+    let mut c: CHOOSEFONTW = unsafe { std::mem::zeroed() };
+    c.lStructSize = size_of::<CHOOSEFONTW>() as u32;
+    c.hwndOwner = main_h();
+    c.lpLogFont = &mut lf;
+    c.Flags = CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT;
+    if unsafe { ChooseFontW(&mut c) } != 0 {
+        FACE.set(Some(lf));
+        for d in DOCS.with_borrow(Clone::clone) {
+            apply_font(d.edit as HWND);
         }
-        None => info(main, t!("Не найдено", "Not found")),
+    }
+}
+
+fn zoom(step: i32) {
+    ZOOM.set(if step == 0 { 100 } else { (ZOOM.get() as i32 + step).clamp(20, 500) as u32 });
+    for d in DOCS.with_borrow(Clone::clone) {
+        send(d.edit as HWND, EM_SETZOOM, ZOOM.get() as usize, 100);
+    }
+}
+
+fn print() {
+    let e = edit();
+    let mut pd: PRINTDLGW = unsafe { std::mem::zeroed() };
+    pd.lStructSize = size_of::<PRINTDLGW>() as u32;
+    pd.hwndOwner = main_h();
+    pd.Flags = PD_RETURNDC | PD_NOSELECTION | PD_NOPAGENUMS;
+    if unsafe { PrintDlgW(&mut pd) } == 0 {
+        return;
+    }
+    let title = w(&name(&doc()));
+    unsafe {
+        let dc = pd.hDC;
+        let mut di: DOCINFOW = std::mem::zeroed();
+        di.cbSize = size_of::<DOCINFOW>() as i32;
+        di.lpszDocName = title.as_ptr();
+        // rich edit measures pages in twips (1/1440 inch)
+        let twips = |index, dpi_index| GetDeviceCaps(dc, index as i32) * 1440 / GetDeviceCaps(dc, dpi_index as i32).max(1);
+        let (width, height, margin) = (twips(HORZRES, LOGPIXELSX), twips(VERTRES, LOGPIXELSY), 1134);
+        let area = RECT { left: margin, top: margin, right: width - margin, bottom: height - margin };
+        let mut len_q: GETTEXTLENGTHEX = std::mem::zeroed();
+        len_q.flags = GTL_NUMCHARS | GTL_PRECISE;
+        len_q.codepage = 1200;
+        let len = send(e, EM_GETTEXTLENGTHEX, &len_q as *const _ as usize, 0) as i32;
+        if StartDocW(dc, &di) > 0 {
+            let mut at = 0;
+            while at < len {
+                StartPage(dc);
+                let mut f: FORMATRANGE = std::mem::zeroed();
+                (f.hdc, f.hdcTarget, f.rc, f.rcPage) = (dc, dc, area, area);
+                f.chrg = CHARRANGE { cpMin: at, cpMax: -1 };
+                let next = send(e, EM_FORMATRANGE, 1, &f as *const _ as isize) as i32;
+                EndPage(dc);
+                if next <= at {
+                    break;
+                }
+                at = next;
+            }
+            EndDoc(dc);
+        }
+        send(e, EM_FORMATRANGE, 0, 0);
+        DeleteDC(dc);
+    }
+}
+
+fn command(id: usize) {
+    match id {
+        1 => new_tab(),
+        2 => {
+            if let Some(p) = open_file(main_h(), "*.txt|*.txt|*.*|*.*|") {
+                open(p);
+            }
+        }
+        3 => {
+            save(false);
+        }
+        4 => {
+            save(true);
+        }
+        5 => close_all(),
+        6 => {
+            if ask_find() && !find_next() {
+                info(main_h(), t!("Не найдено", "Not found"));
+            }
+        }
+        7 => {
+            if !find_next() {
+                info(main_h(), t!("Не найдено", "Not found"));
+            }
+        }
+        8 => {
+            send(edit(), EM_SETSEL, 0, -1);
+        }
+        9 => print(),
+        10 => close_tab(),
+        11 => {
+            send(edit(), EM_UNDO, 0, 0);
+        }
+        12 => {
+            send(edit(), EM_REDO, 0, 0);
+        }
+        13 => replace(),
+        14 => choose_font(),
+        15 => zoom(10),
+        16 => zoom(-10),
+        17 => zoom(0),
+        18 => {
+            let n = DOCS.with_borrow(Vec::len);
+            switch((CUR.get() + 1) % n);
+        }
+        _ => {}
     }
 }
 
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
-            let e = ctl(h, "EDIT", "", WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL | ES_WANTRETURN) as u32, 0, 1);
-            EDIT.set(e as isize);
-            send(e, EM_SETLIMITTEXT, 0x7FFF_FFFE, 0);
-            send(e, WM_SETFONT, font("Consolas", 11) as usize, 1);
+            MAIN_H.set(h as isize);
+            ctl(h, "BUTTON", "+", BS_PUSHBUTTON as u32, 0, 90);
             menu(h, &[
-                (t!("Файл", "File"), &[(1, t!("Создать\tCtrl+N", "New\tCtrl+N")), (2, t!("Открыть…\tCtrl+O", "Open…\tCtrl+O")), (3, t!("Сохранить\tCtrl+S", "Save\tCtrl+S")), (4, t!("Сохранить как…", "Save as…")), (0, ""), (5, t!("Выход", "Exit"))]),
-                (t!("Правка", "Edit"), &[(6, t!("Найти…\tCtrl+F", "Find…\tCtrl+F")), (7, t!("Найти далее\tF3", "Find next\tF3")), (8, t!("Выделить всё\tCtrl+A", "Select all\tCtrl+A"))]),
+                (t!("Файл", "File"), &[(1, t!("Новая вкладка\tCtrl+N", "New tab\tCtrl+N")), (2, t!("Открыть…\tCtrl+O", "Open…\tCtrl+O")), (3, t!("Сохранить\tCtrl+S", "Save\tCtrl+S")), (4, t!("Сохранить как…", "Save as…")), (9, t!("Печать…\tCtrl+P", "Print…\tCtrl+P")), (0, ""), (10, t!("Закрыть вкладку\tCtrl+W", "Close tab\tCtrl+W")), (5, t!("Выход", "Exit"))]),
+                (t!("Правка", "Edit"), &[(11, t!("Отменить\tCtrl+Z", "Undo\tCtrl+Z")), (12, t!("Повторить\tCtrl+Y", "Redo\tCtrl+Y")), (0, ""), (6, t!("Найти…\tCtrl+F", "Find…\tCtrl+F")), (7, t!("Найти далее\tF3", "Find next\tF3")), (13, t!("Заменить…\tCtrl+H", "Replace…\tCtrl+H")), (8, t!("Выделить всё\tCtrl+A", "Select all\tCtrl+A"))]),
+                (t!("Вид", "View"), &[(14, t!("Шрифт…", "Font…")), (15, t!("Крупнее\tCtrl++", "Zoom in\tCtrl++")), (16, t!("Мельче\tCtrl+-", "Zoom out\tCtrl+-")), (17, t!("Обычный размер\tCtrl+0", "Reset zoom\tCtrl+0"))]),
             ]);
             unsafe { DragAcceptFiles(h, 1) };
         }
-        WM_SIZE => {
-            let (cx, cy) = client(h);
-            place(edit(), 0, 0, cx, cy);
-        }
-        WM_SETFOCUS => {
+        WM_SIZE => layout(),
+        WM_SETFOCUS if DOCS.with_borrow(|d| !d.is_empty()) => {
             unsafe { SetFocus(edit()) };
         }
         WM_COMMAND if lp != 0 => {
-            if (wp >> 16) as u32 == EN_CHANGE {
-                title(h);
+            let (id, code) = (wp & 0xffff, (wp >> 16) as u32);
+            if code == EN_CHANGE && id == 1 {
+                titles();
+            } else if code == BN_CLICKED && id == 90 {
+                new_tab();
+            } else if code == BN_CLICKED {
+                if let Some(i) = DOCS.with_borrow(|d| d.iter().position(|d| d.tab == lp)) {
+                    switch(i);
+                }
             }
         }
-        WM_COMMAND => match wp & 0xffff {
-            1 if may_discard(h) => {
-                set_text(edit(), "");
-                DOC.set(Doc { path: None, enc: Enc::Utf8, lf: false });
-                send(edit(), EM_SETMODIFY, 0, 0);
-                title(h);
-            }
-            2 if may_discard(h) => {
-                if let Some(p) = open_file(h, "*.txt|*.txt|*.*|*.*|") {
-                    open(h, p);
-                }
-            }
-            3 => {
-                save(h, false);
-            }
-            4 => {
-                save(h, true);
-            }
-            5 => {
-                send(h, WM_CLOSE, 0, 0);
-            }
-            6 => {
-                let last = FIND.with_borrow(Clone::clone);
-                if let Some(s) = prompt(h, t!("Найти", "Find"), &last) {
-                    FIND.set(s);
-                    find_next(h);
-                }
-            }
-            7 => find_next(h),
-            8 => {
-                send(edit(), EM_SETSEL, 0, -1);
-            }
-            _ => {}
-        },
+        WM_COMMAND => command(wp & 0xffff),
         WM_DROPFILES => {
             let mut b = vec![0u16; 32768];
-            let n = unsafe { DragQueryFileW(wp as HDROP, 0, b.as_mut_ptr(), b.len() as u32) };
-            unsafe { DragFinish(wp as HDROP) };
-            if n > 0 && may_discard(h) {
-                open(h, from_w(&b).into());
-            }
+            let drop = wp as HDROP;
+            let count = unsafe { DragQueryFileW(drop, u32::MAX, std::ptr::null_mut(), 0) };
+            let files: Vec<PathBuf> = (0..count)
+                .filter_map(|i| (unsafe { DragQueryFileW(drop, i, b.as_mut_ptr(), b.len() as u32) } > 0).then(|| from_w(&b).into()))
+                .collect();
+            unsafe { DragFinish(drop) };
+            files.into_iter().for_each(open);
         }
-        WM_CLOSE => {
-            if may_discard(h) {
-                unsafe { DestroyWindow(h) };
-            }
-        }
-        WM_QUERYENDSESSION => return may_discard(h) as LRESULT,
+        WM_CLOSE => close_all(),
+        WM_QUERYENDSESSION => return DOCS.with_borrow(|d| d.clone()).iter().all(|d| !modified(d.edit as HWND)) as LRESULT,
         WM_DESTROY => unsafe { PostQuitMessage(0) },
         _ => return unsafe { DefWindowProcW(h, msg, wp, lp) },
     }
@@ -275,19 +535,23 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
 }
 
 pub fn run(path: Option<PathBuf>) {
-    let h = window("wintools-notepad", "", 800, 560, proc, MAIN, 0);
-    title(h);
+    unsafe { LoadLibraryW(w("Msftedit.dll").as_ptr()) };
+    let h = window("wintools-notepad", "", 860, 600, proc, MAIN, 0);
+    new_tab();
     if let Some(p) = path {
         // a new file named on the command line is created on first save
         if p.exists() {
-            open(h, p);
+            open(p);
         } else {
-            DOC.with_borrow_mut(|d| d.path = Some(p));
-            title(h);
+            DOCS.with_borrow_mut(|d| d[0].path = Some(p));
+            titles();
         }
     }
-    let ctrl = |k: u8, id| (true, k as u16, id);
-    crate::gui::run(h, &[ctrl(b'N', 1), ctrl(b'O', 2), ctrl(b'S', 3), ctrl(b'F', 6), (false, VK_F3, 7), ctrl(b'A', 8)]);
+    let ctrl = |k: u16, id| (true, k, id);
+    crate::gui::run(h, &[
+        ctrl(b'N' as u16, 1), ctrl(b'O' as u16, 2), ctrl(b'S' as u16, 3), ctrl(b'F' as u16, 6), (false, VK_F3, 7), ctrl(b'A' as u16, 8), ctrl(b'P' as u16, 9),
+        ctrl(b'W' as u16, 10), ctrl(b'H' as u16, 13), ctrl(b'Y' as u16, 12), ctrl(VK_OEM_PLUS, 15), ctrl(VK_OEM_MINUS, 16), ctrl(b'0' as u16, 17), ctrl(VK_TAB, 18),
+    ]);
 }
 
 #[cfg(test)]
@@ -301,5 +565,12 @@ mod tests {
             assert_eq!(decode(&b), Some(("a\r\nб".to_string(), e)));
         }
         assert_eq!(decode(&[0x4d, 0x5a, 0, 0]), None);
+    }
+
+    #[test]
+    fn replaces_every_match_in_any_case() {
+        assert_eq!(replace_all("Да да дА!", "да", "нет"), ("нет нет нет!".to_string(), 3));
+        assert_eq!(replace_all("aaa", "aa", "b"), ("ba".to_string(), 1));
+        assert_eq!(replace_all("abc", "", "x"), ("abc".to_string(), 0));
     }
 }
