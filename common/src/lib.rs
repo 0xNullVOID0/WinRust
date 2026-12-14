@@ -103,6 +103,7 @@ pub enum Lang {
     Fr,
     Tr,
     ZhTw,
+    Ko,
 }
 
 impl Lang {
@@ -120,6 +121,7 @@ impl Lang {
             Lang::Fr => "Français",
             Lang::De => "Deutsch",
             Lang::Es => "Español",
+            Lang::Ko => "한국어",
         }
     }
     /// The language after this one: the switch button goes round them.
@@ -135,11 +137,12 @@ impl Lang {
             Lang::De => Lang::Fr,
             Lang::Fr => Lang::Tr,
             Lang::Tr => Lang::ZhTw,
-            Lang::ZhTw => Lang::En,
+            Lang::ZhTw => Lang::Ko,
+            Lang::Ko => Lang::En,
         }
     }
     fn code(self) -> &'static str {
-        ["en", "ru", "ja", "pt", "zh", "cs", "es", "de", "fr", "tr", "zh-TW"][self as usize]
+        ["en", "ru", "ja", "pt", "zh", "cs", "es", "de", "fr", "tr", "zh-TW", "ko"][self as usize]
     }
     /// The language of a code or a lang.txt line (`en`, `ru`, `ja`, `pt`, `zh`; `zh-CN` and `zh_CN` work too).
     pub fn parse(s: &str) -> Lang {
@@ -157,6 +160,7 @@ impl Lang {
             Some("fr") => Lang::Fr,
             Some("de") => Lang::De,
             Some("es") => Lang::Es,
+            Some("ko") => Lang::Ko,
             _ => Lang::En,
         }
     }
@@ -186,6 +190,7 @@ pub fn lang() -> Lang {
         8 => Lang::Fr,
         9 => Lang::Tr,
         10 => Lang::ZhTw,
+        11 => Lang::Ko,
         _ => {
             let l = file().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(system_lang, |s| Lang::parse(&s));
             LANG.store(l as u8, Relaxed);
@@ -214,6 +219,7 @@ fn lang_of_langid(id: u16) -> Lang {
         0x0C => Lang::Fr,
         0x07 => Lang::De,
         0x0A => Lang::Es,
+        0x12 => Lang::Ko,
         _ => Lang::En,
     }
 }
@@ -233,6 +239,7 @@ fn langid_maps_to_ui_language() {
     assert_eq!(lang_of_langid(0x041F), Lang::Tr); // tr-TR
     assert_eq!(lang_of_langid(0x0404), Lang::ZhTw); // zh-TW
     assert_eq!(lang_of_langid(0x0C04), Lang::ZhTw); // zh-HK
+    assert_eq!(lang_of_langid(0x0412), Lang::Ko); // ko-KR
 }
 
 fn now_ms() -> u64 {
@@ -301,7 +308,7 @@ macro_rules! en {
 #[macro_export]
 macro_rules! dot {
     () => {
-        matches!($crate::lang!(), $crate::Lang::En | $crate::Lang::Ja | $crate::Lang::Zh | $crate::Lang::ZhTw)
+        matches!($crate::lang!(), $crate::Lang::En | $crate::Lang::Ja | $crate::Lang::Zh | $crate::Lang::ZhTw | $crate::Lang::Ko)
     };
 }
 
@@ -356,6 +363,7 @@ macro_rules! __lang {
     (zh) => { $crate::Lang::Zh };
     (cs) => { $crate::Lang::Cs };
     (tw) => { $crate::Lang::ZhTw };
+    (ko) => { $crate::Lang::Ko };
     (tr) => { $crate::Lang::Tr };
     (fr) => { $crate::Lang::Fr };
     (de) => { $crate::Lang::De };
@@ -384,7 +392,9 @@ mod tests {
         assert_eq!(Lang::De.next(), Lang::Fr);
         assert_eq!(Lang::Fr.next(), Lang::Tr);
         assert_eq!(Lang::Tr.next(), Lang::ZhTw);
-        assert_eq!(Lang::ZhTw.next(), Lang::En);
+        assert_eq!(Lang::ZhTw.next(), Lang::Ko);
+        assert_eq!(Lang::Ko.next(), Lang::En);
+        assert_eq!(Lang::parse("ko-KR"), Lang::Ko);
         assert_eq!(Lang::parse("zh-TW"), Lang::ZhTw);
         assert_eq!(Lang::parse("tr"), Lang::Tr);
         assert_eq!(Lang::parse("fr"), Lang::Fr);

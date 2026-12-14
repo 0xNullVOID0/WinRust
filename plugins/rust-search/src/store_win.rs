@@ -436,7 +436,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
             text(dc, fonts[F_NAME], txt, centre, t!("В магазине пока нет модов", "No mods in the store yet", ja: "ストアにはまだ MOD がありません", pt: "Ainda não há mods na loja", zh: "商店里还没有模组", es: "Todavía no hay mods en la tienda", de: "Noch keine Mods im Store", fr: "Aucun mod dans la boutique pour le moment", tr: "Mağazada henüz mod yok", tw: "商店中尚無模組"), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
             text(dc, fonts[F_BODY], dim, rect((SIDE, GRID_TOP + 120, SW - SIDE, GRID_TOP + 150)), t!("Сделайте первый: «Сделать свой мод» внизу — после проверки модератором он появится у всех", "Make the first one: \"Make your own mod\" below — once a moderator checks it, everyone gets it", ja: "最初の MOD を作りましょう: 下の「自分の MOD を作る」— モデレーターの確認後、全員に届きます", pt: "Crie o primeiro: \"Criar seu mod\" abaixo — depois que um moderador verificar, todos recebem", zh: "来做第一个吧：点下方的“制作自己的模组”——审核通过后所有人都能用上", es: "Crea el primero con «Crea tu propio mod» aquí abajo: cuando un moderador lo revise, les llegará a todos", de: "Erstellen Sie den ersten: „Eigenen Mod erstellen“ unten — sobald ein Moderator ihn geprüft hat, bekommen ihn alle", fr: "Soyez le premier : « Créez votre propre mod » ci-dessous. Après vérification par un modérateur, il sera accessible à tous.", tr: "İlkini sen yap: aşağıdaki \"Kendi modunu yap\" seçeneğine bak; moderatör onaylayınca herkese açılır", tw: "製作第一個模組：點選下方的「製作自己的模組」——經審核員審查後，大家都能使用"), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
         }
-        Some(true) if vis.is_empty() => text(dc, fonts[F_NAME], dim, centre, t!("Ничего не найдено", "Nothing found", ja: "見つかりません", pt: "Nada encontrado", zh: "未找到", es: "No se encontró nada", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Bir şey bulunamadı", tw: "找不到任何項目"), DT_SINGLELINE | DT_VCENTER | DT_CENTER),
+        Some(true) if vis.is_empty() => text(dc, fonts[F_NAME], dim, centre, t!("Ничего не найдено", "Nothing found", ja: "見つかりません", pt: "Nada encontrado", zh: "未找到", es: "No se encontró nada", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Bir şey bulunamadı", tw: "找不到任何項目", ko: "검색 결과가 없습니다"), DT_SINGLELINE | DT_VCENTER | DT_CENTER),
         _ => {}
     }
     let mut g: *mut GpGraphics = null_mut();
@@ -473,7 +473,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
         } else if inst {
             (if bhot { mix(card_bg, (0xE8, 0x11, 0x23), 0.35) } else { mix(card_bg, txt, 0.1) }, t!("Удалить", "Remove", ja: "削除", pt: "Remover", zh: "移除", es: "Quitar", de: "Entfernen", fr: "Supprimer", tr: "Kaldır", tw: "移除"), txt)
         } else {
-            (if bhot { mix(acc, txt, 0.18) } else { acc }, t!("Установить", "Install", ja: "インストール", pt: "Instalar", zh: "安装", es: "Instalar", de: "Installieren", fr: "Installer", tr: "Yükle", tw: "安裝"), bg)
+            (if bhot { mix(acc, txt, 0.18) } else { acc }, t!("Установить", "Install", ja: "インストール", pt: "Instalar", zh: "安装", es: "Instalar", de: "Installieren", fr: "Installer", tr: "Yükle", tw: "安裝", ko: "설치"), bg)
         };
         rr(g, b, 17, fill_c);
         text(dc, fonts[F_ICON], (255, 255, 255), rect(tl), if script { "\u{E943}" } else { "\u{EA86}" }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);

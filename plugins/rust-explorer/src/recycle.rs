@@ -170,7 +170,7 @@ fn matches(it: &Item, q: &str) -> bool {
 
 fn rc(l: i32, t: i32, r: i32, b: i32) -> RECT { RECT { left: l, top: t, right: r, bottom: b } }
 fn inside(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.right && y >= r.top && y < r.bottom }
-fn title() -> &'static str { t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera de reciclaje", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒") }
+fn title() -> &'static str { t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera de reciclaje", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통") }
 const RED: u32 = 0x0055_48E8; // Windows' red (#E84855) as COLORREF
 
 fn fonts() -> [HFONT; 4] {
@@ -318,7 +318,7 @@ unsafe fn draw(lp: LPARAM) -> LRESULT {
                 let of = SelectObject(dc, big as _);
                 ui::text(dc, "\u{E74D}", rc(0, mid - ui::sc(44), cr.right, mid + ui::sc(10)), mix(ui::listbg(), pal.dim, 0.5), DT_CENTER);
                 SelectObject(dc, f_body as _);
-                let msg = if QUERY.with_borrow(|q| q.trim().is_empty()) { t!("Корзина пуста", "The Recycle Bin is empty", ja: "ごみ箱は空です", pt: "A Lixeira está vazia", zh: "回收站为空", es: "La Papelera de reciclaje está vacía", de: "Der Papierkorb ist leer", fr: "La Corbeille est vide", tr: "Geri Dönüşüm Kutusu boş", tw: "資源回收筒是空的") } else { t!("Ничего не найдено", "Nothing found", ja: "何も見つかりません", pt: "Nada encontrado", zh: "未找到任何内容", es: "No se encontró nada", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Bir şey bulunamadı", tw: "找不到任何項目") };
+                let msg = if QUERY.with_borrow(|q| q.trim().is_empty()) { t!("Корзина пуста", "The Recycle Bin is empty", ja: "ごみ箱は空です", pt: "A Lixeira está vazia", zh: "回收站为空", es: "La Papelera de reciclaje está vacía", de: "Der Papierkorb ist leer", fr: "La Corbeille est vide", tr: "Geri Dönüşüm Kutusu boş", tw: "資源回收筒是空的") } else { t!("Ничего не найдено", "Nothing found", ja: "何も見つかりません", pt: "Nada encontrado", zh: "未找到任何内容", es: "No se encontró nada", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Bir şey bulunamadı", tw: "找不到任何項目", ko: "검색 결과가 없습니다") };
                 ui::text(dc, msg, rc(0, mid + ui::sc(16), cr.right, mid + ui::sc(42)), pal.dim, DT_CENTER);
                 SelectObject(dc, of);
                 DeleteObject(big as _);
@@ -399,10 +399,10 @@ unsafe fn create(h: HWND) {
     let il = SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
     put(list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, il as isize);
     let cols = [
-        (t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称", es: "Nombre", fr: "Nom", tr: "Ad", tw: "名稱"), 300),
+        (t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称", es: "Nombre", fr: "Nom", tr: "Ad", tw: "名稱", ko: "이름"), 300),
         (t!("Откуда удалено", "Deleted from", ja: "元の場所", pt: "Excluído de", zh: "原位置", es: "Eliminado de", de: "Gelöscht aus", fr: "Supprimé de", tr: "Silindiği konum", tw: "原位置"), 340),
         (t!("Удалено", "Deleted", ja: "削除日時", pt: "Excluído em", zh: "删除时间", es: "Eliminado", de: "Gelöscht", fr: "Supprimé", tr: "Silinme tarihi", tw: "刪除日期"), 170),
-        (t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小", es: "Tamaño", de: "Größe", fr: "Taille", tr: "Boyut", tw: "大小"), 110),
+        (t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小", es: "Tamaño", de: "Größe", fr: "Taille", tr: "Boyut", tw: "大小", ko: "크기"), 110),
     ];
     for (i, (text, width)) in cols.into_iter().enumerate() {
         let mut s = w(text);
