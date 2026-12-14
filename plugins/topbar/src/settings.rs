@@ -696,6 +696,8 @@ unsafe fn paint(h: HWND) {
             text(dc, &r.label, RECT { left: cl + sc(4), top: rc.bottom - sc(30), right: crt, bottom: rc.bottom - sc(6) }, p.dim, DT_LEFT);
             continue;
         }
+        // Reverse hit testing gives the choice chips priority over their enclosing row.
+        hits.push((rc, Hit::Row(i)));
         if i > 0 && rs[i - 1].live() {
             fill(dc, RECT { left: cl + sc(16), top: rc.top, right: crt - sc(16), bottom: rc.top + 1 }, line, 0);
         }
