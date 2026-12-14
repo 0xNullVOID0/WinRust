@@ -173,9 +173,10 @@ pub(crate) fn wt_install() -> Result<(), String> {
     wt_unlink(); // the language may have changed since the last install
     let exe = wt_dir().join("wintools.exe");
     for (i, (ru, en, tool)) in WT_LINKS.into_iter().enumerate() {
-        let name = t!(ru, en);
-        let script = format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath='{}'; $s.Arguments='{tool}'; $s.IconLocation='{},{i}'; $s.Save()", start_lnk(name).display(), exe.display(), exe.display());
-        soft(name, run("powershell", &["-NoProfile", "-Command", &script]));
+        // WScript.Shell cannot save a Cyrillic file name: save the English one, then rename
+        let made = start_lnk(en);
+        let script = format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath='{}'; $s.Arguments='{tool}'; $s.IconLocation='{},{i}'; $s.Save()", made.display(), exe.display(), exe.display());
+        soft(en, run("powershell", &["-NoProfile", "-Command", &script]).and_then(|_| fs::rename(&made, start_lnk(t!(ru, en))).map_err(|e| e.to_string())));
     }
     wt_redirect()
 }
