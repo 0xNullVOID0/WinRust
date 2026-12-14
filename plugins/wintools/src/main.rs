@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 // wintools <notepad|calc|regedit|events|devices|disks|player|notify> [args]
 // Small replacements of the Windows accessories, one exe. Nothing of Windows is replaced or hooked.
+mod anim;
 mod calc;
 mod devices;
 mod disks;

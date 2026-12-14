@@ -197,7 +197,9 @@ fn draw_button(c: &NMCUSTOMDRAW) -> Option<LRESULT> {
     }
     let p = pal();
     let border = if c.uItemState & CDIS_FOCUS != 0 { p.accent } else { p.line };
-    let back = if c.uItemState & CDIS_SELECTED != 0 { p.active } else if c.uItemState & CDIS_HOT != 0 { p.hover } else { p.bg };
+    let level = crate::anim::hover(c.hdr.hwndFrom, c.uItemState & CDIS_HOT != 0);
+    let back = if c.uItemState & CDIS_SELECTED != 0 { p.active } else { crate::anim::mix(p.bg, p.active, level) };
+    let border = if level > 0.0 { crate::anim::mix(border, p.accent, level * 0.6) } else { border };
     let radius = if style::style().square() { 0 } else { px(8) };
     unsafe {
         fill(c.hdc, &c.rc, p.bg);

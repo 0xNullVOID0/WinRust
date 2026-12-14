@@ -93,6 +93,7 @@ pub fn window(class: &str, title: &str, width: i32, height: i32, proc: Proc, sty
 /// Shows the window and pumps messages. `keys`: (Ctrl held, virtual key, command id) sent to the window as WM_COMMAND.
 pub fn run(main: HWND, keys: &[(bool, u16, usize)]) {
     theme::attach(main);
+    crate::anim::open(main);
     unsafe {
         ShowWindow(main, SW_SHOW);
         let mut m: MSG = std::mem::zeroed();
@@ -283,6 +284,7 @@ pub fn prompt(owner: HWND, title: &str, initial: &str) -> Option<String> {
         GetWindowRect(owner, &mut r);
         SetWindowPos(h, null_mut(), r.left + px(80), r.top + px(80), 0, 0, SWP_NOSIZE | SWP_NOZORDER);
         EnableWindow(owner, 0);
+        crate::anim::open(h);
         ShowWindow(h, SW_SHOW);
         SetFocus(edit);
         send(edit, EM_SETSEL, 0, -1);

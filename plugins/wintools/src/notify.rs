@@ -25,15 +25,22 @@ fn now() -> String {
     format!("{}-{:02}-{:02} {:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute)
 }
 
+fn fade_out(h: HWND) {
+    unsafe {
+        KillTimer(h, 1);
+        for i in (0..if crate::anim::enabled() { 12 } else { 0 }).rev() {
+            SetLayeredWindowAttributes(h, 0, (i * 255 / 12) as u8, LWA_ALPHA);
+            std::thread::sleep(std::time::Duration::from_millis(14));
+        }
+        DestroyWindow(h);
+    }
+}
+
 unsafe extern "system" fn toast_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_TIMER | WM_LBUTTONUP => unsafe {
-            DestroyWindow(h);
-        },
+        WM_TIMER | WM_LBUTTONUP => fade_out(h),
         // the labels cover the window: a click on them closes it too
-        WM_COMMAND => unsafe {
-            DestroyWindow(h);
-        },
+        WM_COMMAND => fade_out(h),
         WM_DESTROY => unsafe { PostQuitMessage(0) },
         _ => return unsafe { DefWindowProcW(h, msg, wp, lp) },
     }
@@ -64,9 +71,18 @@ fn toast(title: &str, body: &str) {
         let mut area: RECT = std::mem::zeroed();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
         let slots = ((area.bottom - area.top) / px(122)).max(1);
-        SetWindowPos(h, HWND_TOPMOST, area.right - px(372), area.bottom - px(122) * (open % slots + 1), 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-        crate::theme::attach(h);
+        let (x, y) = (area.right - px(372), area.bottom - px(122) * (open % slots + 1));
+        SetWindowPos(h, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) | WS_EX_LAYERED as isize);
+        SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
         ShowWindow(h, SW_SHOWNOACTIVATE);
+        let frames = if crate::anim::enabled() { 20 } else { 1 };
+        for i in 1..=frames {
+            let t = crate::anim::ease(i as f32 / frames as f32);
+            SetWindowPos(h, HWND_TOPMOST, x + ((1.0 - t) * px(120) as f32) as i32, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+            SetLayeredWindowAttributes(h, 0, (t * 255.0) as u8, LWA_ALPHA);
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
         SetTimer(h, 1, 6000, None);
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
