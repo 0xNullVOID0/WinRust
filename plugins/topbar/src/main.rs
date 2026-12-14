@@ -4797,6 +4797,9 @@ fn main() {
         }
         if std::env::args().any(|a| a == "--shot") {
             SetProcessDPIAware();
+            let dc = GetDC(null_mut());
+            SCALE.set(GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0);
+            ReleaseDC(null_mut(), dc);
             let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, zeroed());
             inp.GdiplusVersion = 1;
             GdiplusStartup(&mut tok, &inp, null_mut());

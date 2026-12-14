@@ -322,6 +322,12 @@ pub(crate) fn flip_shown(cur: &mut Vec<String>, key: &str) {
     }
 }
 
+/// Back to the icons a fresh install keeps on the bar.
+pub(crate) fn reset_shown() {
+    let _ = std::fs::remove_file(appdata_file("topbar-tray.txt"));
+    SHOWN.set(windows_promoted());
+}
+
 pub(crate) fn toggle_shown(key: &str) {
     let mut cur = SHOWN.with_borrow(|s| s.clone()).unwrap_or_else(|| TAPPS.with_borrow(|t| bar_idx().into_iter().map(|i| t[i].key.clone()).collect()));
     flip_shown(&mut cur, key);
