@@ -875,17 +875,83 @@ fn start_target() -> (PathBuf, Option<String>) {
 }
 
 fn parse_start_target(args: impl Iterator<Item = String>) -> (PathBuf, Option<String>) {
-    let mut a = args.filter(|arg| arg != "--new-window");
-    let mut p = a.next().unwrap_or_default();
-    if p.to_lowercase().starts_with("/select,") || p.to_lowercase().starts_with("--select") {
-        p = p.get(8..).unwrap_or("").trim_start_matches(',').to_string();
-        if p.is_empty() { p = a.next().unwrap_or_default(); }
+    let mut explicit_select = false;
+    let mut rest: Vec<String> = Vec::new();
+    for raw in args.filter(|arg| arg != "--new-window") {
+        if !rest.is_empty() {
+            let t = raw.trim().trim_matches('"');
+            if !t.is_empty() {
+                rest.push(t.to_string());
+            }
+            continue;
+        }
+        let mut s = raw.trim();
+        loop {
+            let low = s.to_ascii_lowercase();
+            if let Some(after) = low
+                .strip_prefix("/n,")
+                .or_else(|| low.strip_prefix("/e,"))
+                .or_else(|| low.strip_prefix("/separate,"))
+                .or_else(|| low.strip_prefix("/reuse,"))
+            {
+                let cut = s.len() - after.len();
+                s = s[cut..].trim_start();
+                continue;
+            }
+            if matches!(low.as_str(), "/n" | "/e" | "/separate" | "/reuse") {
+                s = "";
+                break;
+            }
+            if low.starts_with("/select,") || low.starts_with("--select,") || low.starts_with("--select=") {
+                explicit_select = true;
+                s = s.get(if low.starts_with("/select,") { 8 } else { 9 }..).unwrap_or("").trim_start();
+                break;
+            }
+            if matches!(low.as_str(), "/select" | "--select") {
+                explicit_select = true;
+                s = "";
+                break;
+            }
+            if let Some(after) = low.strip_prefix("/root,") {
+                let cut = s.len() - after.len();
+                s = s[cut..].trim_start();
+                break;
+            }
+            break;
+        }
+        let clean = s.trim_matches('"');
+        if !clean.is_empty() {
+            rest.push(clean.to_string());
+        }
     }
-    let p = PathBuf::from(p.trim_matches('"'));
-    if p.as_os_str().is_empty() { return (PathBuf::from("C:\\"), None); }
+    if rest.is_empty() {
+        return (PathBuf::from("C:\\"), None);
+    }
+    let p = normalize_launch_path(&rest.join(" "));
+    if p.as_os_str().is_empty() {
+        return (PathBuf::from("C:\\"), None);
+    }
+    if explicit_select {
+        if let (Some(d), Some(name)) = (p.parent(), p.file_name()) {
+            return (d.to_path_buf(), Some(name.to_string_lossy().into_owned()));
+        }
+        return (p, None);
+    }
     match (p.is_file(), p.parent()) {
         (true, Some(d)) => (d.to_path_buf(), p.file_name().map(|n| n.to_string_lossy().into_owned())),
         _ => (p, None),
+    }
+}
+
+fn normalize_launch_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim().trim_matches('"');
+    let without_sep = trimmed.trim_end_matches(['\\', '/']);
+    if without_sep.len() == 2 && without_sep.as_bytes()[1] == b':' {
+        PathBuf::from(format!("{without_sep}\\"))
+    } else if !without_sep.is_empty() {
+        PathBuf::from(without_sep)
+    } else {
+        PathBuf::from(trimmed)
     }
 }
 
@@ -3353,6 +3419,33 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn start_args_selects_files_and_folders_from_any_explorer_syntax() {
+        let parse = |items: &[&str]| super::parse_start_target(items.iter().map(|s| s.to_string()));
+        assert_eq!(
+            parse(&["/select,C:\\Users\\Alice\\file.txt"]),
+            (PathBuf::from("C:\\Users\\Alice"), Some("file.txt".into()))
+        );
+        assert_eq!(
+            parse(&["/select", "C:\\Users\\Alice\\My Folder"]),
+            (PathBuf::from("C:\\Users\\Alice"), Some("My Folder".into()))
+        );
+        assert_eq!(
+            parse(&["/n", "/select,\"D:\\Media\\clip.mp4\""]),
+            (PathBuf::from("D:\\Media"), Some("clip.mp4".into()))
+        );
+        assert_eq!(
+            parse(&["/e,/select,D:\\Projects\\WinRust\\"]),
+            (PathBuf::from("D:\\Projects"), Some("WinRust".into()))
+        );
+        assert_eq!(
+            parse(&["--select=C:\\Program", "Files\\App\\app.exe"]),
+            (PathBuf::from("C:\\Program Files\\App"), Some("app.exe".into()))
+        );
+        assert_eq!(parse(&["D:\\Folder\\"]), (PathBuf::from("D:\\Folder"), None));
+        assert_eq!(parse(&["C:\\"]), (PathBuf::from("C:\\"), None));
+    }
+
     #[test]
     fn new_window_keeps_the_default_folder_and_file_selection() {
         use std::path::PathBuf;
