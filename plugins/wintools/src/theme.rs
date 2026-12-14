@@ -1,6 +1,6 @@
 //! Paints every window in the style picked in the bar's menu (common::style), live. One subclass per top-level window,
 //! so the tools themselves know nothing about colours. Message boxes and file dialogs are Windows' own and stay so.
-use crate::gui::*;
+use crate::{draw, gui::*};
 use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
@@ -44,6 +44,21 @@ fn brush() -> HBRUSH {
     let brush = unsafe { CreateSolidBrush(colour) };
     BG.set((colour, brush as isize));
     brush
+}
+
+/// The darker band behind notepad's tabs; the title bar takes it too.
+pub fn strip() -> u32 {
+    let p = pal();
+    crate::anim::mix(p.bg, 0, if style::style().light() { 0.06 } else { 0.3 })
+}
+
+/// Popup menus opened by hand get the window colour behind their items.
+pub fn menu_bg(m: HMENU) {
+    let mut mi: MENUINFO = unsafe { std::mem::zeroed() };
+    mi.cbSize = size_of::<MENUINFO>() as u32;
+    mi.fMask = MIM_BACKGROUND | MIM_APPLYTOSUBMENUS;
+    mi.hbrBack = brush();
+    unsafe { SetMenuInfo(m, &mi) };
 }
 
 fn fill(dc: HDC, r: &RECT, colour: u32) {
@@ -143,7 +158,8 @@ fn apply(main: HWND) {
     let dark = !style::style().light() as i32;
     unsafe {
         // 20 dark title bar, 35 caption colour, 36 caption text (the last two are Windows 11 only, ignored elsewhere)
-        for (attr, value) in [(20, dark as u32), (35, p.bg), (36, p.text)] {
+        let caption = if GetPropW(main, w("wr-strip").as_ptr()).is_null() { p.bg } else { strip() };
+        for (attr, value) in [(20, dark as u32), (35, caption), (36, p.text)] {
             DwmSetWindowAttribute(main, attr, (&value as *const u32).cast(), 4);
         }
         EnumChildWindows(main, Some(style_child), 0);
@@ -213,25 +229,57 @@ fn draw_button(c: &NMCUSTOMDRAW) -> Option<LRESULT> {
         return None;
     }
     let p = pal();
-    let border = if c.uItemState & CDIS_FOCUS != 0 { p.accent } else { p.line };
-    let level = crate::anim::hover(c.hdr.hwndFrom, c.uItemState & CDIS_HOT != 0);
-    let back = if c.uItemState & CDIS_SELECTED != 0 { p.active } else { crate::anim::mix(p.bg, p.active, level) };
-    let border = if level > 0.0 { crate::anim::mix(border, p.accent, level * 0.6) } else { border };
-    let radius = if style::style().square() { 0 } else { px(8) };
-    unsafe {
-        fill(c.hdc, &c.rc, p.bg);
-        let (pen, brush) = (CreatePen(PS_SOLID, 1, border), CreateSolidBrush(back));
-        let (op, ob) = (SelectObject(c.hdc, pen), SelectObject(c.hdc, brush));
-        RoundRect(c.hdc, c.rc.left, c.rc.top, c.rc.right, c.rc.bottom, radius, radius);
-        SelectObject(c.hdc, op);
-        SelectObject(c.hdc, ob);
-        DeleteObject(pen);
-        DeleteObject(brush);
-        SelectObject(c.hdc, send(c.hdr.hwndFrom, WM_GETFONT, 0, 0) as HFONT);
-    }
-    label(c.hdc, &text(c.hdr.hwndFrom), c.rc, p.text, DT_CENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-    if !unsafe { GetPropW(c.hdr.hwndFrom, w("wr-active").as_ptr()) }.is_null() {
-        fill(c.hdc, &RECT { left: c.rc.left + px(8), right: c.rc.right - px(8), top: c.rc.bottom - px(3), bottom: c.rc.bottom - px(1) }, p.accent);
+    let h = c.hdr.hwndFrom;
+    let kind = unsafe { GetPropW(h, w("wr-kind").as_ptr()) } as usize;
+    let pressed = c.uItemState & CDIS_SELECTED != 0;
+    let level = crate::anim::hover(h, c.uItemState & CDIS_HOT != 0);
+    let active = !unsafe { GetPropW(h, w("wr-active").as_ptr()) }.is_null();
+    let radius = if style::style().square() { 0 } else { px(12) };
+    let mix = crate::anim::mix;
+    let caption = text(h);
+    unsafe { SelectObject(c.hdc, send(h, WM_GETFONT, 0, 0) as HFONT) };
+    match kind {
+        KIND_TAB => {
+            let s = strip();
+            fill(c.hdc, &c.rc, s);
+            // the active tab runs on into the window below it
+            if active {
+                draw::round(c.hdc, &RECT { bottom: c.rc.bottom + radius, ..c.rc }, radius, p.bg, None);
+            } else if level > 0.0 {
+                draw::round(c.hdc, &RECT { bottom: c.rc.bottom - px(4), ..c.rc }, radius, mix(s, p.bg, level * 0.8), None);
+            }
+            let ink = if active { p.text } else { mix(p.dim, p.text, level) };
+            label(c.hdc, &caption, RECT { left: c.rc.left + px(12), right: c.rc.right - px(30), ..c.rc }, ink, DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
+            if active || level > 0.0 {
+                draw::glyph(c.hdc, "\u{E8BB}", RECT { left: c.rc.right - px(30), right: c.rc.right - px(8), ..c.rc }, p.dim, 7);
+            }
+        }
+        KIND_FLAT | KIND_FLAT_STRIP => {
+            let base = if kind == KIND_FLAT_STRIP { strip() } else { p.bg };
+            fill(c.hdc, &c.rc, base);
+            let t = if pressed { 1.0 } else { level };
+            if t > 0.0 {
+                draw::round(c.hdc, &c.rc, radius, mix(base, p.hover, t), None);
+            }
+            label(c.hdc, &caption, c.rc, p.text, DT_CENTER | DT_NOPREFIX);
+        }
+        KIND_ACCENT => {
+            fill(c.hdc, &c.rc, p.bg);
+            let ink = draw::on(p.accent);
+            draw::round(c.hdc, &c.rc, radius, mix(p.accent, ink, if pressed { 0.25 } else { level * 0.14 }), None);
+            label(c.hdc, &caption, c.rc, ink, DT_CENTER | DT_NOPREFIX);
+        }
+        _ => {
+            let border = if c.uItemState & CDIS_FOCUS != 0 { p.accent } else { p.line };
+            let back = if pressed { p.active } else { mix(p.bg, p.active, level) };
+            let border = if level > 0.0 { mix(border, p.accent, level * 0.6) } else { border };
+            fill(c.hdc, &c.rc, p.bg);
+            draw::round(c.hdc, &c.rc, radius, back, Some(border));
+            label(c.hdc, &caption, c.rc, p.text, DT_CENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+            if active {
+                fill(c.hdc, &RECT { left: c.rc.left + px(8), right: c.rc.right - px(8), top: c.rc.bottom - px(3), bottom: c.rc.bottom - px(1) }, p.accent);
+            }
+        }
     }
     Some(CDRF_SKIPDEFAULT as LRESULT)
 }

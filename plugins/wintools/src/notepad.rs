@@ -1,5 +1,10 @@
 //! Tabs of RichEdit controls in plain-text mode: many-step undo and redo, find and replace, zoom, font and printing.
-use crate::{gui::*, richedit::*};
+use crate::{
+    draw::{self, Font},
+    gui::*,
+    richedit::*,
+    theme,
+};
 use std::{
     cell::{Cell, RefCell},
     path::{Path, PathBuf},
@@ -11,7 +16,7 @@ use windows_sys::Win32::{
     System::LibraryLoader::LoadLibraryW,
     UI::{Controls::Dialogs::*, Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP}},
 };
-use winrust_common::{t, tf};
+use winrust_common::{style::pal, t, tf};
 
 const MAX: u64 = 50 << 20;
 
@@ -123,6 +128,7 @@ thread_local! {
     static FIND: RefCell<(String, String)> = const { RefCell::new((String::new(), String::new())) };
     static FACE: RefCell<Option<LOGFONTW>> = const { RefCell::new(None) };
     static ZOOM: Cell<u32> = const { Cell::new(100) };
+    static BAR: Cell<isize> = const { Cell::new(0) }; // the menus, opened from the buttons under the tabs
 }
 
 fn main_h() -> HWND {
@@ -156,6 +162,7 @@ fn titles() {
     let d = doc();
     let title = format!("{}{} — {}", if modified(d.edit as HWND) { "*" } else { "" }, name(&d), t!("Блокнот", "Notepad"));
     set_text(main_h(), &title);
+    status_redraw();
 }
 
 fn apply_font(e: HWND) {
@@ -167,18 +174,99 @@ fn apply_font(e: HWND) {
     send(e, EM_SETZOOM, ZOOM.get() as usize, 100);
 }
 
+// tabs on top, then the menu row, the text, the status line
+const STRIP: i32 = 42;
+const ROW: i32 = 34;
+const STATUS: i32 = 28;
+const MENUS: usize = 91; // 91..=93
+
 fn layout() {
     let h = main_h();
     let (cx, cy) = client(h);
     let docs = DOCS.with_borrow(Clone::clone);
-    let top = px(34);
-    let plus = px(34);
-    let width = ((cx - plus - px(8)) / docs.len().max(1) as i32).min(px(180));
+    let (strip, row, status) = (px(STRIP), px(ROW), px(STATUS));
+    let plus = px(36);
+    let width = ((cx - plus - px(16)) / docs.len().max(1) as i32).min(px(220));
     for (i, d) in docs.iter().enumerate() {
-        place(d.tab as HWND, px(4) + i as i32 * width, px(3), width - px(3), top - px(5));
-        place(d.edit as HWND, 0, top, cx, cy - top);
+        place(d.tab as HWND, px(8) + i as i32 * width, px(8), width - px(2), strip - px(8));
+        place(d.edit as HWND, 0, strip + row + 1, cx, cy - strip - row - 1 - status);
     }
-    place(unsafe { GetDlgItem(h, 90) }, px(4) + docs.len() as i32 * width, px(3), plus - px(4), top - px(5));
+    place(unsafe { GetDlgItem(h, 90) }, px(10) + docs.len() as i32 * width, px(10), plus - px(4), strip - px(14));
+    for i in 0..3 {
+        place(unsafe { GetDlgItem(h, (MENUS + i) as i32) }, px(6) + i as i32 * px(72), strip + px(3), px(68), row - px(6));
+    }
+    unsafe { InvalidateRect(h, std::ptr::null(), 0) };
+}
+
+fn drop_menu(i: usize) {
+    let h = main_h();
+    let mut r: RECT = unsafe { std::mem::zeroed() };
+    unsafe {
+        GetWindowRect(GetDlgItem(h, (MENUS + i) as i32), &mut r);
+        let sub = GetSubMenu(BAR.get() as HMENU, i as i32);
+        theme::menu_bg(sub);
+        TrackPopupMenu(sub, TPM_LEFTALIGN | TPM_TOPALIGN, r.left, r.bottom + px(2), 0, h, std::ptr::null());
+    }
+}
+
+/// (line and column, length, zoom, line ends, encoding) of the current tab.
+fn status_parts() -> Option<[String; 5]> {
+    let d = DOCS.with_borrow(|v| v.get(CUR.get()).cloned())?;
+    let e = d.edit as HWND;
+    let mut sel: CHARRANGE = unsafe { std::mem::zeroed() };
+    send(e, EM_EXGETSEL, 0, &mut sel as *mut _ as isize);
+    let line = send(e, EM_EXLINEFROMCHAR, 0, sel.cpMax as isize);
+    let col = sel.cpMax as isize - send(e, EM_LINEINDEX, line as usize, 0);
+    let mut q: GETTEXTLENGTHEX = unsafe { std::mem::zeroed() };
+    (q.flags, q.codepage) = (GTL_NUMCHARS | GTL_PRECISE, 1200);
+    let n = send(e, EM_GETTEXTLENGTHEX, &q as *const _ as usize, 0);
+    let enc = match d.enc {
+        Enc::Utf8 => "UTF-8",
+        Enc::Utf8Bom => "UTF-8 BOM",
+        Enc::Utf16Le => "UTF-16 LE",
+        Enc::Utf16Be => "UTF-16 BE",
+        Enc::Ansi => "ANSI",
+    };
+    let eol = if d.lf { "Unix (LF)" } else { "Windows (CRLF)" };
+    Some([tf!("Стр {}, стлб {}", "Ln {}, Col {}", line + 1, col + 1), tf!("Символов: {n}", "{n} characters"), format!("{}%", ZOOM.get()), eol.into(), enc.into()])
+}
+
+fn status_redraw() {
+    let h = main_h();
+    let (cx, cy) = client(h);
+    unsafe { InvalidateRect(h, &RECT { left: 0, top: cy - px(STATUS), right: cx, bottom: cy }, 0) };
+}
+
+fn paint(h: HWND) {
+    let parts = status_parts();
+    draw::paint(h, |dc, r| {
+        let p = pal();
+        draw::fill(dc, &r, p.bg);
+        draw::fill(dc, &RECT { bottom: px(STRIP), ..r }, theme::strip());
+        let y = px(STRIP) + px(ROW);
+        draw::fill(dc, &RECT { top: y, bottom: y + 1, ..r }, p.line);
+        let s = RECT { top: r.bottom - px(STATUS), ..r };
+        draw::fill(dc, &RECT { bottom: s.top + 1, ..s }, p.line);
+        let Some([pos, count, zoom, eol, enc]) = parts else { return };
+        let f = Font::new("Segoe UI", 9, 400);
+        let one = DT_SINGLELINE | DT_VCENTER;
+        let mut x = px(16);
+        for part in [pos, count] {
+            let w = draw::width(dc, &part, &f);
+            draw::text(dc, &part, RECT { left: x, right: x + w + px(2), ..s }, p.dim, &f, DT_LEFT | one);
+            x += w + px(32);
+        }
+        let mut x = s.right - px(16);
+        for (i, part) in [enc, eol, zoom].iter().enumerate() {
+            let w = draw::width(dc, part, &f);
+            draw::text(dc, part, RECT { left: x - w - px(2), right: x, ..s }, p.dim, &f, DT_RIGHT | one);
+            x -= w + px(16);
+            if i < 2 {
+                draw::fill(dc, &RECT { left: x, right: x + 1, top: s.top + px(8), bottom: s.bottom - px(7) }, p.line);
+                x -= px(16);
+            }
+        }
+    });
 }
 
 fn switch(i: usize) {
@@ -200,11 +288,13 @@ fn new_tab() {
     send(e, EM_SETTEXTMODE, TM_PLAINTEXT as usize, 0);
     send(e, EM_EXLIMITTEXT, 0, 0x7FFF_FFFE);
     send(e, EM_SETUNDOLIMIT, 1000, 0);
-    send(e, EM_SETEVENTMASK, 0, ENM_CHANGE as isize);
+    send(e, EM_SETEVENTMASK, 0, (ENM_CHANGE | ENM_SELCHANGE) as isize);
+    send(e, 0xD3 /* EM_SETMARGINS */, 3, (px(14) | px(14) << 16) as isize);
     crate::theme::colour(e);
     apply_font(e);
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(200);
     let tab = ctl(h, "BUTTON", "", BS_PUSHBUTTON as u32, 0, NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    set_kind(tab, KIND_TAB);
     DOCS.with_borrow_mut(|d| d.push(Doc { edit: e as isize, tab: tab as isize, path: None, enc: Enc::Utf8, lf: false }));
     layout();
     switch(DOCS.with_borrow(Vec::len) - 1);
@@ -392,6 +482,7 @@ fn zoom(step: i32) {
     for d in DOCS.with_borrow(Clone::clone) {
         send(d.edit as HWND, EM_SETZOOM, ZOOM.get() as usize, 100);
     }
+    status_redraw();
 }
 
 fn print() {
@@ -491,15 +582,26 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
     match msg {
         WM_CREATE => {
             MAIN_H.set(h as isize);
-            ctl(h, "BUTTON", "+", BS_PUSHBUTTON as u32, 0, 90);
+            set_kind(ctl(h, "BUTTON", "+", BS_PUSHBUTTON as u32, 0, 90), KIND_FLAT_STRIP);
+            unsafe { SetPropW(h, w("wr-strip").as_ptr(), 1 as HANDLE) };
             menu(h, &[
                 (t!("Файл", "File"), &[(1, t!("Новая вкладка\tCtrl+N", "New tab\tCtrl+N")), (2, t!("Открыть…\tCtrl+O", "Open…\tCtrl+O")), (3, t!("Сохранить\tCtrl+S", "Save\tCtrl+S")), (4, t!("Сохранить как…", "Save as…")), (9, t!("Печать…\tCtrl+P", "Print…\tCtrl+P")), (0, ""), (10, t!("Закрыть вкладку\tCtrl+W", "Close tab\tCtrl+W")), (5, t!("Выход", "Exit"))]),
                 (t!("Правка", "Edit"), &[(11, t!("Отменить\tCtrl+Z", "Undo\tCtrl+Z")), (12, t!("Повторить\tCtrl+Y", "Redo\tCtrl+Y")), (0, ""), (6, t!("Найти…\tCtrl+F", "Find…\tCtrl+F")), (7, t!("Найти далее\tF3", "Find next\tF3")), (13, t!("Заменить…\tCtrl+H", "Replace…\tCtrl+H")), (8, t!("Выделить всё\tCtrl+A", "Select all\tCtrl+A"))]),
                 (t!("Вид", "View"), &[(14, t!("Шрифт…", "Font…")), (15, t!("Крупнее\tCtrl++", "Zoom in\tCtrl++")), (16, t!("Мельче\tCtrl+-", "Zoom out\tCtrl+-")), (17, t!("Обычный размер\tCtrl+0", "Reset zoom\tCtrl+0"))]),
             ]);
+            // the menus open from buttons under the tabs, not from a bar above them
+            unsafe {
+                BAR.set(GetMenu(h) as isize);
+                SetMenu(h, std::ptr::null_mut());
+            }
+            for (i, name) in [t!("Файл", "File"), t!("Правка", "Edit"), t!("Вид", "View")].into_iter().enumerate() {
+                set_kind(ctl(h, "BUTTON", name, BS_PUSHBUTTON as u32, 0, MENUS + i), KIND_FLAT);
+            }
             unsafe { DragAcceptFiles(h, 1) };
         }
         WM_SIZE => layout(),
+        WM_PAINT => paint(h),
+        WM_NOTIFY if unsafe { (*(lp as *const NMHDR)).code } == RE_SELCHANGE => status_redraw(),
         WM_SETFOCUS if DOCS.with_borrow(|d| !d.is_empty()) => {
             unsafe { SetFocus(edit()) };
         }
@@ -509,9 +611,20 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 titles();
             } else if code == BN_CLICKED && id == 90 {
                 new_tab();
+            } else if code == BN_CLICKED && (MENUS..MENUS + 3).contains(&id) {
+                drop_menu(id - MENUS);
             } else if code == BN_CLICKED {
                 if let Some(i) = DOCS.with_borrow(|d| d.iter().position(|d| d.tab == lp)) {
+                    // the cross at the tab's right end closes it
+                    let mut at = POINT { x: 0, y: 0 };
+                    unsafe {
+                        GetCursorPos(&mut at);
+                        ScreenToClient(lp as HWND, &mut at);
+                    }
                     switch(i);
+                    if at.x > client(lp as HWND).0 - px(30) {
+                        close_tab();
+                    }
                 }
             }
         }

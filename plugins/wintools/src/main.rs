@@ -4,6 +4,7 @@
 mod anim;
 mod calc;
 mod devices;
+mod draw;
 mod disks;
 mod events;
 mod gui;

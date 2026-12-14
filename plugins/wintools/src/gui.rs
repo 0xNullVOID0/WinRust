@@ -306,6 +306,16 @@ pub fn prompt(owner: HWND, title: &str, initial: &str) -> Option<String> {
 
 pub const MAIN: u32 = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 
+/// How theme paints a push button.
+pub const KIND_TAB: usize = 1;
+pub const KIND_FLAT: usize = 2;
+pub const KIND_FLAT_STRIP: usize = 3; // flat, on the darker tab strip
+pub const KIND_ACCENT: usize = 4;
+
+pub fn set_kind(button: HWND, kind: usize) {
+    unsafe { SetPropW(button, w("wr-kind").as_ptr(), kind as HANDLE) };
+}
+
 /// Restarts this tool as administrator and closes the current window.
 pub fn elevate(main: HWND, tool: &str) {
     let Ok(exe) = std::env::current_exe() else { return };

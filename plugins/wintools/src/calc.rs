@@ -453,7 +453,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             let b = ctl(h, "EDIT", "", (ES_MULTILINE | ES_READONLY) as u32, 0, BASES);
             send(b, WM_SETFONT, font("Consolas", 11) as usize, 1);
             for (i, k) in BASE.iter().chain(&MEMORY).enumerate() {
-                ctl(h, "BUTTON", k, WS_TABSTOP, 0, KEY0 + i);
+                let b = ctl(h, "BUTTON", k, WS_TABSTOP, 0, KEY0 + i);
+                set_kind(b, if *k == "=" { KIND_ACCENT } else if i >= BASE.len() { KIND_FLAT } else { 0 });
             }
             for i in 0..12 {
                 ctl(h, "BUTTON", "", WS_TABSTOP, 0, EXTRA0 + i);
