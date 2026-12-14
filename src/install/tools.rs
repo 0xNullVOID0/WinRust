@@ -100,6 +100,39 @@ pub(crate) fn tool_remove(exe: &str, dir: &Path, lnk: Option<&str>) {
     soft(&dir.display().to_string(), retry(|| fs::remove_dir_all(dir)));
 }
 
+pub(crate) fn wt_dir() -> PathBuf {
+    program_files().join("wintools")
+}
+
+/// Start Menu shortcut name and the tool it opens.
+const WT_LINKS: [(&str, &str); 8] = [
+    ("WinRust Notepad", "notepad"),
+    ("WinRust Calculator", "calc"),
+    ("WinRust Registry Editor", "regedit"),
+    ("WinRust Event Viewer", "events"),
+    ("WinRust Device Manager", "devices"),
+    ("WinRust Disk Management", "disks"),
+    ("WinRust Player", "player"),
+    ("WinRust Notifications", "notify"),
+];
+
+/// Shortcuts only: Windows' own tools and file associations stay as they are.
+pub(crate) fn wt_install() -> Result<(), String> {
+    tool_install("wintools.exe", &wt_dir(), None)?;
+    for (name, tool) in WT_LINKS {
+        soft(name, shortcut(&start_lnk(name), &wt_dir().join("wintools.exe"), tool));
+    }
+    Ok(())
+}
+
+pub(crate) fn wt_uninstall() -> Result<(), String> {
+    for (name, _) in WT_LINKS {
+        let _ = fs::remove_file(start_lnk(name));
+    }
+    tool_remove("wintools.exe", &wt_dir(), None);
+    Ok(())
+}
+
 pub(crate) fn st_install() -> Result<(), String> {
     tool_install("rust-settings.exe", &st_dir(), Some("WinRust Settings"))
 }
