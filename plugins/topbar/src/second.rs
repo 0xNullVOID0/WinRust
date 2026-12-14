@@ -93,7 +93,7 @@ pub(crate) unsafe fn update(main: HWND) {
     if list.is_empty() {
         return;
     }
-    let covered = fg_covers(main).map(|m| [m.left, m.top, m.right, m.bottom]);
+    let covered = fullscreen_monitors(main);
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
     for (w, m) in list {
@@ -106,7 +106,7 @@ pub(crate) unsafe fn update(main: HWND) {
             i18n::style::AutoHide::Smart => front_covers(w, b),
             i18n::style::AutoHide::Off => false,
         };
-        let show = covered != Some(m) && (!hides || over || fly::any_open());
+        let show = !covered.contains(&m) && (!hides || over || fly::any_open());
         if show != shown {
             if show {
                 SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);

@@ -2601,7 +2601,52 @@ unsafe fn bar_step(hwnd: HWND) {
 /// True when the foreground window covers the whole primary monitor (game, F11 video, presentation).
 /// A maximized window does not: the bar's reserved strip keeps it below the bar.
 unsafe fn fullscreen_now(bar: HWND) -> bool {
-    fg_covers(bar).is_some_and(|m| (m.left, m.top) == (0, 0))
+    fullscreen_monitors(bar).iter().any(|m| (m[0], m[1]) == (0, 0))
+}
+
+/// Does a fullscreen window keep its monitor while `fg` has the focus? Yes unless something else was brought up on that
+/// very monitor: working on another screen does not end a video or a game on this one.
+fn keeps_fullscreen(is_fg: bool, fg_is_desktop: bool, fg_on_its_monitor: bool) -> bool {
+    is_fg || fg_is_desktop || !fg_on_its_monitor
+}
+
+/// Every monitor a fullscreen window covers: the foreground one's, and those of windows seen fullscreen that still are.
+pub(crate) unsafe fn fullscreen_monitors(bar: HWND) -> Vec<[i32; 4]> {
+    thread_local!(static HELD: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) });
+    let now = fg_covers(bar);
+    let fg = GetForegroundWindow();
+    let mut cls = [0u16; 16];
+    let n = GetClassNameW(fg, cls.as_mut_ptr(), 16).max(0) as usize;
+    let desktop = fg.is_null() || fg == GetShellWindow() || matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW");
+    let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    let mut found: Vec<[i32; 4]> = now.iter().map(|m| [m.left, m.top, m.right, m.bottom]).collect();
+    HELD.with_borrow_mut(|held| {
+        if now.is_some() && !fg.is_null() && !held.contains(&(fg as isize)) {
+            held.push(fg as isize);
+        }
+        held.retain(|&h| {
+            let w = h as HWND;
+            let mut cloaked = 0u32;
+            if IsWindow(w) == 0 || IsWindowVisible(w) == 0 || IsIconic(w) != 0 {
+                return false;
+            }
+            DwmGetWindowAttribute(w, 14, &mut cloaked as *mut _ as *mut _, 4);
+            let mon = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+            let mut mi: MONITORINFO = zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            GetMonitorInfoW(mon, &mut mi);
+            let mut r: RECT = zeroed();
+            GetWindowRect(w, &mut r);
+            let caption = GetWindowLongW(w, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
+            let m = mi.rcMonitor;
+            let keep = cloaked == 0 && covers_monitor(r, m, caption, IsZoomed(w) != 0) && keeps_fullscreen(w == fg, desktop, mon == fg_mon);
+            if keep {
+                found.push([m.left, m.top, m.right, m.bottom]);
+            }
+            keep
+        });
+    });
+    found
 }
 
 /// The monitor the foreground window covers whole, if it covers one.
@@ -5439,5 +5484,18 @@ mod opacity_tests {
             }
             DestroyWindow(w);
         }
+    }
+}
+
+#[cfg(test)]
+mod fullscreen_hold_tests {
+    use super::keeps_fullscreen;
+
+    #[test]
+    fn work_on_another_monitor_keeps_the_fullscreen_one() {
+        assert!(keeps_fullscreen(false, false, false)); // a window clicked on the other screen
+        assert!(keeps_fullscreen(false, true, true)); // the desktop spans every screen
+        assert!(keeps_fullscreen(true, false, true));
+        assert!(!keeps_fullscreen(false, false, true)); // another window brought up over it
     }
 }
