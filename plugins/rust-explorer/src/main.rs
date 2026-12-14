@@ -1165,8 +1165,37 @@ fn map_drive_dialog(h: HWND) {
 
 /// Loads `dir` into the virtual list and the active tab. Unreadable dir (access denied, gone) leaves the view unchanged.
 /// Never call with ST borrowed: the list sends GETDISPINFO back into the window proc.
+fn changed_at(dir: &Path) -> Option<std::time::SystemTime> { fs::metadata(dir).and_then(|m| m.modified()).ok() }
+
+thread_local!(static SEEN_CHANGE: std::cell::Cell<Option<std::time::SystemTime>> = const { std::cell::Cell::new(None) });
+
+/// A local folder's write time moves when something in it appears, vanishes or is renamed; polled, so no handle is held
+/// that would block renaming a parent or ejecting a drive.
+// shortcut: network folders (a dead share would stall the window) and FAT drives (no folder times) still need F5
+unsafe fn refresh_if_changed(h: HWND) {
+    let (list, dir, paths) = selected();
+    if ui::searching() || this_pc(&dir) || in_zip() || sh::is_portable(&dir) || dir.to_string_lossy().starts_with(r"\\") { return; }
+    let root: PathBuf = dir.components().take(2).collect();
+    if windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(w(&root.to_string_lossy()).as_ptr()) == 4 { return; } // DRIVE_REMOTE
+    if changed_at(&dir) == SEEN_CHANGE.get() { return; }
+    // not under a drag, an open menu or a name box: the next tick
+    let busy = !windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture().is_null()
+        || IsWindowVisible(FindWindowW(w("#32768").as_ptr(), ptr::null())) != 0
+        || put(list, LVM_GETEDITCONTROL, 0, 0) != 0;
+    if busy { return; }
+    reload(h);
+    let again: Vec<usize> = ST.with_borrow(|st| st.rows.iter().enumerate().filter(|(_, r)| !r.hdr && paths.contains(&st.dir.join(&r.name))).map(|(i, _)| i).collect());
+    for i in again {
+        let mut item: LVITEMW = std::mem::zeroed();
+        (item.stateMask, item.state) = (LVIS_SELECTED, LVIS_SELECTED);
+        put(list, LVM_SETITEMSTATE, i, &item as *const _ as isize);
+    }
+}
+
 fn load(h: HWND, dir: PathBuf) {
+    let seen = changed_at(&dir); // taken before reading, so a change in between is not missed
     let Some(rows) = rows_of(&dir) else { return };
+    SEEN_CHANGE.set(seen);
     if !desk() { unsafe { SetWindowTextW(h, w(&address_text(&dir)).as_ptr()) }; }
     let same = ST.with_borrow(|st| st.dir == dir); // a reload keeps the scroll (#281)
     let (list, tab, edit, active, n) = ST.with_borrow_mut(|st| {
@@ -1504,7 +1533,7 @@ mod sh {
     use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW}, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*, SystemServices::MODIFIERKEYS_FLAGS}, UI::{Shell::{Common::ITEMIDLIST, *}, WindowsAndMessaging::*}}};
 
     #[derive(Clone, Copy)]
-    pub enum Op { Copy, Move, Delete }
+    pub enum Op { Copy, Move, Delete, Erase } // Delete: into the bin. Erase: for good, the shell asks first
 
     /// [user Desktop, public Desktop] (the user one may be redirected, e.g. to OneDrive).
     pub fn desktop_dirs() -> Vec<PathBuf> {
@@ -1639,8 +1668,12 @@ mod sh {
         unsafe {
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             fo.SetOwnerWindow(HWND(h))?;
-            fo.SetOperationFlags(if matches!(op, Op::Delete) { FOF_ALLOWUNDO } else { FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR })?;
-            let dest = if matches!(op, Op::Delete) { None } else { Some(item(to)?) };
+            fo.SetOperationFlags(match op {
+                Op::Delete => FOF_ALLOWUNDO,
+                Op::Erase => FILEOPERATION_FLAGS(0), // no undo and no FOF_NOCONFIRMATION: Windows' "delete permanently?" box
+                _ => FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR,
+            })?;
+            let dest = if matches!(op, Op::Delete | Op::Erase) { None } else { Some(item(to)?) };
             for p in from {
                 let it = item(p)?;
                 match (op, &dest) {
@@ -2781,6 +2814,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     watch_desktop(h as isize);
                     SetTimer(h, 7, 2000, None); // live wallpaper on / off (desk::check_live)
                 } else {
+                    SetTimer(h, 11, 1500, None); // refresh_if_changed
                     let himl = ImageList_Create(THUMB, THUMB, ILC_COLOR32, 64, 64);
                     put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl as isize);
                     put(list, LVM_SETICONSPACING, 0, ((THUMB as isize + 34) << 16) | (THUMB as isize + 24));
@@ -3116,7 +3150,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         match vk {
                             0x08 => if let Some(p) = up_target(&dir) { load(h, p) },
                             0x1B if jobs::busy() => { jobs::cancel(); return 0; } // Esc stops packing / unpacking
-                            0x2E if !paths.is_empty() && !in_zip() => { let _ = sh::fileop(h, sh::Op::Delete, &paths, &dir); }
+                            0x2E if !paths.is_empty() && !in_zip() => { let _ = sh::fileop(h, if shift { sh::Op::Erase } else { sh::Op::Delete }, &paths, &dir); }
                             // Space: a quick look. Pictures open in photoview, videos / text / anything else in its default app
                             0x20 if !desk() => if let Some(p) = paths.first().filter(|p| p.is_file()) { activate(h, p.clone(), false); },
                             0x71 if !this_pc(&dir) && !in_zip() => {
@@ -3271,6 +3305,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 0
             }
             WM_DESKCHANGED => { SetTimer(h, 8, 300, None); 0 } // debounce
+            WM_TIMER if !desk() && wp == 11 => { refresh_if_changed(h); 0 }
             // waits out a drag or an open name box
             WM_TIMER if desk() && wp == 8 => {
                 if !desk::dragging() && put(ST.with_borrow(|st| st.list), LVM_GETEDITCONTROL, 0, 0) == 0 {
@@ -3684,5 +3719,20 @@ mod search_tests {
         assert_eq!(super::flip_layout("сфкпщ"), "cargo");
         assert_eq!(super::flip_layout("ljrevtyns"), "документы");
         assert_eq!(super::flip_layout("Ыфму"), "Save");
+    }
+}
+
+#[cfg(test)]
+mod folder_change_tests {
+    #[test]
+    fn a_new_file_moves_the_folders_time() {
+        let d = std::env::temp_dir().join(format!("winrust-changed-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let before = super::changed_at(&d);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::write(d.join("new.txt"), "x").unwrap();
+        let after = super::changed_at(&d);
+        let _ = std::fs::remove_dir_all(&d);
+        assert_ne!(before, after);
     }
 }
