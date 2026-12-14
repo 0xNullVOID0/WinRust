@@ -169,7 +169,8 @@ impl Parser {
         for (prefix, radix) in [("0x", 16), ("0b", 2), ("0o", 8)] {
             if self.eat(prefix) {
                 let start = self.i;
-                while self.s.get(self.i).is_some_and(|c| c.is_digit(radix)) {
+                // "0xffand1": the a of "and" is not a hex digit
+                while self.s.get(self.i).is_some_and(|c| c.is_digit(radix)) && !self.s[self.i..].starts_with(&['a', 'n', 'd']) {
                     self.i += 1;
                 }
                 return i64::from_str_radix(&self.s[start..self.i].iter().collect::<String>(), radix).ok().map(|v| v as f64);
