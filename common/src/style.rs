@@ -122,24 +122,42 @@ fn autohide_file() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("autohide.txt"))
 }
 
-/// The bar hides when the pointer is away and comes back at the screen edge (off unless the file says 1). Re-read once a second.
-pub fn autohide() -> bool {
+/// The bar hides when the pointer is away and comes back at the screen edge: never, only while the window in front
+/// is in its way, or always (#458). autohide.txt holds 0, 2 or 1.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AutoHide {
+    Off,
+    Always,
+    Smart,
+}
+
+/// Re-read once a second.
+pub fn autohide_mode() -> AutoHide {
     if now_ms().saturating_sub(HIDE_AT.load(Relaxed)) > 1000 {
-        HIDE.store(autohide_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == "1") as u8, Relaxed);
+        HIDE.store(autohide_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| s.trim().parse().ok()).unwrap_or(0), Relaxed);
         HIDE_AT.store(now_ms(), Relaxed);
     }
-    HIDE.load(Relaxed) == 1
+    match HIDE.load(Relaxed) {
+        1 => AutoHide::Always,
+        2 => AutoHide::Smart,
+        _ => AutoHide::Off,
+    }
+}
+
+/// The bar may hide, so it reserves no strip of the screen.
+pub fn autohide() -> bool {
+    autohide_mode() != AutoHide::Off
 }
 
 static HIDE: AtomicU8 = AtomicU8::new(0);
 static HIDE_AT: AtomicU64 = AtomicU64::new(0);
 
-pub fn set_autohide(on: bool) {
-    HIDE.store(on as u8, Relaxed);
+pub fn set_autohide_mode(m: AutoHide) {
+    HIDE.store(m as u8, Relaxed);
     HIDE_AT.store(now_ms(), Relaxed);
     if let Some(f) = autohide_file() {
         let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = std::fs::write(f, if on { "1" } else { "0" });
+        let _ = std::fs::write(f, (m as u8).to_string());
     }
 }
 
@@ -560,7 +578,7 @@ pub fn reset_all() {
     set_side(Side::Bottom);
     set_bar_size(1);
     set_icon_size(60);
-    set_autohide(false);
+    set_autohide_mode(AutoHide::Off);
     set_align_left(!crate::win11()); // as a fresh install on this Windows: left on 10, centered on 11
     TRAY_ALL.clear();
     set_start_left(false);

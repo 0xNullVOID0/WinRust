@@ -2591,6 +2591,7 @@ unsafe fn bar_step(hwnd: HWND) {
     SetWindowPos(hwnd, HWND_TOPMOST, px, py, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | if shown { 0 } else { SWP_NOZORDER });
     if p == target {
         KillTimer(hwnd, 5);
+        InvalidateRect(hwnd, null(), 0); // a bar first painted off screen got no WM_PAINT: per-pixel it would stay blank
         if p == 0.0 {
             ShowWindow(hwnd, SW_HIDE); // not just moved away: a hidden bar cannot cover a game
         }
@@ -2693,6 +2694,40 @@ unsafe fn tray_in_use() -> bool {
     IsWindowVisible(TRAYFLY.get()) != 0 || IsWindowVisible(FindWindowW(wide("#32768").as_ptr(), null())) != 0
 }
 
+/// A window in the way of a bar at `bar` ([left, top, right, bottom]). Our file manager and the desktop share a class
+/// and the desktop is as big as the screen, so those count only maximized.
+fn in_the_way(class: &str, zoomed: bool, win: [i32; 4], bar: [i32; 4]) -> bool {
+    if matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "WinRustClip") {
+        return false;
+    }
+    zoomed || (class != "RustExplorer" && win[0] < bar[2] && win[2] > bar[0] && win[1] < bar[3] && win[3] > bar[1])
+}
+
+/// Smart auto-hide: the foreground window on the bar's monitor is maximized or reaches under the bar (#458).
+pub(crate) unsafe fn front_covers(bar_wnd: HWND, bar: [i32; 4]) -> bool {
+    let fg = GetForegroundWindow();
+    if fg.is_null() || fg == bar_wnd || IsIconic(fg) != 0 || IsWindowVisible(fg) == 0
+        || MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) != MonitorFromWindow(bar_wnd, MONITOR_DEFAULTTOPRIMARY) {
+        return false;
+    }
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(fg, cls.as_mut_ptr(), 64).max(0) as usize;
+    let mut r: RECT = zeroed();
+    GetWindowRect(fg, &mut r);
+    in_the_way(&String::from_utf16_lossy(&cls[..n]), IsZoomed(fg) != 0, [r.left, r.top, r.right, r.bottom], bar)
+}
+
+/// Where the shown primary bar is.
+unsafe fn bar_area() -> [i32; 4] {
+    if vert() {
+        let x = if i18n::style::side() == i18n::style::Side::Left { 0 } else { GetSystemMetrics(SM_CXSCREEN) - bar_h() };
+        [x, 0, x + bar_h(), GetSystemMetrics(SM_CYSCREEN)]
+    } else {
+        let (x, w) = bar_x_w();
+        [x, bar_top(), x + w, bar_top() + bar_h()]
+    }
+}
+
 unsafe fn fs_update(hwnd: HWND) {
     second::update(hwnd);
     let fs = fs_settled(fullscreen_now(hwnd));
@@ -2707,10 +2742,15 @@ unsafe fn fs_update(hwnd: HWND) {
     let over = if vert() {
         if i18n::style::side() == i18n::style::Side::Left { pt.x <= 0 || (pt.x < bar_h() && BAR_P.get() > 0.0) } else { pt.x >= sw - 1 || (pt.x >= sw - bar_h() && BAR_P.get() > 0.0) }
     } else if at_top() { pt.y <= 0 || (pt.y < bar_h() && BAR_P.get() > 0.0) } else { pt.y >= sh - 1 || (pt.y >= sh - bar_h() - dock_gap() && BAR_P.get() > 0.0) };
-    if fs || !(i18n::style::autohide() || dock_covered()) || fly::any_open() || over || tray_in_use() {
+    let hides = match i18n::style::autohide_mode() {
+        i18n::style::AutoHide::Always => true,
+        i18n::style::AutoHide::Smart => !fly::any_open() && front_covers(hwnd, bar_area()),
+        i18n::style::AutoHide::Off => dock_covered(),
+    };
+    if fs || !hides || fly::any_open() || over || tray_in_use() {
         DESK_T.set(now);
     }
-    let desk = !fs && now.saturating_sub(DESK_T.get()) >= match opt(Opt::HideDelay) { 0 => 2000, ms => ms as u64 }; // #321
+    let desk = !fs && hides && now.saturating_sub(DESK_T.get()) >= match opt(Opt::HideDelay) { 0 => 2000, ms => ms as u64 }; // #321
     if DESK_HIDE.swap(desk, Relaxed) != desk {
         bar_anim(hwnd);
     }
@@ -2760,7 +2800,7 @@ unsafe fn dock_covered() -> bool {
 
 /// A bar that should be on screen but is hidden or off its edge (a late display change at boot) is put back (#287).
 unsafe fn keep_in_place(hwnd: HWND) {
-    if FULLSCREEN.load(Relaxed) || i18n::style::autohide() {
+    if FULLSCREEN.load(Relaxed) || DESK_HIDE.load(Relaxed) || i18n::style::autohide_mode() == i18n::style::AutoHide::Always {
         return;
     }
     if BAR_P.get() < 1.0 {
@@ -3247,6 +3287,84 @@ unsafe fn bar_fonts() -> [HFONT; 4] {
     fonts
 }
 
+/// A layered window is driven either by SetLayeredWindowAttributes or by UpdateLayeredWindow; changing over takes a
+/// fresh WS_EX_LAYERED. GetLayeredWindowAttributes succeeds only in the first mode.
+unsafe fn layer(hwnd: HWND, per_pixel: bool) {
+    if (GetLayeredWindowAttributes(hwnd, null_mut(), null_mut(), null_mut()) != 0) == per_pixel {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as isize));
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize);
+    }
+    if !per_pixel {
+        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+    }
+    InvalidateRect(hwnd, null(), 0);
+}
+
+/// The bar's back buffer. For per-pixel alpha it is a 32-bit DIB whose pixels `present` can read.
+pub(crate) unsafe fn back_buffer(wdc: HDC, w: i32, h: i32, per_pixel: bool) -> (HBITMAP, *mut u32) {
+    if !per_pixel {
+        return (CreateCompatibleBitmap(wdc, w, h), null_mut());
+    }
+    let mut bmi: BITMAPINFO = zeroed();
+    bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    (bmi.bmiHeader.biWidth, bmi.bmiHeader.biHeight) = (w.max(1), -h.max(1));
+    (bmi.bmiHeader.biPlanes, bmi.bmiHeader.biBitCount) = (1, 32);
+    let mut bits = null_mut();
+    let bmp = CreateDIBSection(wdc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    (bmp, bits as *mut u32)
+}
+
+/// The background alone, taken before anything is drawn over it; empty without per-pixel alpha.
+pub(crate) unsafe fn background(bits: *mut u32, w: i32, h: i32) -> Vec<u32> {
+    if bits.is_null() {
+        return Vec::new();
+    }
+    GdiFlush();
+    let px = std::slice::from_raw_parts_mut(bits, (w.max(1) * h.max(1)) as usize);
+    px.iter_mut().for_each(|p| *p &= 0x00FF_FFFF);
+    px.to_vec()
+}
+
+/// One premultiplied pixel: the background fades to `a`, whatever was drawn over it stays solid. GDI leaves alpha 0
+/// on what it draws, so a pixel counts as drawn when its colour differs from the background's.
+fn composite_pixel(bg: u32, fg: u32, a: u8) -> u32 {
+    let (rgb, fa, a) = (fg & 0x00FF_FFFF, fg >> 24, a as u32);
+    if fa == 0 {
+        if rgb != bg {
+            return 0xFF00_0000 | rgb;
+        }
+        let ch = |s: u32| (((bg >> s) & 255) * a / 255) << s;
+        return (a << 24) | ch(16) | ch(8) | ch(0);
+    }
+    // drawn with alpha (icons): keep it, scaled-down background showing through the rest
+    let out = fa + a * (255 - fa) / 255;
+    let ch = |s: u32| {
+        let less = ((bg >> s) & 255) * (255 - fa) * (255 - a) / (255 * 255);
+        ((rgb >> s) & 255).saturating_sub(less).min(out) << s
+    };
+    (out << 24) | ch(16) | ch(8) | ch(0)
+}
+
+/// Puts the back buffer on screen: a plain copy, or with per-pixel alpha `alpha` of 255 for the background.
+pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: &[u32], cr: RECT, alpha: u8) -> bool {
+    if bits.is_null() {
+        return BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY) != 0;
+    }
+    GdiFlush();
+    let px = std::slice::from_raw_parts_mut(bits, bg.len());
+    px.iter_mut().zip(bg).for_each(|(p, &b)| *p = composite_pixel(b, *p, alpha));
+    let size = SIZE { cx: cr.right, cy: cr.bottom };
+    let from = POINT { x: 0, y: 0 };
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+    UpdateLayeredWindow(hwnd, null_mut(), null(), &size, dc, &from, 0, &blend, ULW_ALPHA) != 0
+}
+
+/// The background's alpha for the chosen bar opacity.
+pub(crate) fn bar_alpha() -> u8 {
+    (255 * i18n::style::bar_opacity() as u32 / 100) as u8
+}
+
 unsafe fn paint(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = zeroed();
     let wdc = BeginPaint(hwnd, &mut ps);
@@ -3254,10 +3372,13 @@ unsafe fn paint(hwnd: HWND) {
     GetClientRect(hwnd, &mut cr);
     let h = cr.bottom;
     BUSY.set(false);
-    let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, h));
+    let alpha = bar_alpha();
+    let dc = CreateCompatibleDC(wdc);
+    let (bmp, bits) = back_buffer(wdc, cr.right, h, alpha < 255);
     let old = SelectObject(dc, bmp);
     // the background (gradient, facets, hairlines) is the same every frame: drawn once per size / style, then copied
     BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
+    let bg = background(bits, cr.right, h);
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);
@@ -3431,7 +3552,7 @@ unsafe fn paint(hwnd: HWND) {
     text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
     }
 
-    BitBlt(wdc, 0, 0, cr.right, h, dc, 0, 0, SRCCOPY);
+    present(hwnd, wdc, dc, bits, &bg, cr, alpha);
     SelectObject(dc, of);
     SelectObject(dc, old);
     DeleteObject(bmp);
@@ -5256,5 +5377,64 @@ mod monitor_tests {
         // Heavy crowding: both compact and labeled shrink together down to icon_min
         assert_eq!(super::compute_widths(150, 4, 3, 2, 16, 44, 160), (26, 26));
         assert_eq!(super::compute_widths(60, 4, 3, 2, 16, 44, 160), (16, 16));
+    }
+}
+
+#[cfg(test)]
+mod smart_hide_tests {
+    #[test]
+    fn only_a_window_under_the_bar_hides_it() {
+        let bar = [0, 1032, 1920, 1080];
+        assert!(super::in_the_way("Notepad", true, [-8, -8, 1928, 1040], bar));
+        assert!(super::in_the_way("Notepad", false, [100, 600, 700, 1050], bar));
+        assert!(!super::in_the_way("Notepad", false, [100, 100, 700, 900], bar));
+        assert!(!super::in_the_way("RustExplorer", false, [0, 0, 1920, 1080], bar)); // the desktop
+        assert!(super::in_the_way("RustExplorer", true, [0, 0, 1920, 1080], bar)); // a maximized file manager
+        assert!(!super::in_the_way("Progman", false, [0, 0, 1920, 1080], bar));
+    }
+}
+
+#[cfg(test)]
+mod opacity_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_background_fades() {
+        let bg = 0x0064_3210;
+        assert_eq!(composite_pixel(bg, bg, 128), 0x8032_1908);
+        assert_eq!(composite_pixel(bg, 0x00FF_FFFF, 128), 0xFFFF_FFFF); // text
+        assert_eq!(composite_pixel(bg, 0xFF10_2030, 128), 0xFF10_2030); // an icon pixel
+    }
+
+    /// The window must keep getting WM_PAINT and take each mode in turn, or the bar would stay invisible.
+    #[test]
+    fn a_window_changes_between_both_layered_modes() {
+        unsafe {
+            let class = wide("STATIC");
+            let w = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE, class.as_ptr(), null(), WS_POPUP, 0, 0, 40, 20, null_mut(), null_mut(), null_mut(), null());
+            assert!(!w.is_null());
+            ShowWindow(w, SW_SHOWNOACTIVATE);
+            for per_pixel in [true, false, true] {
+                layer(w, per_pixel);
+                assert_ne!(GetUpdateRect(w, null_mut(), 0), 0, "nothing to paint");
+                let wdc = GetDC(w);
+                let dc = CreateCompatibleDC(wdc);
+                let (bmp, bits) = back_buffer(wdc, 40, 20, per_pixel);
+                let old = SelectObject(dc, bmp);
+                let bg = background(bits, 40, 20);
+                assert!(present(w, wdc, dc, bits, &bg, RECT { left: 0, top: 0, right: 40, bottom: 20 }, 128));
+                if per_pixel {
+                    assert_eq!(GetLayeredWindowAttributes(w, null_mut(), null_mut(), null_mut()), 0);
+                } else {
+                    assert_ne!(GetLayeredWindowAttributes(w, null_mut(), null_mut(), null_mut()), 0);
+                }
+                SelectObject(dc, old);
+                DeleteObject(bmp);
+                DeleteDC(dc);
+                ReleaseDC(w, wdc);
+                ValidateRect(w, null());
+            }
+            DestroyWindow(w);
+        }
     }
 }
