@@ -119,7 +119,7 @@ unsafe fn edit(path: &std::path::Path, default: &str) {
         let _ = fs::create_dir_all(path.parent().unwrap());
         let _ = fs::write(path, default);
     }
-    ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("notepad.exe").as_ptr(), wide(&format!("\"{}\"", path.display())).as_ptr(), null(), SW_SHOWNORMAL);
+    ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&crate::run::past_alias("notepad.exe")).as_ptr(), wide(&format!("\"{}\"", path.display())).as_ptr(), null(), SW_SHOWNORMAL);
 }
 
 /// "New mod": the template as a new file in the mods folder, open in Notepad. It loads the next time the card opens.

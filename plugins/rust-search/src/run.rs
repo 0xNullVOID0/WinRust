@@ -140,6 +140,16 @@ pub const KNOWN: &[(&str, &str, &str, &str, &str, &str)] = &[
 ];
 const POPULAR: usize = 8;
 
+/// A bare "notepad" resolves to the Store app's execution alias, which skips the IFEO redirect (wintools);
+/// the System32 path does not.
+pub fn past_alias(file: &str) -> String {
+    if file.eq_ignore_ascii_case("notepad") || file.eq_ignore_ascii_case("notepad.exe") {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        return format!(r"{root}\System32\notepad.exe");
+    }
+    file.to_string()
+}
+
 /// The KNOWN entry for exactly this command, any case.
 pub fn describe(line: &str) -> Option<usize> {
     KNOWN.iter().position(|k| k.0.eq_ignore_ascii_case(line.trim()))

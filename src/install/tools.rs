@@ -178,12 +178,49 @@ pub(crate) fn wt_install() -> Result<(), String> {
         let script = format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath='{}'; $s.Arguments='{tool}'; $s.IconLocation='{},{i}'; $s.Save()", made.display(), exe.display(), exe.display());
         soft(en, run("powershell", &["-NoProfile", "-Command", &script]).and_then(|_| fs::rename(&made, start_lnk(t!(ru, en))).map_err(|e| e.to_string())));
     }
+    soft("Open with", wt_open_with());
     wt_redirect()
+}
+
+const WT_TEXT: [&str; 6] = ["txt", "log", "ini", "cfg", "md", "env"];
+const WT_PROG: &str = "WinRustText";
+const WT_APP: &str = "WinRust Notepad";
+
+/// "Open with" and Default apps entries for text files; Windows lets only the user pick the default.
+fn wt_open_with() -> Result<(), String> {
+    let exe = wt_dir().join("wintools.exe").display().to_string();
+    let add = |key: &str, name: Option<&str>, data: &str| {
+        let mut a = vec!["add", key, "/d", data, "/f"];
+        match name {
+            Some(n) => a.extend(["/v", n]),
+            None => a.push("/ve"),
+        }
+        run("reg", &a)
+    };
+    add(&format!(r"HKLM\SOFTWARE\Classes\{WT_PROG}\shell\open\command"), None, &format!("\"{exe}\" notepad \"%1\""))?;
+    let caps = r"HKLM\SOFTWARE\WinRust\wintools\Capabilities";
+    add(caps, Some("ApplicationName"), WT_APP)?;
+    add(caps, Some("ApplicationDescription"), "Text editor")?;
+    for e in WT_TEXT {
+        add(&format!(r"{caps}\FileAssociations"), Some(&format!(".{e}")), WT_PROG)?;
+        add(&format!(r"HKLM\SOFTWARE\Classes\.{e}\OpenWithProgids"), Some(WT_PROG), "")?;
+    }
+    add(r"HKLM\SOFTWARE\RegisteredApplications", Some(WT_APP), r"SOFTWARE\WinRust\wintools\Capabilities")
+}
+
+fn wt_open_without() {
+    for e in WT_TEXT {
+        let _ = run("reg", &["delete", &format!(r"HKLM\SOFTWARE\Classes\.{e}\OpenWithProgids"), "/v", WT_PROG, "/f"]);
+    }
+    let _ = run("reg", &["delete", r"HKLM\SOFTWARE\RegisteredApplications", "/v", WT_APP, "/f"]);
+    let _ = run("reg", &["delete", &format!(r"HKLM\SOFTWARE\Classes\{WT_PROG}"), "/f"]);
+    let _ = run("reg", &["delete", r"HKLM\SOFTWARE\WinRust\wintools", "/f"]);
 }
 
 pub(crate) fn wt_uninstall() -> Result<(), String> {
     wt_restore()?; // first: with the exe gone, Notepad and the rest would not start at all
     wt_unlink();
+    wt_open_without();
     tool_remove("wintools.exe", &wt_dir(), None);
     Ok(())
 }
