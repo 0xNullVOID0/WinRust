@@ -6,6 +6,10 @@ Each item says how far it was checked: **tests** (unit tests), **built** (compil
 
 ## Done
 
+### Next
+
+- **topbar** (*built; not run on a live system*): an **App icons** size in Bar settings → Position and size (Auto follows Icons, or 16 / 20 / 24 / 28 / 32 px; icons are loaded again at that size so they stay sharp). A **Dynamic Island**: a new settings page turns on a black pill at the top middle of the screen, or a notch hanging from the top edge. Compact, it shows the clock, or an equalizer and the title while music plays; on hover it opens to the time, date, track with previous / play-pause / next, and battery. A click keeps it open, a right click folds it to a thin line (also automatic when idle, as an option), a new track opens it for 3 s, it hides over fullscreen apps. Per-pixel alpha keeps its corners smooth, and it redraws once a second at rest.
+
 ### v0.8.2
 - **Fixes and contributions** (*built, tests; not run on a live system*): Bar settings chips react to clicks (#420); paste asks before replacing files (#433); the installer no longer removes your own WizTree (#410); starts without wlanapi.dll (#390); volume follows the default device (#360); Win+E, Win+L and the language switch (#452, #450, #400); Settings from the desktop menu (#412); Explorer comes first at sign-in when it stays the shell; keyboard layout names (#460); optional "never combine" buttons (#427); move tray icons without a middle button (#402); End process can be hidden (#475); Ctrl+W everywhere in rust-explorer; Map network drive (#23); opt-in native desktop mode for wallpaper engines (#416).
 
