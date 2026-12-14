@@ -1,13 +1,37 @@
-//! `notify <title> <text>` shows a corner popup and records it; `notify` alone opens the history.
+//! `notify <title> <text> [--open <file or link>]` shows a corner popup (with an Open button for the latter) and
+//! records it; `notify` alone opens the history. "Do not disturb" there keeps the record and shows nothing.
 //! Only its own notifications: reading other apps' toasts needs a Store package identity.
-use crate::gui::*;
+use crate::{gui::*, theme};
 use std::cell::Cell;
 use std::io::Write;
 use std::path::PathBuf;
 use std::ptr::null_mut;
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use winrust_common::t;
 
 thread_local!(static LIST: Cell<isize> = const { Cell::new(0) });
+static OPEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The file whose presence means "do not disturb".
+fn quiet_flag() -> Option<PathBuf> {
+    Some(history()?.with_file_name("notifications.quiet"))
+}
+
+fn quiet() -> bool {
+    quiet_flag().is_some_and(|p| p.exists())
+}
+
+fn quiet_label() -> &'static str {
+    if quiet() { t!("✓ Не беспокоить", "✓ Do not disturb") } else { t!("Не беспокоить", "Do not disturb") }
+}
+
+/// (body, what the button opens).
+pub fn split_open(args: &[String]) -> (String, Option<String>) {
+    match args.iter().position(|a| a == "--open") {
+        Some(i) => (args[..i].join(" "), args.get(i + 1).cloned()),
+        None => (args.join(" "), None),
+    }
+}
 
 fn history() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"WinRust\notifications.tsv"))
@@ -39,8 +63,13 @@ fn fade_out(h: HWND) {
 unsafe extern "system" fn toast_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER | WM_LBUTTONUP => fade_out(h),
-        // the labels cover the window: a click on them closes it too
-        WM_COMMAND => fade_out(h),
+        // the labels cover the window: a click on them closes it too; 3 is the Open button
+        WM_COMMAND => {
+            if let Some(target) = OPEN.get().filter(|_| wp & 0xffff == 3) {
+                unsafe { ShellExecuteW(h, w("open").as_ptr(), w(target).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOW) };
+            }
+            fade_out(h)
+        }
         WM_DESTROY => unsafe { PostQuitMessage(0) },
         _ => return unsafe { DefWindowProcW(h, msg, wp, lp) },
     }
@@ -66,7 +95,12 @@ fn toast(title: &str, body: &str) {
     let text = ctl(h, "STATIC", body, SS_NOPREFIX | SS_NOTIFY, 0, 2);
     let (cx, cy) = client(h);
     place(head, px(14), px(10), cx - px(28), px(24));
-    place(text, px(14), px(38), cx - px(28), cy - px(46));
+    let button = OPEN.get().map(|_| ctl(h, "BUTTON", t!("Открыть", "Open"), 0, 0, 3));
+    place(text, px(14), px(38), cx - px(28), cy - px(if button.is_some() { 80 } else { 46 }));
+    if let Some(b) = button {
+        place(b, cx - px(110), cy - px(36), px(96), px(28));
+    }
+    theme::attach(h);
     unsafe {
         let mut area: RECT = std::mem::zeroed();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
@@ -106,12 +140,14 @@ unsafe extern "system" fn history_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_CREATE => {
             LIST.set(list(h, 1, &[(t!("Время", "Time"), 130), (t!("Заголовок", "Title"), 170), (t!("Текст", "Text"), 380)]) as isize);
             ctl(h, "BUTTON", t!("Очистить", "Clear"), 0, 0, 2);
+            ctl(h, "BUTTON", quiet_label(), 0, 0, 3);
             load();
         }
         WM_SIZE => {
             let (cx, cy) = client(h);
             place(LIST.get() as HWND, 0, 0, cx, cy - px(36));
             place(unsafe { GetDlgItem(h, 2) }, cx - px(104), cy - px(32), px(100), px(28));
+            place(unsafe { GetDlgItem(h, 3) }, px(8), cy - px(30), px(200), px(24));
         }
         WM_ACTIVATE => load(),
         WM_COMMAND if wp & 0xffff == 2 => {
@@ -119,6 +155,17 @@ unsafe extern "system" fn history_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let _ = std::fs::remove_file(p);
             }
             load();
+        }
+        WM_COMMAND if wp & 0xffff == 3 => {
+            if let Some(p) = quiet_flag() {
+                if quiet() {
+                    let _ = std::fs::remove_file(p);
+                } else {
+                    let _ = p.parent().map(std::fs::create_dir_all);
+                    let _ = std::fs::write(p, b"");
+                }
+                set_text(lp as HWND, quiet_label());
+            }
         }
         WM_DESTROY => unsafe { PostQuitMessage(0) },
         _ => return unsafe { DefWindowProcW(h, msg, wp, lp) },
@@ -131,14 +178,19 @@ pub fn run(args: &[String]) {
         let h = window("wintools-notify", t!("Уведомления", "Notifications"), 720, 440, history_proc, MAIN, 0);
         return crate::gui::run(h, &[]);
     };
-    let body = args[1..].join(" ");
+    let (body, open) = split_open(&args[1..]);
+    if let Some(o) = open {
+        let _ = OPEN.set(o);
+    }
     if let Some(p) = history() {
         let _ = p.parent().map(std::fs::create_dir_all);
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
             let _ = f.write_all(line(&now(), title, &body).as_bytes());
         }
     }
-    toast(title, &body);
+    if !quiet() {
+        toast(title, &body);
+    }
 }
 
 #[cfg(test)]
@@ -148,5 +200,8 @@ mod tests {
     #[test]
     fn a_history_line_stays_one_line() {
         assert_eq!(line("t", "a\tb", "c\r\nd"), "t\ta b\tc  d\n");
+        let args = |a: &[&str]| split_open(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(args(&["a", "b", "--open", "c:/x"]), ("a b".into(), Some("c:/x".into())));
+        assert_eq!(args(&["a", "--open"]), ("a".into(), None));
     }
 }
