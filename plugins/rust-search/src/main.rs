@@ -331,12 +331,19 @@ fn tail(drive: char, sh: &Mutex<Shared>) {
     }
 }
 
+fn next_backoff(cur_secs: u64, ran: Duration) -> u64 {
+    if ran >= Duration::from_secs(60) { 15 } else { (cur_secs * 2).min(120) }
+}
+
 /// Keeps the index current for as long as the process lives: follow the journal, and when that is no
 /// longer possible (journal wrapped past us, recreated, volume remounted) index from scratch and go on.
 fn maintain(drive: char, sh: Arc<Mutex<Shared>>) {
+    let mut backoff = 15u64;
     loop {
+        let t0 = Instant::now();
         tail(drive, &sh);
-        thread::sleep(Duration::from_secs(10)); // never spin if the failure is persistent
+        backoff = next_backoff(backoff, t0.elapsed());
+        thread::sleep(Duration::from_secs(backoff)); // never spin or hammer a resetting disk
         loop {
             match open_volume(drive).and_then(|h| {
                 // cursor first, then scan: nothing is missed
@@ -350,8 +357,9 @@ fn maintain(drive: char, sh: Arc<Mutex<Shared>>) {
                     break;
                 }
                 Err(e) => {
-                    eprintln!("rebuild failed: {e}; retrying in 30s");
-                    thread::sleep(Duration::from_secs(30));
+                    backoff = (backoff * 2).min(120);
+                    eprintln!("rebuild failed: {e}; retrying in {backoff}s");
+                    thread::sleep(Duration::from_secs(backoff));
                 }
             }
         }
@@ -875,5 +883,18 @@ mod tests {
         assert_eq!(p[1], "C:\\Users\\Docs\\Report Final.TXT");
         assert_eq!(query(&idx, 'C', &["report".into(), "txt".into()]).1, 1);
         assert_eq!(query(&idx, 'C', &["nope".into()]).1, 0);
+    }
+
+    #[test]
+    fn rebuild_backoff_grows_and_resets_after_stable_run() {
+        let b = next_backoff(15, Duration::from_secs(2));
+        assert_eq!(b, 30);
+        let b = next_backoff(b, Duration::from_secs(5));
+        assert_eq!(b, 60);
+        let b = next_backoff(b, Duration::from_secs(5));
+        assert_eq!(b, 120);
+        let b = next_backoff(b, Duration::from_secs(5));
+        assert_eq!(b, 120);
+        assert_eq!(next_backoff(b, Duration::from_secs(60)), 15);
     }
 }

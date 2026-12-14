@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::Relaxed},
     },
     time::Instant,
 };
@@ -148,10 +148,38 @@ pub fn same_volume(a: &Path, b: &Path) -> bool {
 
 // ---------- copying ----------
 
-/// Whether the volume of `p` is a spinning disk (seeking costs time: copy one file at a time there).
-fn seek_penalty(p: &Path) -> bool {
+static SEEK_CACHE: [AtomicU8; 26] = [const { AtomicU8::new(0) }; 26]; // 0 unknown, 1 SSD, 2 spinning HDD
+
+fn drive_slot(p: &Path) -> Option<usize> {
+    use std::path::{Component, Prefix};
+    let b = match p.components().next()? {
+        Component::Prefix(pre) => match pre.kind() {
+            Prefix::Disk(b) | Prefix::VerbatimDisk(b) => b,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let u = b.to_ascii_uppercase();
+    u.is_ascii_uppercase().then(|| (u - b'A') as usize)
+}
+
+/// Drops cached seek-penalty results (e.g. when drives arrive or leave).
+pub(crate) fn clear_seek_cache() {
+    for c in &SEEK_CACHE {
+        c.store(0, Relaxed);
+    }
+}
+
+/// Whether the volume of `p` is a spinning disk (seeking costs time: avoid parallel I/O and background tree walks).
+pub(crate) fn seek_penalty(p: &Path) -> bool {
     use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*, System::{IO::DeviceIoControl, Ioctl::*}};
-    let Some(letter) = p.to_string_lossy().chars().next().filter(|c| c.is_ascii_alphabetic()) else { return false };
+    let Some(slot) = drive_slot(p) else { return false };
+    match SEEK_CACHE[slot].load(Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    let letter = (b'A' + slot as u8) as char;
     let dev: Vec<u16> = format!(r"\\.\{letter}:").encode_utf16().chain([0]).collect();
     unsafe {
         let h = CreateFileW(dev.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
@@ -163,7 +191,12 @@ fn seek_penalty(p: &Path) -> bool {
         let mut n = 0u32;
         let ok = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q as *const _ as _, size_of::<STORAGE_PROPERTY_QUERY>() as u32, &mut d as *mut _ as _, size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32, &mut n, std::ptr::null_mut()) != 0;
         CloseHandle(h);
-        ok && d.IncursSeekPenalty
+        if ok {
+            SEEK_CACHE[slot].store(if d.IncursSeekPenalty { 2 } else { 1 }, Relaxed);
+            d.IncursSeekPenalty
+        } else {
+            false
+        }
     }
 }
 
@@ -274,7 +307,8 @@ fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(), String> {
         }
     }
     let small: Vec<&Entry> = entries.iter().filter(|e| e.2.is_some_and(|s| s <= PAR_MAX)).collect();
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let hdd = from.iter().any(|p| seek_penalty(p)) || seek_penalty(dest);
+    let threads = if hdd { 1 } else { std::thread::available_parallelism().map_or(4, |n| n.get()) };
     let next = AtomicU64::new(0);
     let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Prepared, String>>(threads * 2); // bounded: memory stays small
     let written: Result<(), String> = std::thread::scope(|s| {
@@ -577,5 +611,18 @@ mod tests {
         assert!(!same_volume(Path::new(r"C:\a"), Path::new(r"D:\a")));
         assert_eq!(zip_name(Path::new(r"a\b\c.txt")), "a/b/c.txt");
         assert!(is_archive(Path::new("x.ZIP")) && is_archive(Path::new("y.7z")) && !is_archive(Path::new("z.rar")));
+    }
+
+    #[test]
+    fn drive_slot_and_seek_cache() {
+        assert_eq!(drive_slot(Path::new(r"C:\Windows")), Some(2));
+        assert_eq!(drive_slot(Path::new(r"d:\Games")), Some(3));
+        assert_eq!(drive_slot(Path::new(r"\\?\E:\data")), Some(4));
+        assert_eq!(drive_slot(Path::new(r"\\server\share\file")), None);
+        assert_eq!(drive_slot(Path::new(r"relative\path")), None);
+        SEEK_CACHE[3].store(2, Relaxed);
+        assert!(seek_penalty(Path::new(r"D:\Games")));
+        clear_seek_cache();
+        assert_eq!(SEEK_CACHE[3].load(Relaxed), 0);
     }
 }
