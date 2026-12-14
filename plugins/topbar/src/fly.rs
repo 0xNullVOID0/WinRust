@@ -23,6 +23,7 @@ enum Act {
     BrightSlide,
     Mute,
     WifiSwitch,
+    WifiScan, // look for networks again
     Tile(u8),
     WifiMore,
     Net(usize),
@@ -266,6 +267,7 @@ thread_local! {
     static GHOST: Cell<(HWND, u64, (i32, i32))> = const { Cell::new((null_mut(), 0, (0, 0))) }; // the closing flyout: window, start, position
     static READ_GENERATION: Cell<u64> = const { Cell::new(0) };
     static SCAN_NETWORKS: Cell<bool> = const { Cell::new(false) };
+    static SCAN_SPIN: Cell<u64> = const { Cell::new(0) }; // when the refresh button was pressed
     static NET_READ: RefCell<ReadSlot<NetworkSnapshot>> = const { RefCell::new(ReadSlot::new()) };
     static QUICK_READ: RefCell<ReadSlot<QuickState>> = const { RefCell::new(ReadSlot::new()) };
     static BRIGHT_READ: RefCell<ReadSlot<i32>> = const { RefCell::new(ReadSlot::new()) };
@@ -1121,6 +1123,26 @@ fn size(k: Kind) -> (i32, i32) {
 
 /// Wi-Fi panel rows in logical px: (top, bottom) per network (the connected one is a taller card),
 /// y of the "Other networks" label, and the panel height.
+/// How long the refresh arrow turns: a scan has reported its networks by then.
+const SCAN_MS: u64 = 4000;
+
+/// Three quarters of a ring, starting at `angle` degrees, in the middle of `b`.
+unsafe fn spinner(dc: HDC, b: RECT, color: u32, angle: f32) {
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    let mut pen: *mut GpPen = null_mut();
+    GdipCreatePen1(0xFF00_0000 | (color & 255) << 16 | (color & 0xFF00) | (color >> 16 & 255), sc(2) as f32, UnitPixel, &mut pen);
+    GdipSetPenStartCap(pen, LineCapRound);
+    GdipSetPenEndCap(pen, LineCapRound);
+    let d = sc(16) as f32;
+    GdipDrawArc(g, pen, (b.left + b.right) as f32 / 2.0 - d / 2.0, (b.top + b.bottom) as f32 / 2.0 - d / 2.0, d, d, angle, 270.0);
+    GdipDeletePen(pen);
+    GdipDeleteGraphics(g);
+}
+
 fn wifi_rows() -> (Vec<(i32, i32)>, Option<i32>, i32) {
     NETS.with_borrow(|n| {
         let (mut y, mut rows, mut label) = (64, vec![], None);
@@ -1372,6 +1394,9 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 v.push((r(w - 12 - 108, t + 14, w - 24, b - 14), Act::NetOff));
             }
             v.push((r(w - 58, 18, w - 16, 42), Act::WifiSwitch));
+            if NETS.with_borrow(|n| !n.is_empty()) || WIFI.get() >= 0 {
+                v.push((r(w - 96, 14, w - 64, 46), Act::WifiScan));
+            }
             v.push((r(12, h - 44, w - 84, h - 8), Act::Settings("ms-settings:network-wifi")));
             v.push((r(w - 80, h - 44, w - 12, h - 8), Act::Settings("ms-settings:network-vpn"))); // #340
             v.extend(ctx_rects()); // last: on top of the rows
@@ -1931,6 +1956,13 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             slide(a, x, rect);
         }
         Act::WifiMore => toggle(Kind::Wifi),
+        Act::WifiScan => {
+            SCAN_SPIN.set(now_ms());
+            SCAN_NETWORKS.set(true);
+            NET_READ.with_borrow_mut(|slot| slot.requested = true);
+            deliver_reads(FH.get(), Kind::Wifi); // the 1 s timer then shows what the scan finds
+            InvalidateRect(FH.get(), null(), 0);
+        }
         Act::WifiSwitch => wifi_radio(WIFI.get() < 0 && NETS.with_borrow(|n| n.is_empty())),
         Act::Tile(i) => match i {
             0 => wifi_radio(WIFI.get() < 0),
@@ -2516,11 +2548,24 @@ unsafe fn paint(hw: HWND, k: Kind) {
             SelectObject(dc, f_title);
             match &sub {
                 Some((s, c)) => {
-                    text(dc, "Wi‑Fi", r(18, 13, w - 76, 33), pal().text, DT_LEFT);
+                    text(dc, "Wi‑Fi", r(18, 13, w - 100, 33), pal().text, DT_LEFT);
                     SelectObject(dc, f_small);
-                    text(dc, s, r(18, 33, w - 76, 51), *c, DT_LEFT);
+                    text(dc, s, r(18, 33, w - 100, 51), *c, DT_LEFT);
                 }
-                None => text(dc, "Wi‑Fi", r(18, 18, w - 76, 42), pal().text, DT_LEFT),
+                None => text(dc, "Wi‑Fi", r(18, 18, w - 100, 42), pal().text, DT_LEFT),
+            }
+            // refresh: the arrow turns while Windows looks for networks
+            if on {
+                let b = r(w - 96, 14, w - 64, 46);
+                g(Act::WifiScan, b, card, mix(card, pal().text, 0.1), sc(32));
+                let since = now_ms().saturating_sub(SCAN_SPIN.get());
+                if since < SCAN_MS {
+                    spinner(dc, b, pal().accent, (since % 900) as f32 * 0.4);
+                    BUSY.set(true);
+                } else {
+                    SelectObject(dc, f_glyph);
+                    text(dc, "\u{E72C}", b, pal().text, DT_CENTER);
+                }
             }
             // switch: the track fades to the accent, a white knob glides across
             let sw = r(w - 58, 18, w - 16, 42);
