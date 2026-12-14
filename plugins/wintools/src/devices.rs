@@ -1,4 +1,5 @@
-//! Present devices grouped by class, problem codes, enable/disable and rescan (both need administrator).
+//! Devices grouped by class (absent ones too on request), problem codes, enable/disable, rescan, and Windows' own
+//! driver update, rollback and removal. Changes need administrator.
 use crate::gui::*;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -17,12 +18,14 @@ struct Dev {
     maker: String,
     hwid: String,
     problem: u32,
+    absent: bool,
 }
 
 thread_local! {
     static DEVS: RefCell<Vec<Dev>> = const { RefCell::new(Vec::new()) };
     static SET: Cell<HDEVINFO> = const { Cell::new(0 as HDEVINFO) };
     static CTL: Cell<[isize; 2]> = const { Cell::new([0; 2]) }; // tree, info
+    static HIDDEN: Cell<bool> = const { Cell::new(false) };
 }
 
 fn ctl_h(i: usize) -> HWND {
@@ -39,7 +42,8 @@ fn load() {
     if SET.get() != 0 as HDEVINFO {
         unsafe { SetupDiDestroyDeviceInfoList(SET.get()) };
     }
-    let set = unsafe { SetupDiGetClassDevsW(null(), null(), null_mut(), DIGCF_ALLCLASSES | DIGCF_PRESENT) };
+    let present = if HIDDEN.get() { 0 } else { DIGCF_PRESENT };
+    let set = unsafe { SetupDiGetClassDevsW(null(), null(), null_mut(), DIGCF_ALLCLASSES | present) };
     SET.set(set);
     let mut devs = vec![];
     for i in 0.. {
@@ -53,10 +57,12 @@ fn load() {
             name = property(set, &d, SPDRP_DEVICEDESC);
         }
         let (mut status, mut problem) = (0, 0);
-        if unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, d.DevInst, 0) } != 0 || status & DN_HAS_PROBLEM == 0 {
+        // no status at all = the device is not there now
+        let absent = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, d.DevInst, 0) } != 0;
+        if absent || status & DN_HAS_PROBLEM == 0 {
             problem = 0;
         }
-        devs.push(Dev { data: d, name, class: property(set, &d, SPDRP_CLASS), maker: property(set, &d, SPDRP_MFG), hwid: property(set, &d, SPDRP_HARDWAREID), problem });
+        devs.push(Dev { data: d, name, class: property(set, &d, SPDRP_CLASS), maker: property(set, &d, SPDRP_MFG), hwid: property(set, &d, SPDRP_HARDWAREID), problem, absent });
     }
     let tree = ctl_h(0);
     send(tree, TVM_DELETEITEM, 0, TVI_ROOT as isize);
@@ -74,7 +80,12 @@ fn load() {
         for i in ids {
             let d = &devs[i];
             broken |= d.problem != 0;
-            node(tree, top, &if d.problem == 0 { d.name.clone() } else { format!("⚠ {}", d.name) }, i as isize, false);
+            let label = match (d.absent, d.problem) {
+                (true, _) => format!("{} ({})", d.name, t!("отсутствует", "not connected")),
+                (false, 0) => d.name.clone(),
+                _ => format!("⚠ {}", d.name),
+            };
+            node(tree, top, &label, i as isize, false);
         }
         if broken {
             expand(tree, top);
@@ -100,7 +111,8 @@ fn problem_text(code: u32) -> String {
 
 fn describe() {
     let s = selected_dev().map_or(String::new(), |d| {
-        format!("{}\r\n\r\n{}: {}\r\n{}: {}\r\n{}: {}\r\nID: {}", d.name, t!("Состояние", "Status"), problem_text(d.problem), t!("Изготовитель", "Manufacturer"), d.maker, t!("Класс", "Class"), d.class, d.hwid)
+        let status = if d.absent { t!("Не подключено", "Not connected").into() } else { problem_text(d.problem) };
+        format!("{}\r\n\r\n{}: {}\r\n{}: {}\r\n{}: {}\r\nID: {}", d.name, t!("Состояние", "Status"), status, t!("Изготовитель", "Manufacturer"), d.maker, t!("Класс", "Class"), d.class, d.hwid)
     });
     set_text(ctl_h(1), &s);
 }
@@ -130,6 +142,50 @@ fn change(h: HWND, enable: bool) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Driver {
+    Update,
+    Rollback,
+    Uninstall,
+}
+
+/// Windows' own driver calls (newdev.dll), so its wizard, checks and restore points apply.
+fn driver(h: HWND, what: Driver) {
+    let Some(d) = selected_dev() else { return };
+    let protected = PROTECTED.contains(&d.class.to_lowercase().as_str()) && !d.absent;
+    if what == Driver::Uninstall && protected {
+        return info(h, t!("Это устройство нужно самой системе, удалять его здесь нельзя", "Windows needs this device; it cannot be removed here"));
+    }
+    let ask = match what {
+        Driver::Update => None,
+        Driver::Rollback => Some(tf!("Откатить драйвер «{}» к предыдущему?", "Roll '{}' back to its previous driver?", d.name)),
+        Driver::Uninstall => Some(tf!("Удалить устройство «{}»?", "Remove the device '{}'?", d.name)),
+    };
+    if ask.is_some_and(|q| !confirm(h, &q)) {
+        return;
+    }
+    let mut reboot = 0;
+    let ok = unsafe {
+        match what {
+            Driver::Update => DiShowUpdateDevice(h, SET.get(), &d.data, 0, &mut reboot),
+            Driver::Rollback => DiRollbackDriver(SET.get(), &d.data, h, 0, &mut reboot),
+            Driver::Uninstall => DiUninstallDevice(h, SET.get(), &d.data, 0, &mut reboot),
+        }
+    } != 0;
+    if !ok {
+        let code = std::io::Error::last_os_error();
+        // the wizard reports "cancelled" when it is just closed
+        if code.raw_os_error() != Some(ERROR_CANCELLED as i32) {
+            info(h, &format!("{code}\n\n{}", t!("Нужны права администратора: меню «Действие».", "Administrator rights are needed: see the Action menu.")));
+        }
+        return;
+    }
+    if reboot != 0 {
+        info(h, t!("Изменения вступят в силу после перезагрузки", "The change takes effect after a restart"));
+    }
+    load();
+}
+
 fn rescan() {
     let mut root = 0;
     unsafe {
@@ -150,6 +206,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 (1, t!("Включить", "Enable")),
                 (2, t!("Отключить…", "Disable…")),
                 (0, ""),
+                (6, t!("Обновить драйвер…", "Update driver…")),
+                (7, t!("Откатить драйвер…", "Roll back driver…")),
+                (8, t!("Удалить устройство…", "Uninstall device…")),
+                (0, ""),
+                (9, t!("Показать или скрыть отсутствующие", "Show or hide absent devices")),
                 (3, t!("Искать новое оборудование", "Scan for hardware changes")),
                 (4, t!("Обновить\tF5", "Refresh\tF5")),
                 (5, t!("Перезапустить от администратора", "Restart as administrator")),
@@ -173,6 +234,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             3 => rescan(),
             4 => load(),
             5 => elevate(h, "devices"),
+            6 => driver(h, Driver::Update),
+            7 => driver(h, Driver::Rollback),
+            8 => driver(h, Driver::Uninstall),
+            9 => {
+                HIDDEN.set(!HIDDEN.get());
+                load();
+            }
             _ => {}
         },
         WM_DESTROY => unsafe { PostQuitMessage(0) },

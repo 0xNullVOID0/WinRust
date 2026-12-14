@@ -1,4 +1,5 @@
-//! The newest events of a log, the message of the selected one below. Read only.
+//! The newest events of any channel, filtered by level and text; the message of the selected one below.
+//! A channel can be exported to .evtx, and cleared once its copy is saved.
 use crate::gui::*;
 use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
@@ -6,10 +7,20 @@ use windows_sys::Win32::{
     Foundation::{FILETIME, SYSTEMTIME},
     System::{EventLog::*, Time::*},
 };
-use winrust_common::t;
+use winrust_common::{t, tf};
 
 const COUNT: usize = 1000; // shortcut: newest 1000 per log, add paging when someone needs older ones
-const LOGS: [&str; 4] = ["System", "Application", "Security", "Setup"];
+const LOGS: [&str; 4] = ["System", "Application", "Security", "Setup"]; // first in the list, then every other channel
+/// (label, the query) of the level box.
+fn levels() -> [(&'static str, &'static str); 5] {
+    [
+        (t!("Все уровни", "All levels"), "*"),
+        (t!("Критические и ошибки", "Critical and errors"), "*[System[(Level=1 or Level=2)]]"),
+        (t!("Предупреждения", "Warnings"), "*[System[(Level=3)]]"),
+        (t!("Сведения", "Information"), "*[System[(Level=4 or Level=0)]]"),
+        (t!("Подробно", "Verbose"), "*[System[(Level=5)]]"),
+    ]
+}
 
 struct Evt {
     h: EVT_HANDLE,
@@ -25,7 +36,93 @@ impl Drop for Evt {
 
 thread_local! {
     static EVENTS: RefCell<Vec<Evt>> = const { RefCell::new(Vec::new()) };
-    static CTL: Cell<[isize; 3]> = const { Cell::new([0; 3]) }; // log combo, list, message
+    static CTL: Cell<[isize; 5]> = const { Cell::new([0; 5]) }; // log combo, list, message, level combo, search
+    static ROWS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) }; // list row -> event
+}
+
+fn channels() -> Vec<String> {
+    let mut all: Vec<String> = LOGS.iter().map(|s| s.to_string()).collect();
+    let e = unsafe { EvtOpenChannelEnum(0, 0) };
+    if e == 0 {
+        return all;
+    }
+    let mut more = vec![];
+    let mut b = [0u16; 512];
+    let mut used = 0;
+    while unsafe { EvtNextChannelPath(e, b.len() as u32, b.as_mut_ptr(), &mut used) } != 0 {
+        let name = from_w(&b);
+        if !LOGS.contains(&name.as_str()) {
+            more.push(name);
+        }
+    }
+    unsafe { EvtClose(e) };
+    more.sort_by_key(|n| n.to_lowercase());
+    all.extend(more);
+    all
+}
+
+fn channel() -> String {
+    text(ctl_h(0))
+}
+
+fn query() -> &'static str {
+    levels()[send(ctl_h(3), CB_GETCURSEL, 0, 0).max(0) as usize].1
+}
+
+/// Fills the list with the loaded events that contain the search text in their source, id or data.
+fn show() {
+    let needle = text(ctl_h(4)).to_lowercase();
+    clear(ctl_h(1));
+    set_text(ctl_h(2), "");
+    send(ctl_h(1), WM_SETREDRAW, 0, 0);
+    let rows: Vec<usize> = EVENTS.with_borrow(|v| {
+        v.iter().enumerate().filter(|(_, e)| needle.is_empty() || e.xml.to_lowercase().contains(&needle)).map(|(i, _)| i).collect()
+    });
+    for &i in &rows {
+        let Some(cells) = EVENTS.with_borrow(|v| {
+            v.get(i).map(|e| {
+                let field = |tag, attr| field(&e.xml, tag, attr).unwrap_or("").to_string();
+                [level(&field("Level", None)).to_string(), local_time(&field("TimeCreated", Some("SystemTime"))), e.provider.clone(), field("EventID", None)]
+            })
+        }) else { continue };
+        row(ctl_h(1), &cells.each_ref().map(String::as_str));
+    }
+    send(ctl_h(1), WM_SETREDRAW, 1, 0);
+    ROWS.set(rows);
+}
+
+/// Asks where to, then writes the channel (with the level filter) as .evtx. true = the file is written.
+fn export(h: HWND, query: &str) -> bool {
+    let Some(mut to) = save_file(h, "", "*.evtx|*.evtx|") else { return false };
+    if to.extension().is_none() {
+        to.set_extension("evtx");
+    }
+    // written beside the target first: a failed export must not cost an older file
+    let mut tmp = to.clone().into_os_string();
+    tmp.push(format!(".{}.evtx", std::process::id()));
+    let log = channel();
+    let ok = unsafe { EvtExportLog(0, w(&log).as_ptr(), w(query).as_ptr(), w(&tmp.to_string_lossy()).as_ptr(), EvtExportLogChannelPath) } != 0
+        && std::fs::rename(&tmp, &to).is_ok();
+    if !ok {
+        let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
+        let _ = std::fs::remove_file(&tmp);
+        os_error(h, &log, code);
+    }
+    ok
+}
+
+fn clear_log(h: HWND) {
+    let log = channel();
+    let ask = tf!("Очистить журнал «{log}»? Сначала сохраните его копию: без неё журнал не очищается.", "Clear the '{log}' log? Save a copy first: without one it is not cleared.");
+    // the copy holds everything, whatever the level filter says
+    if !confirm(h, &ask) || !export(h, "*") {
+        return;
+    }
+    if unsafe { EvtClearLog(0, w(&log).as_ptr(), null(), 0) } == 0 {
+        let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
+        return os_error(h, &log, code);
+    }
+    load(h);
 }
 
 fn ctl_h(i: usize) -> HWND {
@@ -103,11 +200,12 @@ fn message(e: &Evt) -> String {
 }
 
 fn load(h: HWND) {
-    let log = LOGS[send(ctl_h(0), CB_GETCURSEL, 0, 0).max(0) as usize];
+    let log = channel();
+    let log = log.as_str();
     clear(ctl_h(1));
     set_text(ctl_h(2), "");
     EVENTS.set(Vec::new());
-    let q = unsafe { EvtQuery(0, w(log).as_ptr(), w("*").as_ptr(), EvtQueryChannelPath | EvtQueryReverseDirection) };
+    let q = unsafe { EvtQuery(0, w(log).as_ptr(), w(query()).as_ptr(), EvtQueryChannelPath | EvtQueryReverseDirection) };
     if q == 0 {
         let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
         return os_error(h, log, code); // Security needs administrator
@@ -123,49 +221,61 @@ fn load(h: HWND) {
         }
     }
     unsafe { EvtClose(q) };
-    send(ctl_h(1), WM_SETREDRAW, 0, 0);
-    for e in &events {
-        let time = local_time(field(&e.xml, "TimeCreated", Some("SystemTime")).unwrap_or(""));
-        row(ctl_h(1), &[level(field(&e.xml, "Level", None).unwrap_or("")), &time, &e.provider, field(&e.xml, "EventID", None).unwrap_or("")]);
-    }
-    send(ctl_h(1), WM_SETREDRAW, 1, 0);
     EVENTS.set(events);
+    show();
 }
 
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
-            let combo = ctl(h, "COMBOBOX", "", WS_TABSTOP | CBS_DROPDOWNLIST as u32, 0, 1);
-            for l in LOGS {
-                send(combo, CB_ADDSTRING, 0, w(l).as_ptr() as isize);
+            let combo = ctl(h, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32, 0, 1);
+            for l in channels() {
+                send(combo, CB_ADDSTRING, 0, w(&l).as_ptr() as isize);
             }
+            let level = ctl(h, "COMBOBOX", "", WS_TABSTOP | CBS_DROPDOWNLIST as u32, 0, 4);
+            for (l, _) in levels() {
+                send(level, CB_ADDSTRING, 0, w(l).as_ptr() as isize);
+            }
+            send(level, CB_SETCURSEL, 0, 0);
+            let search = ctl(h, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL as u32, WS_EX_CLIENTEDGE, 5);
+            send(search, EM_SETCUEBANNER, 1, w(t!("Поиск: источник, код, текст", "Search: source, id, text")).as_ptr() as isize);
             send(combo, CB_SETCURSEL, 0, 0);
             let list = list(h, 2, &[(t!("Уровень", "Level"), 130), (t!("Время", "Time"), 150), (t!("Источник", "Source"), 340), (t!("Код", "ID"), 70)]);
             let text = ctl(h, "EDIT", "", WS_VSCROLL | (ES_MULTILINE | ES_READONLY) as u32, WS_EX_CLIENTEDGE, 3);
-            CTL.set([combo as isize, list as isize, text as isize]);
-            menu(h, &[(t!("Действие", "Action"), &[(2, t!("Обновить\tF5", "Refresh\tF5")), (3, t!("Перезапустить от администратора", "Restart as administrator"))])]);
+            CTL.set([combo as isize, list as isize, text as isize, level as isize, search as isize]);
+            menu(h, &[(t!("Действие", "Action"), &[(2, t!("Обновить\tF5", "Refresh\tF5")), (6, t!("Экспорт в .evtx…", "Export as .evtx…")), (7, t!("Очистить журнал…", "Clear log…")), (3, t!("Перезапустить от администратора", "Restart as administrator"))])]);
         }
         WM_SIZE => {
             let (cx, cy) = client(h);
             let (top, low) = (px(32), cy / 3);
-            place(ctl_h(0), px(4), px(4), px(220), px(200));
+            place(ctl_h(0), px(4), px(4), px(380), px(400));
+            place(ctl_h(3), px(390), px(4), px(190), px(200));
+            place(ctl_h(4), px(586), px(4), cx - px(590), px(24));
             place(ctl_h(1), 0, top, cx, cy - top - low);
             place(ctl_h(2), 0, cy - low, cx, low);
         }
         WM_NOTIFY => {
             let (id, code) = notification(lp);
             if id == 2 && code == LVN_ITEMCHANGED {
-                let text = selected(ctl_h(1)).and_then(|i| EVENTS.with_borrow(|v| v.get(i).map(message)));
+                let at = selected(ctl_h(1)).and_then(|i| ROWS.with_borrow(|r| r.get(i).copied()));
+                let text = at.and_then(|i| EVENTS.with_borrow(|v| v.get(i).map(message)));
                 if let Some(s) = text {
                     set_text(ctl_h(2), &s.replace("\r\n", "\n").replace('\n', "\r\n"));
                 }
             }
         }
         WM_COMMAND => {
-            if (wp & 0xffff == 1 && (wp >> 16) as u32 == CBN_SELCHANGE) || wp == 2 {
-                load(h);
-            } else if wp == 3 {
-                elevate(h, "events");
+            let (id, code) = (wp & 0xffff, (wp >> 16) as u32);
+            match id {
+                1 | 4 if lp != 0 && code == CBN_SELCHANGE => load(h),
+                5 if lp != 0 && code == EN_CHANGE => show(),
+                2 if lp == 0 => load(h),
+                3 if lp == 0 => elevate(h, "events"),
+                6 if lp == 0 => {
+                    export(h, query());
+                }
+                7 if lp == 0 => clear_log(h),
+                _ => {}
             }
         }
         WM_DESTROY => unsafe { PostQuitMessage(0) },
@@ -176,6 +286,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
 
 pub fn run() {
     let h = window("wintools-events", t!("Просмотр событий", "Event Viewer"), 900, 620, proc, MAIN, 0);
+    send(ctl_h(0), CB_SETCURSEL, 0, 0);
     load(h);
     crate::gui::run(h, &[(false, VK_F5, 2)]);
 }
