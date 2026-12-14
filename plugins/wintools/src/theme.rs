@@ -10,7 +10,7 @@ use windows_sys::Win32::{
 use winrust_common::style::{self, Style, pal};
 
 thread_local! {
-    static BG: Cell<isize> = const { Cell::new(0) };
+    static BG: Cell<(u32, isize)> = const { Cell::new((0, 0)) };
     static FONT: Cell<isize> = const { Cell::new(0) };
     static MENU: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) }; // labels of the owner-drawn menu items
 }
@@ -33,13 +33,17 @@ fn face(s: Style) -> &'static str {
     }
 }
 
+/// One brush for the colour in use. Menus keep the handle, so it is replaced only when the colour changes:
+/// the old one is not deleted (a handful per style switch), another window may still paint with it.
 fn brush() -> HBRUSH {
-    BG.with(|b| {
-        if b.get() == 0 {
-            b.set(unsafe { CreateSolidBrush(pal().bg) } as isize);
-        }
-        b.get() as HBRUSH
-    })
+    let colour = pal().bg;
+    let (made_for, brush) = BG.get();
+    if brush != 0 && made_for == colour {
+        return brush as HBRUSH;
+    }
+    let brush = unsafe { CreateSolidBrush(colour) };
+    BG.set((colour, brush as isize));
+    brush
 }
 
 fn fill(dc: HDC, r: &RECT, colour: u32) {
@@ -136,10 +140,6 @@ unsafe extern "system" fn swap_font(h: HWND, lp: LPARAM) -> i32 {
 /// (Re)colours the window, its title bar, menu and controls.
 fn apply(main: HWND) {
     let p = pal();
-    let old = BG.replace(0);
-    if old != 0 {
-        unsafe { DeleteObject(old as HBRUSH) };
-    }
     let dark = !style::style().light() as i32;
     unsafe {
         // 20 dark title bar, 35 caption colour, 36 caption text (the last two are Windows 11 only, ignored elsewhere)

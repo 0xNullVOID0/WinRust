@@ -166,7 +166,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 describe();
             }
         }
-        WM_COMMAND => match wp & 0xffff {
+        // menu and keys only: a control with the same id (the path field, the details box) sends WM_COMMAND too
+        WM_COMMAND if lp == 0 => match wp & 0xffff {
             1 => change(h, true),
             2 => change(h, false),
             3 => rescan(),

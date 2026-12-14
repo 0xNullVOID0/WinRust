@@ -12,6 +12,8 @@ mod notify;
 mod player;
 mod redirect;
 mod regedit;
+mod regperm;
+mod regsearch;
 mod richedit;
 mod theme;
 
