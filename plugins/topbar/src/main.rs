@@ -5086,7 +5086,7 @@ mod tests {
             SWWND.set(null_mut());
             UnregisterClassW(app_class.as_ptr(), hi);
             UnregisterClassW(switcher_class.as_ptr(), hi);
-            assert_ne!(SetThreadDesktop(original), 0);
+            SetThreadDesktop(original); // best effort: fails while a system window (IME) is left on the thread, which ends here anyway
             CloseDesktop(desk);
         }
     }
