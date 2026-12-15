@@ -138,7 +138,8 @@ pub fn kill(pid: u32) {
 /// (`/factory ... -Embedding`) are other explorer.exe processes and must stay.
 fn is_shell_cmdline(c: &str) -> bool {
     let mut s = c.trim_end().to_ascii_lowercase();
-    if let Some(r) = s.strip_suffix("/nouaccheck") {
+    // Switches Windows adds to the shell's own start (#512: /LOADSAVEDWINDOWS after a restart).
+    while let Some(r) = ["/nouaccheck", "/loadsavedwindows"].iter().find_map(|f| s.strip_suffix(f)) {
         if !r.ends_with(char::is_whitespace) {
             return false;
         }
@@ -152,8 +153,11 @@ pub fn shell_explorers() -> Vec<u32> {
     pids("explorer.exe").into_iter().filter(|&p| cmdline(p).is_some_and(|c| is_shell_cmdline(&c))).collect()
 }
 
-pub fn kill_shell_explorers() {
-    shell_explorers().into_iter().for_each(kill);
+/// How many shell Explorers were ended.
+pub fn kill_shell_explorers() -> usize {
+    let v = shell_explorers();
+    v.iter().for_each(|&p| kill(p));
+    v.len()
 }
 
 /// Whether this process runs with an elevated (administrator) token.
@@ -175,6 +179,8 @@ pub fn elevated() -> bool {
 /// That token is only for an elevated caller, which must not hand Explorer its admin rights.
 pub fn start_shell_explorer() -> std::io::Result<()> {
     use std::{os::windows::process::CommandExt, process::Command};
+    // rs-shell's stand-in shell (#242) would keep the shell window and stop Explorer from taking the desktop (#498)
+    pids("ShellAppRuntime.exe").into_iter().for_each(kill);
     if elevated() {
         Command::new("runas.exe").args(["/trustlevel:0x20000", r"C:\Windows\explorer.exe"]).creation_flags(0x0800_0000).status().map(|_| ())
     } else {
@@ -191,6 +197,8 @@ mod tests {
         assert!(is_shell_cmdline(r"C:\Windows\explorer.exe"));
         assert!(is_shell_cmdline(r#""C:\Windows\explorer.exe""#));
         assert!(is_shell_cmdline(r#""C:\Windows\EXPLORER.EXE" /NoUACCheck "#));
+        assert!(is_shell_cmdline(r"C:\Windows\explorer.exe /LOADSAVEDWINDOWS"));
+        assert!(is_shell_cmdline(r"C:\Windows\explorer.exe /NoUACCheck /LOADSAVEDWINDOWS"));
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe C:\Users"));
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe /factory,{5BD95610-9434-43C2-886C-57852CC8A120} -Embedding"));
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe ms-settings:"));

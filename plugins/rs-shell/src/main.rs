@@ -280,8 +280,8 @@ impl DesktopPolicy {
 /// Ends the Explorer that runs as the shell (started without arguments). Folder windows (started with a path) and the COM
 /// host (`/factory ... -Embedding`) are other explorer.exe processes and keep running.
 fn kill_shell_explorer() {
-    winrust_common::proc::kill_shell_explorers();
-    log("explorer shell stopped");
+    let n = winrust_common::proc::kill_shell_explorers();
+    log(&format!("explorer shell stopped: {n}"));
 }
 
 /// How long after the overlay starts Explorer may be ended even without the markers below: newer Windows builds (26300)
