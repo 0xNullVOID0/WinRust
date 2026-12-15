@@ -432,6 +432,11 @@ fn weekday_initials() -> [&'static str; 7] {
 
 // ---------- data ----------
 
+// Search results include folders and documents. The last four bytes may start inside a UTF-8 character.
+fn has_exe_suffix(path: &str) -> bool {
+    path.as_bytes().last_chunk::<4>().is_some_and(|tail| tail.eq_ignore_ascii_case(b".exe"))
+}
+
 /// Background: collects the Start menu shortcuts and precomputes search keys.
 pub fn load_apps() {
     if APPS_LOADING.swap(true, Acquire) {
@@ -460,7 +465,7 @@ pub fn load_apps() {
     // Store apps (Settings, Calculator, Terminal, Photos...) have no .lnk: the shell's Apps folder lists them
     let have: HashSet<String> = v.iter().map(|a| a.lower.clone()).collect();
     for (name, id) in apps_folder() {
-        let ok = id.contains('!') || (id.len() >= 4 && id[id.len() - 4..].eq_ignore_ascii_case(".exe")) || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
+        let ok = id.contains('!') || has_exe_suffix(&id) || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
         if ok {
             let entry = AppEntry::new(name, wide(&format!(r"shell:AppsFolder\{id}")), false);
             if !have.contains(&entry.lower) && !entry.lower.contains("uninstall") {
@@ -754,7 +759,7 @@ fn loose_worker() -> &'static (Mutex<Option<(u64, String, isize)>>, Condvar) {
                 let mut apps = APPS.lock().unwrap();
                 apps.retain(|a| !a.loose);
                 let mut added = false;
-                for line in found.iter().filter(|l| l.len() >= 4 && l[l.len() - 4..].eq_ignore_ascii_case(".exe")).take(12) {
+                for line in found.iter().filter(|l| has_exe_suffix(l)).take(12) {
                     let w = wide(line);
                     if apps.iter().any(|a| a.path == w) {
                         continue;
@@ -3274,6 +3279,15 @@ mod state_read_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn search_exe_suffix_handles_unicode_paths() {
+        for path in ["", "exe", "微", "微信", "游戏库", "文件.gz", "工具.exe备份", "🙂中文"] {
+            assert!(!super::has_exe_suffix(path));
+        }
+        assert!(super::has_exe_suffix(r"C:\程序\微信.ExE"));
+        assert!(super::has_exe_suffix("tool.exe"));
+    }
+
     use super::{flip_layout, score, init, is_open, toggle, close_now, Kind, FLY, FH, GetModuleHandleW, GetUpdateRect, SetProcessDPIAware, null, null_mut, DestroyWindow, IsWindow};
 
     #[test]
