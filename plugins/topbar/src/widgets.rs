@@ -25,6 +25,50 @@ fn busy(was: (u64, u64), now: (u64, u64)) -> u64 {
     if total == 0 { 0 } else { (total.saturating_sub(idle) * 100 + total / 2) / total }
 }
 
+static NET: Mutex<Option<(std::time::Instant, u64, u64)>> = Mutex::new(None); // (when, bytes in, bytes out) at the last look
+
+/// Bytes received and sent by the physical adapters that are up (virtual ones would count the same traffic twice).
+fn net_octets() -> (u64, u64) {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
+    let mut t: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    let (mut rx, mut tx) = (0u64, 0u64);
+    unsafe {
+        if GetIfTable2(&mut t) != 0 || t.is_null() {
+            return (0, 0);
+        }
+        let rows = std::slice::from_raw_parts((*t).Table.as_ptr(), (*t).NumEntries as usize);
+        for r in rows.iter().filter(|r| r.OperStatus == 1 && r.InterfaceAndOperStatusFlags._bitfield & 1 != 0) {
+            rx += r.InOctets;
+            tx += r.OutOctets;
+        }
+        FreeMibTable(t as _);
+    }
+    (rx, tx)
+}
+
+/// A rate in at most 4 characters ("512B", "34K", "1.2M", "120M"), so the pill never needs more than `sample` gives it.
+fn rate(bytes: u64) -> String {
+    let b = bytes as f64;
+    if bytes < 1000 { format!("{bytes}B") }
+    else if b < 1000.0 * 1024.0 { format!("{:.0}K", b / 1024.0) }
+    else if b < 10.0 * 1048576.0 { format!("{:.1}M", b / 1048576.0) }
+    else { format!("{:.0}M", (b / 1048576.0).min(999.0)) }
+}
+
+fn net_text() -> String {
+    let (rx, tx) = net_octets();
+    let now = std::time::Instant::now();
+    let was = NET.lock().unwrap().replace((now, rx, tx));
+    let (down, up) = match was {
+        Some((t, r0, t0)) if now > t => {
+            let secs = (now - t).as_secs_f64();
+            ((rx.saturating_sub(r0) as f64 / secs) as u64, (tx.saturating_sub(t0) as f64 / secs) as u64)
+        }
+        _ => (0, 0),
+    };
+    format!("↓{} ↑{}", rate(down), rate(up))
+}
+
 fn own() -> Vec<String> {
     use windows_sys::Win32::System::{SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX}, Threading::GetSystemTimes};
     let mut v = Vec::new();
@@ -42,6 +86,9 @@ fn own() -> Vec<String> {
         m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
         unsafe { GlobalMemoryStatusEx(&mut m) };
         v.push(format!("RAM {}%", m.dwMemoryLoad));
+    }
+    if crate::opt(Opt::NetWidget) != 0 {
+        v.push(net_text());
     }
     v
 }
@@ -88,6 +135,8 @@ fn sample(s: &str) -> &str {
         "CPU 100%"
     } else if s.starts_with("RAM ") {
         "RAM 100%"
+    } else if s.starts_with('↓') {
+        "↓999M ↑999M"
     } else {
         s // a mod's own text: no pattern to widen it to, the latch below keeps it from wobbling
     }
@@ -149,6 +198,17 @@ pub(crate) unsafe fn paint(dc: HDC, x0: i32, top: i32, bot: i32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rates_are_short() {
+        assert_eq!(super::rate(0), "0B");
+        assert_eq!(super::rate(999), "999B");
+        assert_eq!(super::rate(1000), "1K");
+        assert_eq!(super::rate(34 * 1024), "34K");
+        assert_eq!(super::rate(1_500_000), "1.4M");
+        assert_eq!(super::rate(120 * 1048576), "120M");
+        assert_eq!(super::rate(u64::MAX), "999M");
+    }
+
     #[test]
     fn processor_load_is_the_share_not_idle() {
         assert_eq!(super::busy((100, 200), (150, 400)), 75);
