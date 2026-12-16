@@ -52,7 +52,6 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     let (f_semi, f_head, f_gs, f_label, f_tiny) = (font(&face, 13, 600), font(&face, 18, 700), font(&gface, 11, 400), font(&face, 12, 600), font(&face, 11, 400));
     let of = SelectObject(dc, f_txt);
     let (w, h) = size(k);
-    let over = OVER.get();
     // hover highlight that fades; the key is the element's position (flyout keys start at 1_000_000)
 
     match k {
