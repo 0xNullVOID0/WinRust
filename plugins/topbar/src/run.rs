@@ -36,7 +36,7 @@ fn desktops() -> Option<(usize, usize)> {
 }
 
 fn index_in(ids: &[u8], cur: &[u8]) -> Option<(usize, usize)> {
-    let i = ids.chunks_exact(16).position(|c| c == cur)?;
+    let i = ids.as_chunks::<16>().0.iter().position(|c| c == cur)?;
     Some((i, ids.len() / 16))
 }
 

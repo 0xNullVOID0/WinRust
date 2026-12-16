@@ -216,7 +216,7 @@ fn run_labels(line: &str, src: Option<run::Src>) -> (String, String) {
 
 fn target_height(s: &St) -> f32 {
     let p = |v: i32| v as f32 * s.scale;
-    let rows = s.results.len().min(MAX_ROWS).max(1) as i32;
+    let rows = s.results.len().clamp(1, MAX_ROWS) as i32;
     let base = if s.text.is_empty() && s.results.is_empty() { p(INPUT_H) } else { p(INPUT_H + PAD + rows * ROW_H + if s.results.is_empty() { PAD } else { FOOT_H }) };
     if s.purge.is_some() {
         p(INPUT_H + PAD + PANEL_H)
@@ -1371,6 +1371,7 @@ fn wipe(p: &std::path::Path, failed: &mut Vec<String>) {
     }
     if !link && m.permissions().readonly() {
         let mut perm = m.permissions();
+        #[allow(clippy::permissions_set_readonly_false)] // Windows only: no Unix mode bits to widen
         perm.set_readonly(false);
         let _ = fs::set_permissions(p, perm);
     }
@@ -1380,6 +1381,7 @@ fn wipe(p: &std::path::Path, failed: &mut Vec<String>) {
 }
 
 fn size_text(b: u64) -> String {
+    #[allow(clippy::match_overlapping_arm)] // first match wins
     let (v, u) = match b {
         0..1024 => return format!("{b} B"),
         ..1_048_576 => (b as f64 / 1024.0, "KB"),
@@ -2177,7 +2179,7 @@ fn main() {
         // %APPDATA%\launcher-hotkey.txt: a combo ("Ctrl+Alt+Space") or "off"; missing or unreadable = Alt+Space (#500)
         let want = std::fs::read_to_string(std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("launcher-hotkey.txt")).unwrap_or_default();
         let off = want.trim().eq_ignore_ascii_case("off");
-        let (hk_mods, hk_vk) = winrust_common::mods::combo(want.trim()).unwrap_or((MOD_ALT as u32, VK_SPACE as u32));
+        let (hk_mods, hk_vk) = winrust_common::mods::combo(want.trim()).unwrap_or((MOD_ALT, VK_SPACE as u32));
         if !off && RegisterHotKey(main, 1, hk_mods | MOD_NOREPEAT, hk_vk) == 0 {
             MessageBoxW(null_mut(), wide(winrust_common::t!("Alt+Space занят (запускатель уже работает?)", "Alt+Space is taken (is the launcher already running?)", ja: "Alt+Space は使用中です（ランチャーが既に実行中では？）", pt: "Alt+Space está em uso (o iniciador já está em execução?)", zh: "Alt+Space 已被占用（启动器是否已在运行？）", es: "Alt+Espacio ya está en uso (¿el buscador ya está abierto?)", de: "Alt+Space ist belegt (läuft der Launcher bereits?)", fr: "Alt+Espace est déjà utilisé (le lanceur est-il déjà en cours d’exécution ?)", tr: "Alt+Space kullanımda (başlatıcı zaten açık olabilir mi?)", tw: "Alt+Space 已被佔用（啟動器是否已在執行中？）")).as_ptr(), wide("rs launcher").as_ptr(), MB_ICONERROR);
             return;
@@ -2188,7 +2190,7 @@ fn main() {
         // Only when the installer's block is present (an uninstalled / unblocked setup must get its search back).
         let blocked = winrust_common::reg::exists(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\SearchHost.exe", Some("Debugger"));
         if blocked {
-            std::thread::spawn(|| search_host_guard());
+            std::thread::spawn(search_host_guard);
         }
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

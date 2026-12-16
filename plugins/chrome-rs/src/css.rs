@@ -683,7 +683,7 @@ pub fn parse_color_a(v: &str) -> Option<(u32, f32)> {
         let a = if h.len() == 8 { u8::from_str_radix(&h[6..], 16).ok()? as f32 / 255.0 } else if h.len() == 4 { h[3..].chars().next()?.to_digit(16)? as f32 / 15.0 } else { 1.0 };
         if a == 0.0 { return None; }
         return match h.len() {
-            3 | 4 => { let d: Vec<u32> = h.chars().take(3).map(|c| c.to_digit(16)).collect::<Option<_>>()?; Some((d[0] * 17 << 16 | d[1] * 17 << 8 | d[2] * 17, a)) }
+            3 | 4 => { let d: Vec<u32> = h.chars().take(3).map(|c| c.to_digit(16)).collect::<Option<_>>()?; Some(((d[0] * 17) << 16 | (d[1] * 17) << 8 | (d[2] * 17), a)) }
             6 | 8 => u32::from_str_radix(&h[..6], 16).ok().map(|c| (c, a)),
             _ => None,
         };
@@ -897,7 +897,7 @@ pub fn pseudo(dom: &Dom, sheet: &Sheet, id: usize, which: u8, parent: &Style) ->
     if !sheet.has_pseudo { return None; }
     let mut rules = sheet.matching(dom, id, which);
     rules.sort_by_key(|r| (r.spec, r.order));
-    let text = rules.iter().flat_map(|r| r.decls.iter()).filter(|d| d.prop == "content").next_back().and_then(|d| content_text(&d.val, dom, id))?;
+    let text = rules.iter().flat_map(|r| r.decls.iter()).rfind(|d| d.prop == "content").and_then(|d| content_text(&d.val, dom, id))?;
     (!text.is_empty()).then(|| (cascade(dom, id, parent, rules, false, sheet), text))
 }
 

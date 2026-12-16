@@ -992,7 +992,7 @@ unsafe fn read_one(h: HANDLE, g: &windows_sys::core::GUID) -> (Vec<Net>, Option<
             let at = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
             let a = &at.wlanAssociationAttributes;
             let ssid = String::from_utf8_lossy(&a.dot11Ssid.ucSSID[..a.dot11Ssid.uSSIDLength as usize]).to_string();
-            let c = Conn { ssid, auth: at.wlanSecurityAttributes.dot11AuthAlgorithm as i32, q: a.wlanSignalQuality as i32, rx: a.ulRxRate / 1000, tx: a.ulTxRate / 1000, phy: phy_name(a.dot11PhyType as i32) };
+            let c = Conn { ssid, auth: at.wlanSecurityAttributes.dot11AuthAlgorithm, q: a.wlanSignalQuality as i32, rx: a.ulRxRate / 1000, tx: a.ulTxRate / 1000, phy: phy_name(a.dot11PhyType) };
             WlanFreeMemory(data);
             c
         });
@@ -2217,7 +2217,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 }
                 1 => {
                     // on its own thread: the call returns only after wake-up
-                    std::thread::spawn(|| sleep_now());
+                    std::thread::spawn(sleep_now);
                 }
                 2 => {
                     let _ = Command::new("shutdown").args(["/r", "/t", "0"]).creation_flags(NO_WINDOW).spawn();
@@ -2669,7 +2669,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 let dots = "•".repeat(p.chars().count());
                 text(dc, &dots, r(30, 90, w - 30, 128), pal().text, DT_LEFT);
                 // a blinking caret after the dots
-                if now_ms() / 530 % 2 == 0 {
+                if (now_ms() / 530).is_multiple_of(2) {
                     let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                     let wd = wide(&dots);
                     DrawTextW(dc, wd.as_ptr(), -1, &mut tr, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);

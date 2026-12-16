@@ -205,7 +205,7 @@ impl Hist {
 
 struct State { list: HWND, tab: HWND, edit: HWND, dir: PathBuf, rows: Vec<Row>, thumbs: bool, himl: isize, tabs: Vec<PathBuf>, active: usize, hist: Hist }
 thread_local! {
-    static ST: RefCell<State> = RefCell::new(State { list: 0 as _, tab: 0 as _, edit: 0 as _, dir: PathBuf::new(), rows: vec![], thumbs: false, himl: 0, tabs: vec![], active: 0, hist: Hist { v: vec![], pos: 0 } });
+    static ST: RefCell<State> = const { RefCell::new(State { list: 0 as _, tab: 0 as _, edit: 0 as _, dir: PathBuf::new(), rows: vec![], thumbs: false, himl: 0, tabs: vec![], active: 0, hist: Hist { v: vec![], pos: 0 } }) };
 }
 static SORT_COL: AtomicUsize = AtomicUsize::new(0); // 0 name, 1 size, 2 modified
 static SORT_ASC: AtomicBool = AtomicBool::new(true);
@@ -798,7 +798,7 @@ unsafe fn desktop_icon(system_index: i32) -> i32 {
     if icon.is_null() {
         let mut fi: SHFILEINFOW = std::mem::zeroed();
         let source = SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_LARGEICON);
-        let raw = ImageList_GetIcon(source as _, system_index, ILD_NORMAL as u32);
+        let raw = ImageList_GetIcon(source as _, system_index, ILD_NORMAL);
         if raw.is_null() { return I_IMAGENONE; }
         let resized = CopyImage(raw as _, IMAGE_ICON, px, px, 0) as HICON;
         if !resized.is_null() { DestroyIcon(raw); icon = resized; } else { icon = raw; }
@@ -1282,7 +1282,7 @@ thread_local!(static SEEN_CHANGE: std::cell::Cell<Option<std::time::SystemTime>>
 /// A local folder's write time moves when something in it appears, vanishes or is renamed; polled, so no handle is held
 /// that would block renaming a parent or ejecting a drive.
 // shortcut: network folders (a dead share would stall the window) and FAT drives (no folder times) still need F5
-unsafe fn refresh_if_changed(h: HWND) {
+unsafe fn refresh_if_changed(h: HWND) { unsafe {
     let (list, dir, paths) = selected();
     if ui::searching() || this_pc(&dir) || in_zip() || sh::is_portable(&dir) || dir.to_string_lossy().starts_with(r"\\") { return; }
     let root: PathBuf = dir.components().take(2).collect();
@@ -1300,7 +1300,7 @@ unsafe fn refresh_if_changed(h: HWND) {
         (item.stateMask, item.state) = (LVIS_SELECTED, LVIS_SELECTED);
         put(list, LVM_SETITEMSTATE, i, &item as *const _ as isize);
     }
-}
+}}
 
 fn load(h: HWND, dir: PathBuf) {
     let seen = changed_at(&dir); // taken before reading, so a change in between is not missed
@@ -1615,6 +1615,16 @@ mod wall {
         }
     }
 
+    pub fn paint(dc: HDC, bmp: isize, cw: i32, ch: i32) {
+        unsafe {
+            let m = CreateCompatibleDC(dc);
+            let old = SelectObject(m, bmp as _);
+            BitBlt(dc, 0, 0, cw, ch, m, 0, 0, SRCCOPY);
+            SelectObject(m, old);
+            DeleteDC(m);
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         #[test]
@@ -1623,16 +1633,6 @@ mod wall {
             assert_eq!(super::fill_src(1920, 1080, 1080, 1080), (420, 0, 1080, 1080)); // square screen: the sides go
             assert_eq!(super::fill_src(1920, 1080, 2560, 1080), (0, 135, 1920, 810)); // ultrawide: top and bottom go
             assert_eq!(super::fill_src(100, 100, 0, 0).2, 100); // no division by zero
-        }
-    }
-
-    pub fn paint(dc: HDC, bmp: isize, cw: i32, ch: i32) {
-        unsafe {
-            let m = CreateCompatibleDC(dc);
-            let old = SelectObject(m, bmp as _);
-            BitBlt(dc, 0, 0, cw, ch, m, 0, 0, SRCCOPY);
-            SelectObject(m, old);
-            DeleteDC(m);
         }
     }
 }
@@ -1761,7 +1761,7 @@ mod sh {
 
     fn has_format(data: &IDataObject, name: PCWSTR) -> bool {
         unsafe {
-            let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(name) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0 as u32, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+            let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(name) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
             data.QueryGetData(&fmt) == S_OK
         }
     }
@@ -1908,7 +1908,7 @@ mod sh {
     pub fn clip_set(h: *mut c_void, paths: &[PathBuf], cut: bool) -> Result<()> {
         unsafe {
             let data: IDataObject = ui(HWND(h), paths)?;
-            let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0 as u32, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+            let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
             let hg = GlobalAlloc(GMEM_MOVEABLE, 4)?;
             *(GlobalLock(hg) as *mut u32) = if cut { DROPEFFECT_MOVE.0 } else { DROPEFFECT_COPY.0 };
             let _ = GlobalUnlock(hg);
@@ -1924,7 +1924,7 @@ mod sh {
 
     fn preferred_drop_effect(o: &IDataObject) -> Option<u32> {
         unsafe {
-            let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0 as u32, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+            let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
             let mut m = o.GetData(&fmt).ok()?;
             let p = GlobalLock(m.u.hGlobal) as *const u32;
             let v = (!p.is_null()).then(|| *p);
@@ -2243,7 +2243,7 @@ mod sh {
 
     fn hdrop_paths(o: &IDataObject) -> Result<Vec<PathBuf>> {
         unsafe {
-            let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0 as u32, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+            let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
             let mut med = o.GetData(&fmt)?;
             let hd = HDROP(med.u.hGlobal.0);
             let mut out = vec![];
@@ -2580,9 +2580,9 @@ mod sh {
                         return Err(E_NOTIMPL.into());
                     }
                     let fmts = [
-                        FORMATETC { cfFormat: self.cf_desc, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0 as u32, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 },
-                        FORMATETC { cfFormat: self.cf_contents, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0 as u32, lindex: -1, tymed: TYMED_ISTREAM.0 as u32 },
-                        FORMATETC { cfFormat: self.cf_effect, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0 as u32, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 },
+                        FORMATETC { cfFormat: self.cf_desc, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 },
+                        FORMATETC { cfFormat: self.cf_contents, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_ISTREAM.0 as u32 },
+                        FORMATETC { cfFormat: self.cf_effect, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 },
                     ];
                     unsafe { SHCreateStdEnumFmtEtc(&fmts) }
                 }
@@ -2815,7 +2815,7 @@ mod desk {
         unsafe {
             SetCapture(h as _);
             let mut m: MSG = std::mem::zeroed();
-            while GetCapture() == h as _ && GetMessageW(&mut m, 0 as _, 0, 0) > 0 {
+            while std::ptr::eq(GetCapture(), h) && GetMessageW(&mut m, 0 as _, 0, 0) > 0 {
                 if m.message == WM_LBUTTONUP { break; }
                 if m.message == WM_MOUSEMOVE && sys_idx >= 0 {
                     let mut pt: POINT = std::mem::zeroed();
@@ -3258,7 +3258,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_COPYDATA if !desk() => {
                 let c = &*(lp as *const windows_sys::Win32::System::DataExchange::COPYDATASTRUCT);
                 if c.dwData != TAB_MAGIC || c.lpData.is_null() { return 0; }
-                let s: Vec<u16> = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize).chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+                let s: Vec<u16> = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize).as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
                 // later: a slow folder must not hold up the sender
                 PostMessageW(h, WM_TAB, Box::into_raw(Box::new(String::from_utf16_lossy(&s))) as usize, 0);
                 1
@@ -3869,7 +3869,7 @@ mod tests {
             super::DESK_IL.set(list as isize);
             let index = super::desktop_icon(0);
             assert!(index >= 0);
-            let icon = super::ImageList_GetIcon(list, index, super::ILD_NORMAL as u32);
+            let icon = super::ImageList_GetIcon(list, index, super::ILD_NORMAL);
             assert!(!icon.is_null());
             super::DestroyIcon(icon);
             super::ImageList_Destroy(list);
@@ -3950,7 +3950,7 @@ mod tests {
         sh::init();
         let f = std::env::temp_dir().join("rx-menu-dump.txt");
         std::fs::write(&f, "x").unwrap();
-        let menu = sh::menu_dump(&[f.clone()]);
+        let menu = sh::menu_dump(std::slice::from_ref(&f));
         let _ = std::fs::remove_file(f);
         println!("{}", menu.join("
 "));

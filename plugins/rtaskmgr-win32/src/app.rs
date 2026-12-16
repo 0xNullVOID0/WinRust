@@ -550,7 +550,7 @@ impl App {
         // тянем границу колонки: ширина = начальная + сдвиг мыши
         if let Some((i, x0, w0)) = ui.col_drag
             && let Some(lay) = ui.lay.clone() {
-                let s = self.scale as f64;
+                let s = self.scale;
                 let j = i - 1;
                 // не даём колонке уехать за правый край таблицы
                 let max_w = (((lay.body.r - lay.col_x[j]) as f64) / s - 8.0).clamp(COL_MIN, COL_MAX);
@@ -659,7 +659,7 @@ impl App {
                 {
                     let mut ui = self.ui.borrow_mut();
                     if let Some(lay) = &ui.lay {
-                        let w0 = (lay.col_x[i] - lay.col_x[i - 1]) as f64 / self.scale as f64;
+                        let w0 = (lay.col_x[i] - lay.col_x[i - 1]) as f64 / self.scale;
                         ui.col_drag = Some((i, x, w0));
                     }
                 }
@@ -1599,6 +1599,21 @@ fn follows_changed_theme(mode: u8, dark: bool, system_dark: impl FnOnce() -> boo
     mode == 2 && dark != system_dark()
 }
 
+// A process tree or user group can contain different executables. Such a
+// selection must not silently create a rule for just its first process.
+fn priority_rule_name(procs: &[Proc], pids: &[u32]) -> Option<String> {
+    let names: HashSet<String> = pids.iter().map(|pid|
+        procs.iter().find(|p| p.pid == *pid).map(|p| p.name.to_lowercase())
+    ).collect::<Option<_>>()?;
+    if names.len() != 1 { return None; }
+    let name = names.into_iter().next()?;
+    (!CRITICAL.contains(&name.as_str())).then_some(name)
+}
+
+fn priority_rule_menu() -> MI {
+    MI::Sub(t!("Всегда использовать приоритет", "Always use priority", ja: "常に使用する優先度", pt: "Sempre usar prioridade", zh: "始终使用优先级", es: "Usar siempre la prioridad", de: "Priorität immer verwenden", fr: "Toujours utiliser la priorité", tr: "Her zaman bu önceliği kullan", tw: "一律使用優先順序", ko: "항상 우선순위 사용"), sys::PRIORITIES.iter().map(|p| MI::Item(p.0, Act::RulePriority(p.1))).collect())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1637,19 +1652,4 @@ mod tests {
         assert_eq!(got, vec![1, 2, 3, 4]);
         assert_eq!(descendants(&parents, &[9]), vec![9]);
     }
-}
-
-// A process tree or user group can contain different executables. Such a
-// selection must not silently create a rule for just its first process.
-fn priority_rule_name(procs: &[Proc], pids: &[u32]) -> Option<String> {
-    let names: HashSet<String> = pids.iter().map(|pid|
-        procs.iter().find(|p| p.pid == *pid).map(|p| p.name.to_lowercase())
-    ).collect::<Option<_>>()?;
-    if names.len() != 1 { return None; }
-    let name = names.into_iter().next()?;
-    (!CRITICAL.contains(&name.as_str())).then_some(name)
-}
-
-fn priority_rule_menu() -> MI {
-    MI::Sub(t!("Всегда использовать приоритет", "Always use priority", ja: "常に使用する優先度", pt: "Sempre usar prioridade", zh: "始终使用优先级", es: "Usar siempre la prioridad", de: "Priorität immer verwenden", fr: "Toujours utiliser la priorité", tr: "Her zaman bu önceliği kullan", tw: "一律使用優先順序", ko: "항상 우선순위 사용"), sys::PRIORITIES.iter().map(|p| MI::Item(p.0, Act::RulePriority(p.1))).collect())
 }

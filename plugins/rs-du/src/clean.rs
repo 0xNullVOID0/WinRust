@@ -87,7 +87,8 @@ fn projects(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char) -> (
     let (mut out, mut bytes) = (vec![], 0);
     for &id in &cands {
         let (mut p, mut nested) = (recs[&id].parent, false);
-        for _ in 0..128 { if cands.contains(&p) { nested = true; break; } if p == ROOT { break; } p = match recs.get(&p) { Some(x) => x.parent, None => break }; }
+        for _ in 0..128 { if cands.contains(&p) { nested = true; break; }
+            if p == ROOT { break; } p = match recs.get(&p) { Some(x) => x.parent, None => break }; }
         if nested { continue; }
         let path = path_of(recs, id, drive).0;
         // installed apps ship their own node_modules (VS Code, Discord, Node, Unity...): deleting those breaks them

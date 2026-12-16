@@ -58,7 +58,7 @@ fn string_to_ansi(s: &str) -> Option<Vec<u8>> {
 /// None = not a text file.
 pub fn decode(b: &[u8]) -> Option<(String, Enc)> {
     let utf16 = |b: &[u8], f: fn([u8; 2]) -> u16| {
-        (b.len() % 2 == 0).then(|| String::from_utf16(&b.chunks(2).map(|c| f([c[0], c[1]])).collect::<Vec<_>>()).ok()).flatten()
+        b.len().is_multiple_of(2).then(|| String::from_utf16(&b.chunks(2).map(|c| f([c[0], c[1]])).collect::<Vec<_>>()).ok()).flatten()
     };
     let r = match b {
         [0xEF, 0xBB, 0xBF, rest @ ..] => (String::from_utf8(rest.to_vec()).ok()?, Enc::Utf8Bom),

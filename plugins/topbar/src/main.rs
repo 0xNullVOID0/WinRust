@@ -795,7 +795,7 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 
 #[cfg(test)]
 mod tray_flyout_tests {
-    use super::*;
+    
 
     #[test]
     fn overflow_stays_open_for_icon_clicks_and_the_apps_menu() {
@@ -1367,7 +1367,7 @@ unsafe fn work_area_drifted() -> bool {
     if want.0 < 0 { return false; }
     let mut current: RECT = zeroed();
     let primary = (SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut current as *mut _ as *mut _, 0) != 0)
-        .then(|| ([want.0, want.1, want.2, want.3], [current.left, current.top, current.right, current.bottom]));
+        .then_some(([want.0, want.1, want.2, want.3], [current.left, current.top, current.right, current.bottom]));
     second::drifted(primary) // and every other monitor: a fullscreen app can reset one without touching the primary's (#601)
 }
 
@@ -1710,8 +1710,8 @@ unsafe fn item_icon(path: &str, px: i32) -> HICON {
     let Ok(bmp) = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY) else { return null_mut() };
     let color = bmp.0 as HBITMAP;
     let mask = CreateBitmap(px, px, 1, 1, null()); // ignored: the 32-bit colour bitmap carries the alpha
-    let mut ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
-    let ic = CreateIconIndirect(&mut ii);
+    let ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+    let ic = CreateIconIndirect(&ii);
     DeleteObject(mask);
     DeleteObject(color);
     ic
@@ -2370,7 +2370,7 @@ fn refresh_status() {
         if announce_due(n, TAPPS.with_borrow(|t| t.len())) {
             announce();
         }
-        if n % 3 == 0 {
+        if n.is_multiple_of(3) {
             read_wifi();
         }
         refresh_discord();
@@ -3016,9 +3016,7 @@ unsafe fn fg_covers(bar: HWND) -> Option<RECT> {
             "snippingtool.exe", "screenclippinghost.exe", "snipaste.exe", "pixpin.exe", "fscapture.exe",
             "greenshot.exe", "sharex.exe", "screentogif.exe", "flameshot.exe", "winshuncapture.exe",
             "picpick.exe",
-        ]
-        .iter()
-        .any(|x| file == *x);
+        ].contains(&file);
     let exs = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
     let overlay = exs & WS_EX_TOPMOST != 0
         && exs & WS_EX_APPWINDOW == 0
@@ -3293,7 +3291,6 @@ pub(crate) unsafe fn bring(w: HWND) {
         // before the window is actually in front, and following it at once with a foreground call is what left Edge hung
         // (the call itself used to inject an Alt keystroke into whichever window was in front then).
         force_fg_restore(w);
-        return;
     } else if GetForegroundWindow() != w {
         force_fg(w); // the click that called us owns the foreground, so showing it may not have taken it
     }
@@ -3483,6 +3480,7 @@ unsafe fn clock_texts() -> (String, String) {
     (time, date)
 }
 /// The time and the date as `locale` (an LCID) formats them: short time without seconds, short date.
+#[cfg(test)]
 unsafe fn clock_texts_of(locale: u32) -> (String, String) {
     let mut t: SYSTEMTIME = zeroed();
     GetLocalTime(&mut t);
@@ -5359,7 +5357,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     InvalidateRect(bar, &strip, 0);
                 }
             }
-            if TICK.get() % 5 == 0 {
+            if TICK.get().is_multiple_of(5) {
                 refresh_windows(); // safety net for a window event the hook did not report
             }
             fs_update(hwnd); // style switches (auto-hide, dock) take effect without a window event
@@ -5552,7 +5550,7 @@ fn main() {
         let mut mm: MINIMIZEDMETRICS = zeroed();
         mm.cbSize = size_of::<MINIMIZEDMETRICS>() as u32;
         if SystemParametersInfoW(SPI_GETMINIMIZEDMETRICS, mm.cbSize, &mut mm as *mut _ as *mut _, 0) != 0 {
-            mm.iArrange |= ARW_HIDE as i32;
+            mm.iArrange |= ARW_HIDE;
             SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, mm.cbSize, &mut mm as *mut _ as *mut _, 0);
         }
         let (mut gtok, mut gin): (usize, GdiplusStartupInput) = (0, zeroed());

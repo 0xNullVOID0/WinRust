@@ -314,7 +314,7 @@ unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>) {
     let screen = GetDC(null_mut());
     let dc = CreateCompatibleDC(screen);
     let mut bi: BITMAPINFO = zeroed();
-    bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB as u32, ..zeroed() };
+    bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..zeroed() };
     let mut bits: *mut std::ffi::c_void = null_mut();
     let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
     if bmp.is_null() || bits.is_null() {

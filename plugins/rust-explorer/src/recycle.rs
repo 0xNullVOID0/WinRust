@@ -42,7 +42,7 @@ pub fn parse_info(b: &[u8]) -> Option<(u64, u64, String)> {
         _ => return None,
     };
     let raw = b.get(start..start.checked_add(n.checked_mul(2)?)?)?;
-    let chars: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+    let chars: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
     (!chars.is_empty()).then(|| (size, time, String::from_utf16_lossy(&chars)))
 }
 
@@ -137,6 +137,7 @@ fn remove_all(p: &Path) -> io::Result<()> {
     let m = fs::symlink_metadata(p)?;
     if m.permissions().readonly() {
         let mut pm = m.permissions();
+        #[allow(clippy::permissions_set_readonly_false)] // Windows only: no Unix mode bits to widen
         pm.set_readonly(false);
         let _ = fs::set_permissions(p, pm);
     }
@@ -393,7 +394,7 @@ pub fn run() {
 
 unsafe fn create(h: HWND) {
     let inst = GetModuleHandleW(ptr::null());
-    let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT as u32 | LVS_SHOWSELALWAYS as u32 | LVS_SHAREIMAGELISTS as u32 | LVS_OWNERDATA as u32;
+    let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS | LVS_OWNERDATA;
     let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), style, 0, 0, 0, 0, h, ptr::null_mut(), inst, ptr::null());
     put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
     let mut fi: SHFILEINFOW = std::mem::zeroed();

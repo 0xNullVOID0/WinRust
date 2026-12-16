@@ -219,6 +219,7 @@ mod tests {
         let mut child = std::process::Command::new("cmd").args(["/c", "ping -n 30 127.0.0.1 >nul"]).spawn().unwrap();
         let kids = super::children(&[std::process::id()]);
         let _ = child.kill();
+        let _ = child.wait();
         assert!(kids.contains(&child.id()), "{kids:?}");
         assert!(super::children(&[]).is_empty());
     }

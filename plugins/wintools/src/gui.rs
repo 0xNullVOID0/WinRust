@@ -211,7 +211,7 @@ pub fn node(h: HWND, parent: HTREEITEM, label: &str, param: isize, has_children:
 }
 
 pub fn tree_next(h: HWND, rel: u32, item: HTREEITEM) -> HTREEITEM {
-    send(h, TVM_GETNEXTITEM, rel as usize, item as isize) as HTREEITEM
+    send(h, TVM_GETNEXTITEM, rel as usize, item) as HTREEITEM
 }
 
 pub fn tree_param(h: HWND, item: HTREEITEM) -> Option<isize> {
@@ -222,7 +222,7 @@ pub fn tree_param(h: HWND, item: HTREEITEM) -> Option<isize> {
 }
 
 pub fn expand(h: HWND, item: HTREEITEM) {
-    send(h, TVM_EXPAND, TVE_EXPAND as usize, item as isize);
+    send(h, TVM_EXPAND, TVE_EXPAND as usize, item);
 }
 
 // ---- dialogs ----
