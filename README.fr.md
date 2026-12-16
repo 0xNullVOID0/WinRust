@@ -28,17 +28,10 @@
 
 <p align="center"><a href="README.md">English</a> | <a href="README.ru.md">Русский</a> | <a href="README.ja.md">日本語</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.zh.md">简体中文</a> | <a href="README.ko.md">한국어</a> | <b>Français</b></p>
 
-<p align="center">
-  <a href="https://github.com/Lemxy/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/Lemxy/WinRust?style=flat-square&color=4FC3F7" alt="Dernière version"></a>
-  <a href="https://github.com/Lemxy/WinRust/releases"><img src="https://img.shields.io/github/downloads/Lemxy/WinRust/total?style=flat-square&color=4FC3F7" alt="Téléchargements cumulés"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-4FC3F7?style=flat-square" alt="Plateforme : Windows 10 | 11">
-  <a href="#licence"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square" alt="Licence : MIT ou Apache-2.0"></a>
-</p>
-
 ![La barre WinRust et son menu des paramètres, thème Rubis](docs/screenshots/taskbar.webp)
 
 > [!WARNING]
-> **À lire avant toute chose.** WinRust désactive Windows Search, masque la barre des tâches et peut désactiver Explorer comme shell. L’exécutable n’est pas signé : SmartScreen affichera un avertissement. Un point de restauration est créé avant l’installation, mais essayez d’abord le programme sur une machine de test ou virtuelle.
+> **À lire avant toute chose.** WinRust désactive Windows Search, masque la barre des tâches et peut désactiver Explorer comme shell. L’exécutable n’est pas signé : SmartScreen affichera un avertissement. L’installateur tente d’abord de créer un point de restauration (uniquement si la protection du système est activée, au plus un par 24 heures) ; essayez d’abord le programme sur une machine de test ou virtuelle.
 >
 > **Téléchargez-le uniquement depuis [GitHub Releases](https://github.com/Lemxy/WinRust/releases).** WinRust n’a pas de site Web : `winrust.com` ne nous appartient pas.
 
@@ -52,7 +45,7 @@
 </tr>
 <tr>
 <td width="33%" valign="top">↩️ <b>Réversible</b><br>Chaque valeur est sauvegardée avant modification et restaurée à la désinstallation. Un bouton suffit à tout supprimer.</td>
-<td width="33%" valign="top">🎨 <b>À votre goût</b><br>Huit styles (Rubis, Terminal, Dock flottant, Windows 98 et plus), couleurs au choix, barre sur n’importe quel bord, English, Русский, 日本語 ou Português.</td>
+<td width="33%" valign="top">🎨 <b>À votre goût</b><br>Huit styles (Rubis, Terminal, Dock flottant, Windows 98 et plus), couleurs au choix, barre sur n’importe quel bord, 12 langues.</td>
 <td width="33%" valign="top">💬 <b>Ensemble</b><br>Aide, idées et configurations en anglais et en russe sur <a href="https://discord.gg/5H4r7kBsxP">Discord</a>.</td>
 </tr>
 </table>
@@ -85,7 +78,7 @@ Si l’UAC demande le mot de passe **d’un autre administrateur**, les paramèt
 
 **Mise à jour manuelle :** téléchargez le nouveau `WinRust.exe` depuis la page des versions, exécutez-le en tant qu’administrateur et cliquez sur **Update** dans la carte Express (les composants installés sont réinstallés et ceux qui manquent sont ajoutés), ou choisissez Custom. Un `rust-explorer` déjà présent reste coché. Vos paramètres et les valeurs Windows d’origine sauvegardées sont conservés.
 
-L’installateur est en anglais. Le menu déroulant de langue se trouve dans son coin : English, Русский, 日本語, Português (Brasil), 简体中文, Čeština, Español, Deutsch, Français, Türkçe, 繁體中文, 한국어 (un texte non traduit s’affiche en anglais). La même liste se trouve derrière l’engrenage de la barre (**Bar settings → Language**) et sur la page Personnalisation de rust-settings (**Interface language**). Le choix est enregistré dans `%ProgramData%\WinRust\lang.txt` (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`) ; tous les programmes WinRust en cours adoptent la langue en moins d’une seconde, sans redémarrage. Les fenêtres qui construisent certains textes à leur ouverture (menus ou en-têtes de colonnes, par exemple) les affichent dans la nouvelle langue la prochaine fois qu’elles sont ouvertes.
+L’installateur est en anglais. Le menu déroulant de langue se trouve dans son coin : English, Русский, 日本語, Português (Brasil), 简体中文, Čeština, Español, Deutsch, Français, Türkçe, 繁體中文, 한국어 (un texte non traduit s’affiche en anglais). La même liste se trouve derrière l’engrenage de la barre (**Bar settings → Language**) et sur la page Personnalisation de rust-settings (**Interface language**). Le choix est enregistré dans `%ProgramData%\WinRust\lang.txt` (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`, `ko`) ; tous les programmes WinRust en cours adoptent la langue en moins d’une seconde, sans redémarrage. Les fenêtres qui construisent certains textes à leur ouverture (menus ou en-têtes de colonnes, par exemple) les affichent dans la nouvelle langue la prochaine fois qu’elles sont ouvertes.
 
 ## Alertes des antivirus
 
@@ -168,14 +161,14 @@ Mesures ponctuelles sur une machine (Windows 11 IoT Enterprise 10.0.26300, RTX 4
 | Ouverture d’une fenêtre de dossier (rust-explorer, médiane de 5 essais) | 420 ms | 60 ms | **7×** · 86 % plus rapide |
 | Mémoire du shell (topbar + rust-explorer + rs-shell + reshell contre explorer.exe) | 366 Mo | 46 Mo | **8×** · 87 % de moins |
 | Idem avec l’index de recherche (53 Mo) | 366 Mo | 99 Mo | **3,7×** · 73 % de moins |
-| Taille du binaire du gestionnaire de fichiers (ZIP et 7z inclus) | 3 280 Ko | 1 179 Ko | **2,8×** · 64 % plus petit |
-| Taille du binaire du Gestionnaire des tâches | 5 791 Ko | 954 Ko | **6×** · 84 % plus petit |
+| Taille du binaire du gestionnaire de fichiers (ZIP et 7z inclus) | 3 280 Ko | 1 284 Ko | **2,6×** · 61 % plus petit |
+| Taille du binaire du Gestionnaire des tâches | 5 791 Ko | 1 186 Ko | **4,9×** · 80 % plus petit |
 | CPU au repos de la barre (topbar optimisé, % d’un cœur) | 0,00–0,10 % (Explorer) | 0,05–0,10 % | comparable à Explorer |
 | Copie de 5 000 petits fichiers, ~160 Mo (rust-explorer : IFileOperation, moteur d’Explorer, contre son propre copieur) | 16,3 s | 2,3 s | **7×** · 86 % plus rapide |
 | Copie d’un fichier de 1 Go (idem) | 0,58 s | 0,60 s | égalité |
 | Compression des mêmes 5 000 fichiers en ZIP (`Compress-Archive` contre Compress to ZIP de rust-explorer) | 48,4 s | 0,75 s | **64×** · 98 % plus rapide |
 
-En bref : **64–99 % plus rapide ou plus compact dans les tests de taille/vitesse, égalité pour le CPU au repos et la copie d’un gros fichier.** Limites : rs interroge un index MFT préconstruit (53 Mo de mémoire), tandis que `dir` et PowerShell parcourent le disque ; explorer.exe fonctionnait encore avec ses fenêtres pendant le test, le gain mémoire est donc légèrement surestimé ; Windows Search et le Gestionnaire des tâches d’origine n’ont pas été comparés. Les essais de copie et ZIP (`cargo test -p rust-explorer --release bench -- --ignored`) ont été exécutés une seule fois sur des données fraîchement écrites : les deux côtés lisaient donc depuis le cache mémoire ; notre ZIP était un peu plus gros (0,9 Mo contre 0,7 Mo), car chaque fichier est compressé sur son propre cœur.
+En bref : **61–99 % plus rapide ou plus compact dans les tests de taille/vitesse, égalité pour le CPU au repos et la copie d’un gros fichier.** Limites : rs interroge un index MFT préconstruit (53 Mo de mémoire), tandis que `dir` et PowerShell parcourent le disque ; explorer.exe fonctionnait encore avec ses fenêtres pendant le test, le gain mémoire est donc légèrement surestimé ; Windows Search et le Gestionnaire des tâches d’origine n’ont pas été comparés. Les essais de copie et ZIP (`cargo test -p rust-explorer --release bench -- --ignored`) ont été exécutés une seule fois sur des données fraîchement écrites : les deux côtés lisaient donc depuis le cache mémoire ; notre ZIP était un peu plus gros (0,9 Mo contre 0,7 Mo), car chaque fichier est compressé sur son propre cœur.
 
 ### Charge en arrière-plan
 
@@ -205,7 +198,7 @@ src/            l’installateur (plugin-launcher.exe)
   main.rs         table des modules PLUGINS : nom, textes, fonctions install/uninstall, icône
   install/        modifications propres à chaque module et annulation (un fichier par module)
   cli.rs, ui.rs   ligne de commande et fenêtre ; les deux appellent les mêmes fonctions d’installation
-common/         winrust-common : changement de langue (t!/tf! : anglais, russe, japonais, portugais brésilien), styles et palettes UI, analyseur de sortie reg.exe, lecteur MFT NTFS
+common/         winrust-common : changement de langue (t!/tf! : 12 langues), styles et palettes UI, analyseur de sortie reg.exe, lecteur MFT NTFS
 plugins/        sources de chaque module, chacun dans son propre crate
 ReShell/        reshell (raccourcis du bureau, filet de sécurité de topbar), livré avec topbar
 payload.txt     exécutables intégrés à l’installateur et emplacement de sortie de compilation
@@ -215,10 +208,10 @@ scripts/        compilation, mise à jour, publication
 Tout est dans un espace de travail Cargo (un `Cargo.lock`, tous les exécutables dans `target\release`). `plugins/rust-search` et `plugins/chrome-rs` se compilent séparément car ils ont besoin de `panic = "unwind"` (voir `Cargo.toml`).
 
 ### Ajouter une langue
-` t!("русский", "english", ja: "日本語", pt: "português", zh: "中文")` et `tf!(…)` renvoient chaque texte dans la langue active (sans `ja:`/`pt:`/`zh:`, ces langues affichent la version anglaise). Les langues sont définies par l’énumération `Lang` dans `common/src/lib.rs`.
+`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어")` et `tf!(…)` renvoient chaque texte dans la langue active. Le russe et l’anglais sont obligatoires ; les autres sont facultatives (`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`) et, à défaut, l’anglais s’affiche. Les langues sont définies par l’énumération `Lang` dans `common/src/lib.rs`.
 
 ### Compilation
-Nécessite Windows x64, Rust stable (1.85+) et la chaîne d’outils MSVC.
+Nécessite Windows x64, Rust stable (1.88+) et la chaîne d’outils MSVC.
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 ```
@@ -230,6 +223,7 @@ Résultat : `target\release\plugin-launcher.exe`, avec tous les modules intégr�
 | `build-plugins.ps1` | modules seulement → `payload\` (sans reconstruire l’installateur) |
 | `update-plugin.ps1 <plugin>` | recompile et réinstalle un module installé sans reconstruire l’installateur (demande les droits admin via UAC) |
 | `user-mode.ps1`, `dev-update.ps1` | mode développeur : exécuter topbar, rust-explorer, rs-shell et reshell depuis `%LOCALAPPDATA%` au-dessus d’Explorer, les remplacer sans droits admin |
+| `check.ps1` | clippy et tests des trois projets ; notes pour les agents de code dans [AGENTS.md](AGENTS.md) |
 | `bench.ps1` | benchmark de recherche et du Gestionnaire des tâches |
 | `publish.ps1`, `release.ps1` | commit et push ; publication GitHub contenant `WinRust.exe` |
 

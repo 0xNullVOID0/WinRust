@@ -31,7 +31,7 @@
 ![Ruby 테마의 WinRust 작업 표시줄과 설정 메뉴](docs/screenshots/taskbar.webp)
 
 > [!WARNING]
-> **먼저 확인하세요.** WinRust는 Windows Search를 끄고 작업 표시줄을 숨기며, 파일 탐색기를 셸에서 제외할 수 있습니다. 실행 파일은 코드 서명되지 않아 SmartScreen 경고가 표시될 수 있습니다. 설치 전에 복원 지점을 만들지만, 먼저 테스트용 PC나 가상 머신에서 사용해 보세요.
+> **먼저 확인하세요.** WinRust는 Windows Search를 끄고 작업 표시줄을 숨기며, 파일 탐색기를 셸에서 제외할 수 있습니다. 실행 파일은 코드 서명되지 않아 SmartScreen 경고가 표시될 수 있습니다. 설치 프로그램은 먼저 복원 지점 생성을 시도하지만(시스템 보호가 켜져 있을 때만, 24시간에 최대 한 번), 먼저 테스트용 PC나 가상 머신에서 사용해 보세요.
 >
 > **[GitHub Releases](https://github.com/Lemxy/WinRust/releases)에서만 다운로드하세요.** WinRust 공식 웹사이트는 없습니다. `winrust.com`은 공식 사이트가 아닙니다.
 
@@ -76,7 +76,7 @@ UAC에서 **다른 관리자 계정**의 암호를 입력하더라도 시작 프
 
 **수동 업데이트:** 릴리스 페이지에서 새 `WinRust.exe`를 다운로드해 관리자 권한으로 실행한 뒤 Express 카드에서 **Update**를 누르거나 Custom을 사용하세요. Update는 설치된 구성 요소를 다시 설치하고 누락된 구성 요소를 추가합니다. 기존 `rust-explorer`는 업데이트 시 선택된 상태로 유지됩니다. 설정과 저장된 Windows 원래 값은 유지됩니다.
 
-설치 프로그램의 화면 모서리에서 언어를 선택할 수 있습니다. 영어, 러시아어, 일본어, 브라질 포르투갈어, 중국어 간체, 체코어, 한국어를 지원합니다. 한국어 번역이 없는 문자열은 영어로 표시됩니다. 작업 표시줄의 톱니바퀴(**Bar settings → Language**)와 rust-settings의 개인 설정(**Interface language**)에서도 언어를 바꿀 수 있습니다. 선택한 언어는 `%ProgramData%\WinRust\lang.txt`에 저장됩니다 (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `ko`). 실행 중인 WinRust 프로그램은 재시작 없이 1초 이내에 언어를 전환합니다. 메뉴나 열 제목처럼 창을 열 때 만들어지는 일부 텍스트는 해당 창을 다시 열어야 반영됩니다.
+설치 프로그램의 화면 모서리에서 언어를 선택할 수 있습니다. 영어, 러시아어, 일본어, 브라질 포르투갈어, 중국어 간체, 체코어, 스페인어, 독일어, 프랑스어, 터키어, 중국어 번체, 한국어를 지원합니다. 한국어 번역이 없는 문자열은 영어로 표시됩니다. 작업 표시줄의 톱니바퀴(**Bar settings → Language**)와 rust-settings의 개인 설정(**Interface language**)에서도 언어를 바꿀 수 있습니다. 선택한 언어는 `%ProgramData%\WinRust\lang.txt`에 저장됩니다 (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`, `ko`). 실행 중인 WinRust 프로그램은 재시작 없이 1초 이내에 언어를 전환합니다. 메뉴나 열 제목처럼 창을 열 때 만들어지는 일부 텍스트는 해당 창을 다시 열어야 반영됩니다.
 
 ## 백신 경고
 
@@ -150,14 +150,14 @@ UAC에서 **다른 관리자 계정**의 암호를 입력하더라도 시작 프
 | 폴더 창 열기 (rust-explorer, 5회 측정 중앙값) | 420ms | 60ms | **7배** · 86% 빠름 |
 | 셸 메모리 (topbar + rust-explorer + rs-shell + reshell과 explorer.exe 비교) | 366MB | 46MB | **8배** · 87% 적음 |
 | 검색 인덱스 포함 (53MB) | 366MB | 99MB | **3.7배** · 73% 적음 |
-| 파일 관리자 실행 파일 크기 (ZIP/7z 포함) | 3,280KB | 1,179KB | **2.8배** · 64% 작음 |
-| 작업 관리자 실행 파일 크기 | 5,791KB | 954KB | **6배** · 84% 작음 |
+| 파일 관리자 실행 파일 크기 (ZIP/7z 포함) | 3,280KB | 1,284KB | **2.6배** · 61% 작음 |
+| 작업 관리자 실행 파일 크기 | 5,791KB | 1,186KB | **4.9배** · 80% 작음 |
 | 작업 표시줄 유휴 CPU (코어 하나 기준) | 0.00–0.10% (explorer) | 0.05–0.10% | 비슷함 |
 | 작은 파일 5,000개, 약 160MB 복사 (rust-explorer의 IFileOperation과 자체 복사 비교) | 16.3초 | 2.3초 | **7배** · 86% 빠름 |
 | 1GB 파일 하나 복사 | 0.58초 | 0.60초 | 비슷함 |
 | 같은 5,000개 파일을 ZIP으로 압축 (`Compress-Archive`와 rust-explorer 비교) | 48.4초 | 0.75초 | **64배** · 98% 빠름 |
 
-요약: 크기/속도 테스트에서는 **64–99% 빠르거나 작고**, 유휴 CPU와 대용량 파일 하나 복사 성능은 비슷합니다. 주의할 점: rs는 미리 만들어 둔 MFT 인덱스를 검색하므로 메모리 53MB를 사용합니다. 반면 `dir`와 PowerShell은 디스크를 처음부터 순회합니다. 측정 중 explorer.exe 창이 열려 있어 메모리 절감 폭이 다소 크게 보일 수 있습니다. Windows Search 및 기본 작업 관리자와는 비교하지 않았습니다. 복사 및 ZIP 테스트(`cargo test -p rust-explorer --release bench -- --ignored`)는 방금 기록한 데이터를 대상으로 한 번만 실행해 양쪽 모두 메모리 캐시에서 읽었습니다. 파일마다 별도 코어에서 압축하므로 WinRust ZIP은 약간 더 컸습니다(0.9MB 대 0.7MB).
+요약: 크기/속도 테스트에서는 **61–99% 빠르거나 작고**, 유휴 CPU와 대용량 파일 하나 복사 성능은 비슷합니다. 주의할 점: rs는 미리 만들어 둔 MFT 인덱스를 검색하므로 메모리 53MB를 사용합니다. 반면 `dir`와 PowerShell은 디스크를 처음부터 순회합니다. 측정 중 explorer.exe 창이 열려 있어 메모리 절감 폭이 다소 크게 보일 수 있습니다. Windows Search 및 기본 작업 관리자와는 비교하지 않았습니다. 복사 및 ZIP 테스트(`cargo test -p rust-explorer --release bench -- --ignored`)는 방금 기록한 데이터를 대상으로 한 번만 실행해 양쪽 모두 메모리 캐시에서 읽었습니다. 파일마다 별도 코어에서 압축하므로 WinRust ZIP은 약간 더 컸습니다(0.9MB 대 0.7MB).
 
 ### 백그라운드 부하
 
@@ -193,7 +193,7 @@ src/            설치 프로그램 (plugin-launcher.exe)
   main.rs         플러그인 표 PLUGINS: 이름, 문구, 설치/제거 함수, 아이콘
   install/        각 플러그인이 변경하는 항목과 복구 방법 (플러그인별 파일)
   cli.rs, ui.rs   같은 설치 함수를 호출하는 명령줄과 창 UI
-common/         winrust-common: 언어 전환(t!/tf!: 영어, 러시아어, 일본어, 브라질 포르투갈어, 중국어, 체코어, 한국어), UI 스타일/팔레트, reg.exe 출력 파서, NTFS MFT 리더
+common/         winrust-common: 언어 전환(t!/tf!: 12개 언어), UI 스타일/팔레트, reg.exe 출력 파서, NTFS MFT 리더
 plugins/        각 플러그인의 소스, 플러그인마다 별도 크레이트
 ReShell/        reshell (바탕 화면 단축키, topbar 안전장치), topbar와 함께 제공
 payload.txt     설치 프로그램에 포함할 실행 파일 및 빌드 결과 경로
@@ -203,10 +203,10 @@ scripts/        빌드, 업데이트, 릴리스 스크립트
 하나의 Cargo 워크스페이스입니다 (`Cargo.lock` 하나, 모든 exe는 `target\release`에 생성). `plugins/rust-search`와 `plugins/chrome-rs`는 `panic = "unwind"`가 필요해 별도로 빌드합니다 (`Cargo.toml` 참고).
 
 ### 언어 추가
-`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어")`와 `tf!(…)`는 현재 언어에 맞는 문구를 반환합니다. 해당 언어의 번역을 지정하지 않으면 영어 문구를 표시합니다. 언어 목록은 `common/src/lib.rs`의 `Lang` enum에 있습니다.
+`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어")`와 `tf!(…)`는 현재 언어에 맞는 문구를 반환합니다. 러시아어와 영어는 필수이고 나머지는 선택 사항이며(`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`), 없으면 영어 문구를 표시합니다. 언어 목록은 `common/src/lib.rs`의 `Lang` enum에 있습니다.
 
 ### 빌드
-Windows x64와 MSVC 도구체인이 포함된 Rust stable(1.85 이상)이 필요합니다.
+Windows x64와 MSVC 도구체인이 포함된 Rust stable(1.88 이상)이 필요합니다.
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 ```
@@ -218,6 +218,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 | `build-plugins.ps1` | 플러그인만 빌드해 `payload\`에 복사 (설치 프로그램은 다시 빌드하지 않음) |
 | `update-plugin.ps1 <plugin>` | 설치 프로그램을 다시 빌드하지 않고 설치된 플러그인 하나를 빌드/재설치 (UAC 관리자 권한 요청) |
 | `user-mode.ps1`, `dev-update.ps1` | 개발자 모드: Explorer 위에서 `%LOCALAPPDATA%`의 topbar, rust-explorer, rs-shell, reshell 실행 및 관리자 권한 없이 교체 |
+| `check.ps1` | 세 프로젝트의 clippy와 테스트. 코딩 에이전트용 안내는 [AGENTS.md](AGENTS.md) |
 | `bench.ps1` | 검색 및 작업 관리자 벤치마크 |
 | `publish.ps1`, `release.ps1` | 변경사항 커밋 및 push, `WinRust.exe`가 포함된 GitHub 릴리스 생성 |
 

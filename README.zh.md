@@ -31,7 +31,7 @@
 <p align="center"><img src="assets/th.jpg" alt="WinRust" width="480"></p>
 
 > [!WARNING]
-> **请先读这里。** WinRust 会关闭 Windows 搜索、隐藏任务栏，还可以把资源管理器当作外壳关掉。exe 没有代码签名，SmartScreen 会报警。安装前会创建还原点，但仍建议先在一台备用机器或虚拟机里试。
+> **请先读这里。** WinRust 会关闭 Windows 搜索、隐藏任务栏，还可以把资源管理器当作外壳关掉。exe 没有代码签名，SmartScreen 会报警。安装程序会先尝试创建还原点（仅在开启“系统保护”时有效，且 24 小时内最多一个），所以仍建议先在一台备用机器或虚拟机里试。
 >
 > **请只从 [GitHub Releases](https://github.com/Lemxy/WinRust/releases) 下载。** WinRust 没有官方网站：`winrust.com` 与本项目无关。
 
@@ -51,7 +51,7 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 
 **手动更新：** 从 releases 页面下载新的 `WinRust.exe`，以管理员身份运行，选要更新或安装的组件。更新时已安装的 `rust-explorer` 默认保持勾选。你的设置和保存下来的 Windows 原值都会保留。
 
-安装程序打开时是英文。右上角是语言下拉框（English、Русский、日本語、Português (Brasil)、简体中文、Čeština、Español、Deutsch、Français、Türkçe、繁體中文（没有译文的文本显示英文）），任务栏的齿轮里也有同一份列表（**任务栏设置 → 语言**），rust-settings 的「个性化」页里同样可以切换（**界面语言**）。选择保存在 `%ProgramData%\WinRust\lang.txt`（`en`、`ru`、`ja`、`pt`、`zh`、`cs`、`es`、`de`、`fr`、`tr`、`zh-TW`）：所有正在运行的 WinRust 程序都会在一秒内切换，无需重启（窗口打开时生成的部分文字，比如菜单或列标题，会在下次打开时换成新语言）。
+安装程序打开时是英文。右上角是语言下拉框（English、Русский、日本語、Português (Brasil)、简体中文、Čeština、Español、Deutsch、Français、Türkçe、繁體中文（没有译文的文本显示英文）），任务栏的齿轮里也有同一份列表（**任务栏设置 → 语言**），rust-settings 的「个性化」页里同样可以切换（**界面语言**）。选择保存在 `%ProgramData%\WinRust\lang.txt`（`en`、`ru`、`ja`、`pt`、`zh`、`cs`、`es`、`de`、`fr`、`tr`、`zh-TW`、`ko`）：所有正在运行的 WinRust 程序都会在一秒内切换，无需重启（窗口打开时生成的部分文字，比如菜单或列标题，会在下次打开时换成新语言）。
 
 ## 杀毒软件报毒
 
@@ -129,25 +129,18 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 | 打开一个文件夹窗口（rust-explorer，5 次的中位数） | 420 ms | 60 ms | **7×** · 快 86% |
 | 外壳内存（topbar + rust-explorer + rs-shell + reshell vs explorer.exe） | 366 MB | 46 MB | **8×** · 少 87% |
 | 同上，再加上搜索索引（53 MB） | 366 MB | 99 MB | **3.7×** · 少 73% |
-| 文件管理器二进制大小（现在内含 ZIP 和 7z） | 3,280 KB | 1,179 KB | **2.8×** · 小 64% |
-| 任务管理器二进制大小 | 5,791 KB | 954 KB | **6×** · 小 84% |
+| 文件管理器二进制大小（现在内含 ZIP 和 7z） | 3,280 KB | 1,284 KB | **2.6×** · 小 61% |
+| 任务管理器二进制大小 | 5,791 KB | 1,186 KB | **4.9×** · 小 80% |
 | 栏的闲置 CPU（优化后的 topbar，单核百分比） | 0.00–0.10%（explorer） | 0.05–0.10% | 与资源管理器相当 |
 | 复制 5,000 个小文件，约 160 MB（rust-explorer：IFileOperation，即资源管理器的引擎，vs 它自带的复制引擎） | 16.3 s | 2.3 s | **7×** · 快 86% |
 | 复制一个 1 GB 的文件（同上） | 0.58 s | 0.60 s | 持平 |
 | 把同样的 5,000 个文件打成 ZIP（`Compress-Archive` vs rust-explorer 的压缩为 ZIP） | 48.4 s | 0.75 s | **64×** · 快 98% |
 
-一句话：**在大小/速度测试里快或小 64–99%，在闲置 CPU 和复制单个大文件上与资源管理器持平。** 需要注意：rs 搜索的是一份现成的 MFT 索引（为此占用 53 MB 内存），而 `dir` 和 PowerShell 要从头遍历磁盘；测试时 explorer.exe 还开着窗口在运行，所以内存上的优势被略微夸大了；没有与 Windows 搜索和系统自带的任务管理器对比。复制和 ZIP 测试（`cargo test -p rust-explorer --release bench -- --ignored`）是对刚写入的数据各跑一次，两边都从内存缓存里读；我们的 ZIP 略大（0.9 MB vs 0.7 MB），因为每个文件都在自己的核心上单独压缩。
+一句话：**在大小/速度测试里快或小 61–99%，在闲置 CPU 和复制单个大文件上与资源管理器持平。** 需要注意：rs 搜索的是一份现成的 MFT 索引（为此占用 53 MB 内存），而 `dir` 和 PowerShell 要从头遍历磁盘；测试时 explorer.exe 还开着窗口在运行，所以内存上的优势被略微夸大了；没有与 Windows 搜索和系统自带的任务管理器对比。复制和 ZIP 测试（`cargo test -p rust-explorer --release bench -- --ignored`）是对刚写入的数据各跑一次，两边都从内存缓存里读；我们的 ZIP 略大（0.9 MB vs 0.7 MB），因为每个文件都在自己的核心上单独压缩。
 
 ## 截图
 
 **任务栏**
-
-<p align="center">
-  <a href="https://github.com/Lemxy/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/Lemxy/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
-  <a href="https://github.com/Lemxy/WinRust/releases"><img src="https://img.shields.io/github/downloads/Lemxy/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
-  <a href="https://github.com/Lemxy/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Lemxy/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
-  <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
-</p>
 
 ![桌面上的任务栏](docs/screenshots/taskbar.webp)
 ![任务栏菜单](docs/screenshots/taskbar-menu.png)
@@ -178,7 +171,7 @@ src/            安装程序（plugin-launcher.exe）
   main.rs         插件表 PLUGINS：名字、文案、安装/卸载函数对、图标
   install/        每个插件改了什么、怎么撤销（一个插件一个文件）
   cli.rs, ui.rs   命令行和窗口；两者调用同一批安装函数
-common/         winrust-common：语言切换（t!/tf!: 英文、俄文、日文、巴西葡萄牙文、简体中文）、UI 样式和配色、reg.exe 输出解析、NTFS MFT 读取
+common/         winrust-common：语言切换（t!/tf!: 12 种语言）、UI 样式和配色、reg.exe 输出解析、NTFS MFT 读取
 plugins/        所有插件的源码，每个都是独立的 crate
 ReShell/        reshell（桌面快捷键、topbar 的安全网），随 topbar 一起装
 payload.txt     内嵌进安装程序的 exe，以及构建产物放哪里
@@ -188,10 +181,10 @@ scripts/        构建、更新、发布
 全部是一个 cargo workspace（一份 `Cargo.lock`，所有 exe 都在 `target\release`）。`plugins/rust-search` 和 `plugins/chrome-rs` 单独构建，因为它们需要 `panic = "unwind"`（见 `Cargo.toml`）。
 
 ### 添加一种语言
-`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文")` 和 `tf!(…)` 会返回当前语言的文本（不写 `ja:`/`pt:`/`zh:` 时，这几种语言显示英文）。语言列表就是 `common/src/lib.rs` 里的 `Lang`。
+`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어")` 和 `tf!(…)` 会返回当前语言的文本。俄文和英文必填，其余可选（`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`），缺省时显示英文。语言列表就是 `common/src/lib.rs` 里的 `Lang`。
 
 ### 构建
-需要 Windows x64、Rust stable（1.85+）和 MSVC 工具链。
+需要 Windows x64、Rust stable（1.88+）和 MSVC 工具链。
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 ```
@@ -203,6 +196,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 | `build-plugins.ps1` | 只构建插件 → `payload\`（不重建安装程序） |
 | `update-plugin.ps1 <plugin>` | 不重建安装程序，直接重编译并重装某个已安装的插件（会通过 UAC 请求管理员） |
 | `user-mode.ps1`、`dev-update.ps1` | 开发者模式：从 `%LOCALAPPDATA%` 在资源管理器之上运行 topbar、rust-explorer、rs-shell 和 reshell，不用管理员就能替换它们 |
+| `check.ps1` | 三个项目的 clippy 和测试；给编程代理的说明见 [AGENTS.md](AGENTS.md) |
 | `bench.ps1` | 搜索和任务管理器的基准测试 |
 | `publish.ps1`、`release.ps1` | 提交并推送；带 `WinRust.exe` 的 GitHub 发布 |
 

@@ -31,7 +31,7 @@
 <p align="center"><img src="assets/th.jpg" alt="WinRust" width="480"></p>
 
 > [!WARNING]
-> **最初にお読みください。** WinRust は Windows 検索を無効にし、タスクバーを隠し、シェルとしてのエクスプローラーを無効にすることもできます。exe にはコード署名がないため、SmartScreen が警告を表示します。インストール前に復元ポイントが作成されますが、まず予備のマシンか VM で試してください。
+> **最初にお読みください。** WinRust は Windows 検索を無効にし、タスクバーを隠し、シェルとしてのエクスプローラーを無効にすることもできます。exe にはコード署名がないため、SmartScreen が警告を表示します。インストーラーは先に復元ポイントの作成を試みます (システムの保護が有効な場合のみ、24 時間に 1 回まで)。まず予備のマシンか VM で試してください。
 >
 > **ダウンロードは [GitHub Releases](https://github.com/Lemxy/WinRust/releases) からのみ。** WinRust に公式サイトはありません。`winrust.com` は当プロジェクトとは無関係です。
 
@@ -51,7 +51,7 @@ UAC が**別の管理者**のパスワードを求めた場合でも、ユーザ
 
 **手動更新:** リリース ページから新しい `WinRust.exe` をダウンロードし、管理者として実行して、更新またはインストールするコンポーネントを選びます。既存の `rust-explorer` は、更新時には既定で選択されたままになります。設定と、保存された Windows の元の値は保持されます。
 
-インストーラーは英語で表示されます。右上の言語ドロップダウン (English、Русский、日本語、Português (Brasil)、简体中文、Čeština、Español、Deutsch、Français、Türkçe、繁體中文 (訳のない文は英語))、バーの歯車 (**バーの設定 → 言語**)、rust-settings の **個人用設定** ページ (**表示言語**) のどれからでも切り替えられます。選択は `%ProgramData%\WinRust\lang.txt` (`en`、`ru`、`ja`、`pt`、`zh`、`cs`、`es`、`de`、`fr`、`tr`、`zh-TW`) に保存され、実行中のすべての WinRust プログラムが 1 秒以内に切り替わり、再起動は不要です (メニューや列見出しなど、開いたときに作られるテキストは、次に開いたときに新しい言語になります)。
+インストーラーは英語で表示されます。右上の言語ドロップダウン (English、Русский、日本語、Português (Brasil)、简体中文、Čeština、Español、Deutsch、Français、Türkçe、繁體中文 (訳のない文は英語))、バーの歯車 (**バーの設定 → 言語**)、rust-settings の **個人用設定** ページ (**表示言語**) のどれからでも切り替えられます。選択は `%ProgramData%\WinRust\lang.txt` (`en`、`ru`、`ja`、`pt`、`zh`、`cs`、`es`、`de`、`fr`、`tr`、`zh-TW`、`ko`) に保存され、実行中のすべての WinRust プログラムが 1 秒以内に切り替わり、再起動は不要です (メニューや列見出しなど、開いたときに作られるテキストは、次に開いたときに新しい言語になります)。
 
 ## ウイルス対策ソフトの警告
 
@@ -131,14 +131,14 @@ Alt+Tab とタスクバーのプレビュー背景を半透明にするには、
 | フォルダー ウィンドウを開く (rust-explorer、5 回の中央値) | 420 ms | 60 ms | **7×** · 86% 高速 |
 | シェルのメモリ (topbar + rust-explorer + rs-shell + reshell vs explorer.exe) | 366 MB | 46 MB | **8×** · 87% 削減 |
 | 同じく検索インデックス (53 MB) を含む | 366 MB | 99 MB | **3.7×** · 73% 削減 |
-| ファイル マネージャーのバイナリ サイズ (ZIP と 7z を内蔵) | 3,280 KB | 1,179 KB | **2.8×** · 64% 縮小 |
-| タスク マネージャーのバイナリ サイズ | 5,791 KB | 954 KB | **6×** · 84% 縮小 |
+| ファイル マネージャーのバイナリ サイズ (ZIP と 7z を内蔵) | 3,280 KB | 1,284 KB | **2.6×** · 61% 縮小 |
+| タスク マネージャーのバイナリ サイズ | 5,791 KB | 1,186 KB | **4.9×** · 80% 縮小 |
 | バーのアイドル時 CPU (最適化後の topbar、1 コアに対する %) | 0.00–0.10% (explorer) | 0.05–0.10% | Explorer と同等 |
 | 小さなファイル 5,000 個、約 160 MB のコピー (rust-explorer: IFileOperation、Explorer のエンジン vs 独自のコピー機能) | 16.3 秒 | 2.3 秒 | **7×** · 86% 高速 |
 | 1 GB のファイル 1 個のコピー (同上) | 0.58 秒 | 0.60 秒 | 同等 |
 | 同じ 5,000 ファイルを ZIP に圧縮 (`Compress-Archive` vs rust-explorer の ZIP に圧縮) | 48.4 秒 | 0.75 秒 | **64×** · 98% 高速 |
 
-要約: **サイズ/速度のテストでは 64～99% の高速化または縮小。アイドル時の CPU と大きなファイル 1 個のコピーでは同等です。** 注意点: rs は用意された MFT インデックスを検索する (そのために 53 MB のメモリを使う) のに対し、`dir` と PowerShell はディスクをゼロから走査します。テスト中も explorer.exe はウィンドウを開いたまま動作していたため、メモリの削減効果はやや過大です。Windows 検索と標準のタスク マネージャーは比較していません。コピーと ZIP の測定 (`cargo test -p rust-explorer --release bench -- --ignored`) は、書き込んだばかりのデータに対する単発の実行で、どちらもメモリ キャッシュから読み込んでいます。ZIP は各ファイルを別々のコアで圧縮するため、こちらのほうがやや大きくなりました (0.9 MB 対 0.7 MB)。
+要約: **サイズ/速度のテストでは 61～99% の高速化または縮小。アイドル時の CPU と大きなファイル 1 個のコピーでは同等です。** 注意点: rs は用意された MFT インデックスを検索する (そのために 53 MB のメモリを使う) のに対し、`dir` と PowerShell はディスクをゼロから走査します。テスト中も explorer.exe はウィンドウを開いたまま動作していたため、メモリの削減効果はやや過大です。Windows 検索と標準のタスク マネージャーは比較していません。コピーと ZIP の測定 (`cargo test -p rust-explorer --release bench -- --ignored`) は、書き込んだばかりのデータに対する単発の実行で、どちらもメモリ キャッシュから読み込んでいます。ZIP は各ファイルを別々のコアで圧縮するため、こちらのほうがやや大きくなりました (0.9 MB 対 0.7 MB)。
 
 ### バックグラウンド負荷
 
@@ -156,13 +156,6 @@ Alt+Tab とタスクバーのプレビュー背景を半透明にするには、
 ## スクリーンショット
 
 **タスクバー**
-
-<p align="center">
-  <a href="https://github.com/Lemxy/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/Lemxy/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
-  <a href="https://github.com/Lemxy/WinRust/releases"><img src="https://img.shields.io/github/downloads/Lemxy/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
-  <a href="https://github.com/Lemxy/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Lemxy/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
-  <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
-</p>
 
 ![デスクトップ上のタスクバー](docs/screenshots/taskbar.webp)
 
@@ -191,7 +184,7 @@ src/            インストーラー (plugin-launcher.exe)
   main.rs         プラグイン テーブル PLUGINS: 名前、テキスト、インストール/アンインストールの組、アイコン
   install/        各プラグインが何を変更し、どう元に戻すか (プラグインごとに 1 ファイル)
   cli.rs, ui.rs   コマンド ラインとウィンドウ。どちらも同じインストール関数を呼びます
-common/         winrust-common: 言語切り替え (t!/tf!: 英語、ロシア語、日本語、ブラジル ポルトガル語、簡体字中国語)、UI スタイルとパレット、reg.exe 出力のパーサー、NTFS MFT リーダー
+common/         winrust-common: 言語切り替え (t!/tf!: 12 言語)、UI スタイルとパレット、reg.exe 出力のパーサー、NTFS MFT リーダー
 plugins/        各プラグインのソース (それぞれ独立したクレート)
 ReShell/        reshell (デスクトップのホットキー、topbar のセーフティ ネット)。topbar に同梱
 payload.txt     インストーラーに埋め込まれる exe と、ビルドがそれらを置く場所
@@ -201,10 +194,10 @@ scripts/        ビルド、更新、リリース
 すべて 1 つの cargo ワークスペースです (`Cargo.lock` は 1 つ、すべての exe は `target\release`)。`plugins/rust-search` と `plugins/chrome-rs` は `panic = "unwind"` が必要なため別々にビルドします (`Cargo.toml` を参照)。
 
 ### 言語の追加
-`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文")` と `tf!(…)` が各テキストを現在の言語で返します (`ja:`/`pt:`/`zh:` を省略するとそれらの言語では英語が表示されます)。言語は `common/src/lib.rs` の `Lang` です。
+`t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어")` と `tf!(…)` は各テキストを現在の言語で返します。ロシア語と英語は必須で、他は任意です (`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`)。省略した言語では英語が表示されます。言語は `common/src/lib.rs` の `Lang` です。
 
 ### ビルド
-Windows x64、Rust stable (1.85+) の MSVC ツールチェーンが必要です。
+Windows x64、Rust stable (1.88+) の MSVC ツールチェーンが必要です。
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 ```
@@ -216,6 +209,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 | `build-plugins.ps1` | プラグインのみ → `payload\` (インストーラーは再ビルドしない) |
 | `update-plugin.ps1 <plugin>` | インストーラーを再ビルドせずに、インストール済みのプラグイン 1 つを再ビルドして再インストール (UAC で管理者権限を要求) |
 | `user-mode.ps1`、`dev-update.ps1` | 開発者モード: topbar、rust-explorer、rs-shell、reshell を Explorer の上で `%LOCALAPPDATA%` から実行し、管理者権限なしで入れ替え |
+| `check.ps1` | 3 つのプロジェクトの clippy とテスト。コーディング エージェント向けのメモは [AGENTS.md](AGENTS.md) |
 | `bench.ps1` | 検索とタスク マネージャーのベンチマーク |
 | `publish.ps1`、`release.ps1` | コミットと push。`WinRust.exe` 付きの GitHub リリース |
 
