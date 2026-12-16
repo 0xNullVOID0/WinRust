@@ -271,9 +271,15 @@ unsafe extern "system" {
 
 
 /// Тёмная/светлая рамка и заголовок окна.
-pub fn set_dark_titlebar(h: winapi::shared::windef::HWND, dark: bool) {
-    let v = dark as i32;
-    unsafe { DwmSetWindowAttribute(h, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &v as *const i32 as *const _, 4) };
+pub fn set_titlebar(h: winapi::shared::windef::HWND, th: crate::ui::Theme) {
+    // Windows 10 keeps the dark/light fallback when the Windows 11 colour attributes are unsupported.
+    for (attr, value) in [
+        (20, th.dark as u32), // DWMWA_USE_IMMERSIVE_DARK_MODE
+        (35, th.bg.c()),      // DWMWA_CAPTION_COLOR
+        (36, th.text.c()),    // DWMWA_TEXT_COLOR
+    ] {
+        unsafe { DwmSetWindowAttribute(h, attr, std::ptr::from_ref(&value).cast(), 4) };
+    }
 }
 
 /// Заголовки видимых окон верхнего уровня по PID (без окон-владельцев и без пустых заголовков).

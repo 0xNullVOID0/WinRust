@@ -898,6 +898,8 @@ impl App {
     }
 
     pub fn on_timer(&self) {
+        // Elevated windows can miss appearance broadcasts from unelevated settings apps.
+        self.refresh_system_theme();
         let every = if self.hidden() { 4900 } else { 900 };
         if self.last_tick.get().elapsed() >= Duration::from_millis(every) {
             self.last_tick.set(Instant::now());
@@ -1391,6 +1393,17 @@ impl App {
     }
 
     // ================= окно, тема, настройки =================
+    pub fn refresh_system_theme(&self) {
+        // Setting changes can arrive synchronously during another UI operation.
+        let (Ok(data), Ok(ui)) = (self.data.try_borrow(), self.ui.try_borrow_mut()) else { return };
+        let changed = follows_changed_theme(data.cfg.theme, ui.th.dark, sys::system_dark);
+        drop(ui);
+        drop(data);
+        if changed {
+            self.apply_theme();
+        }
+    }
+
     pub fn apply_theme(&self) {
         let dark = {
             let d = self.data.borrow();
@@ -1403,7 +1416,7 @@ impl App {
         let th = theme(dark);
         self.ui.borrow_mut().th = th;
         if let Some(h) = self.win.handle.hwnd() {
-            sys::set_dark_titlebar(h, dark);
+            sys::set_titlebar(h, th);
         }
         unsafe {
             let old = self.edit_brush.replace(winapi::um::wingdi::CreateSolidBrush(th.panel.c()) as isize);
@@ -1413,7 +1426,7 @@ impl App {
         }
         set_menu_theme(dark);
         self.invalidate();
-        if let Some(h) = self.search.handle.hwnd() {
+        for h in [self.search.handle.hwnd(), self.run_input.handle.hwnd()].into_iter().flatten() {
             unsafe { InvalidateRect(h, null(), 1) };
         }
     }
@@ -1436,6 +1449,7 @@ impl App {
     }
 
     pub fn show_window(&self) {
+        self.refresh_system_theme();
         self.win.set_visible(true);
         if let Some(h) = self.win.handle.hwnd() {
             unsafe {
@@ -1546,8 +1560,23 @@ pub fn set_menu_theme(dark: bool) {
     }
 }
 
+fn follows_changed_theme(mode: u8, dark: bool, system_dark: impl FnOnce() -> bool) -> bool {
+    mode == 2 && dark != system_dark()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn theme_changes_only_in_system_mode() {
+        for dark in [true, false] {
+            assert!(super::follows_changed_theme(2, dark, || !dark));
+            assert!(!super::follows_changed_theme(2, dark, || dark));
+            for manual in [0, 1] {
+                assert!(!super::follows_changed_theme(manual, dark, || unreachable!()));
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

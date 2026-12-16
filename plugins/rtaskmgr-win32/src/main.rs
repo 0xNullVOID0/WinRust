@@ -276,6 +276,10 @@ fn main() {
                 a.paint(hwnd);
                 Some(0)
             }
+            WM_SETTINGCHANGE | WM_THEMECHANGED => {
+                a.refresh_system_theme();
+                None
+            }
             WM_ERASEBKGND => Some(1),
             WM_GETMINMAXINFO => unsafe {
                 let mmi = &mut *(l as *mut MINMAXINFO);
