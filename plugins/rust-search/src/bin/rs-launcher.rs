@@ -146,6 +146,7 @@ struct St {
     run_src: Vec<run::Src>, // where each row of `results` comes from, in Run mode
     programs: Vec<String>,  // what Run can start by name (PATH, App Paths): read when Run mode opens
     mods: Vec<winrust_common::mods::Mod>, // the user's mods, re-read on every open
+    pins: Vec<String>,      // results pinned to the top of search (right-click menu), re-read on every open
     mod_keys: Vec<String>,  // command of each registered mod hotkey (hotkey id = MOD_KEY0 + index)
     scripts: Vec<(std::path::PathBuf, std::time::SystemTime, Option<std::sync::Arc<script::Script>>)>, // loaded script mods (None: failed)
     ime: Option<(i32, i32, i32)>, // (caret x, composition y, candidate y) for the TSF fallback, see `place_ime`
@@ -246,8 +247,10 @@ unsafe fn show(h: HWND, run: bool) {
         let w = st(|s| (W as f32 * s.scale) as i32);
         (mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2, mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top) / 5)
     };
+    let pins = winrust_common::search::pins();
     st(|s| {
         s.text.clear();
+        s.pins = pins;
         s.all = false;
         s.run = run;
         // Run mode opens on the recent history; search opens on the recently opened files
@@ -333,9 +336,14 @@ unsafe fn refresh(h: HWND) {
     let mods = st(|s| s.mods.clone());
     let scripts: Vec<_> = st(|s| s.scripts.iter().map(|x| x.2.clone()).collect());
     std::thread::spawn(move || {
-        let mut res = quick::answers(&q, &mods, winrust_common::proc::list);
+        // pinned matches lead ask()'s answer; they go above the calculator, command and mod rows too, so Enter opens them
+        let mut found = ask(&q);
+        let pins = winrust_common::search::pins();
+        let n = found.iter().take_while(|p| winrust_common::search::is_pinned(&pins, p)).count();
+        let mut res: Vec<String> = found.drain(..n).collect();
+        res.extend(quick::answers(&q, &mods, winrust_common::proc::list));
         res.extend(mods_rt::search_rows(&q, &scripts));
-        res.extend(ask(&q));
+        res.extend(found);
         if QUERY_SEQ.load(SeqCst) == seq {
             *ANSWER.lock().unwrap() = Some((seq, res));
             unsafe { PostMessageW(hw as HWND, WM_RESULTS, 0, 0) };
@@ -1081,13 +1089,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
 
 // ---------------------------------------------------------------- right-click actions
 
-// item 3 is "Add to Start" / "Remove from Start" (the label is picked when drawing)
-fn menu_labels() -> [&'static str; 7] {
+// item 3 is "Add to Start" / "Remove from Start", item 4 "Pin to top of search" / "Unpin from search" (labels picked when drawing)
+fn menu_labels() -> [&'static str; 8] {
     [
         winrust_common::t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开", es: "Abrir", de: "Öffnen", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기"),
         winrust_common::t!("Запуск от имени администратора", "Run as administrator", ja: "管理者として実行", pt: "Executar como administrador", zh: "以管理员身份运行", es: "Ejecutar como administrador", de: "Als Administrator ausführen", fr: "Exécuter en tant qu’administrateur", tr: "Yönetici olarak çalıştır", tw: "以系統管理員身分執行", ko: "관리자 권한으로 실행"),
         winrust_common::t!("Показать в папке", "Show in folder", ja: "フォルダーで表示", pt: "Mostrar na pasta", zh: "在文件夹中显示", es: "Mostrar en la carpeta", de: "Im Ordner anzeigen", fr: "Afficher dans le dossier", tr: "Klasörde göster", tw: "在資料夾中顯示", ko: "폴더에서 보기"),
         winrust_common::t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单", es: "Agregar a Inicio", de: "Zu Start hinzufügen", fr: "Ajouter à Démarrer", tr: "Başlat'a ekle", tw: "新增至開始功能表", ko: "시작 메뉴에 추가"),
+        winrust_common::t!("Закрепить вверху поиска", "Pin to top of search", ja: "検索の先頭にピン留め", pt: "Fixar no topo da busca", zh: "在搜索中置顶", es: "Fijar al principio de la búsqueda", de: "In der Suche oben anheften", fr: "Épingler en haut de la recherche", tr: "Aramada en üste sabitle", tw: "在搜尋中置頂", ko: "검색 결과 맨 위에 고정"),
         winrust_common::t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名", es: "Cambiar nombre", de: "Umbenennen", fr: "Renommer", tr: "Yeniden adlandır", tw: "重新命名", ko: "이름 바꾸기"),
         winrust_common::t!("В корзину", "Move to Recycle Bin", ja: "ごみ箱に移動", pt: "Mover para a Lixeira", zh: "移动到回收站", es: "Mover a la Papelera de reciclaje", de: "In den Papierkorb verschieben", fr: "Déplacer vers la Corbeille", tr: "Geri Dönüşüm Kutusu'na taşı", tw: "移至資源回收筒", ko: "휴지통으로 이동"),
         winrust_common::t!("Удалить навсегда и очистить реестр", "Delete forever + clean registry", ja: "完全に削除してレジストリを整理", pt: "Excluir para sempre e limpar o registro", zh: "永久删除并清理注册表", es: "Eliminar para siempre + limpiar el registro", de: "Endgültig löschen + Registrierung bereinigen", fr: "Supprimer définitivement et nettoyer le registre", tr: "Kalıcı sil + kayıt defterini temizle", tw: "永久刪除並清理登錄檔", ko: "영구 삭제 및 레지스트리 정리"),
@@ -1095,7 +1104,7 @@ fn menu_labels() -> [&'static str; 7] {
 }
 
 fn menu_len() -> usize {
-    7
+    8
 }
 
 /// topbar's Start list: one path per line (the same file topbar reads when its Start panel opens).
@@ -1210,8 +1219,18 @@ unsafe fn run_menu(h: HWND, i: usize) {
         }
         2 => open(h, true),
         3 => start_toggle(&p),
-        4 => begin_rename(h, &p),
-        _ => remove(h, &p, i == 6),
+        4 => match winrust_common::search::toggle_pin(&p) {
+            Ok(_) => {
+                let pins = winrust_common::search::pins();
+                st(|s| s.pins = pins);
+                refresh(h); // re-rank now: the pinned row moves to the top (an unpinned one back to its place)
+            }
+            Err(e) => {
+                ask_box(h, &format!("Cannot save the pin:\n{e}"), MB_OK | MB_ICONERROR);
+            }
+        },
+        5 => begin_rename(h, &p),
+        _ => remove(h, &p, i == 7),
     }
 }
 
@@ -1607,6 +1626,7 @@ struct View {
     renaming: bool,
     menu: Option<(i32, i32, usize)>, // left, top, hot item
     menu_pinned: bool, // the menu's file is already in Start: item 3 reads "Remove from Start"
+    menu_search_pinned: bool, // the menu's file is pinned in search: item 4 reads "Unpin from search"
     purge: Option<PView>,
     run: bool,
     recent: bool, // rows are the search history (empty query)
@@ -1885,7 +1905,10 @@ unsafe fn paint(h: HWND) {
         fonts: s.fonts,
         text: s.text.clone(),
         rows: s.results.iter().enumerate().skip(s.top).take(MAX_ROWS).map(|(i, p)| {
-            let (a, b) = if s.run { run_labels(p, s.run_src.get(i).copied()) } else { labels(p) };
+            let (a, mut b) = if s.run { run_labels(p, s.run_src.get(i).copied()) } else { labels(p) };
+            if !s.run && winrust_common::search::is_pinned(&s.pins, p) {
+                b = format!("{}  \u{00B7}  {b}", winrust_common::t!("Закреплено", "Pinned", ja: "ピン留め済み", pt: "Fixado", zh: "已置顶", es: "Fijado", de: "Angeheftet", fr: "Épinglé", tr: "Sabitlendi", tw: "已置頂", ko: "고정됨"));
+            }
             (a, b, s.icons.get(p).copied().unwrap_or(0), quick::split(p).map_or(String::new(), |q| q.2.to_string()))
         }).collect(),
         total: s.results.len(),
@@ -1898,6 +1921,7 @@ unsafe fn paint(h: HWND) {
             (l, t, m.hot)
         }),
         menu_pinned: s.menu.as_ref().is_some_and(|m| start_pinned(&m.path)),
+        menu_search_pinned: s.menu.as_ref().is_some_and(|m| winrust_common::search::is_pinned(&s.pins, &m.path)),
         purge: purge_view(s),
         run: s.run,
         recent: s.recent,
@@ -2057,7 +2081,13 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
         round_rect(g, (l + pad) as f32, (t + pad + hot as i32 * ih) as f32, (mw - 2 * pad) as f32, ih as f32, 7.0 * s, c_menu_hot());
         GdipDeleteGraphics(g);
         for (i, label) in menu_labels().iter().enumerate() {
-            let label = if i == 3 && v.menu_pinned { winrust_common::t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除", es: "Quitar de Inicio", de: "Aus Start entfernen", fr: "Retirer de Démarrer", tr: "Başlat'tan kaldır", tw: "從開始功能表移除") } else { label };
+            let label = if i == 3 && v.menu_pinned {
+                winrust_common::t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除", es: "Quitar de Inicio", de: "Aus Start entfernen", fr: "Retirer de Démarrer", tr: "Başlat'tan kaldır", tw: "從開始功能表移除")
+            } else if i == 4 && v.menu_search_pinned {
+                winrust_common::t!("Открепить в поиске", "Unpin from search", ja: "検索のピン留めを外す", pt: "Desafixar da busca", zh: "取消搜索置顶", es: "Dejar de fijar en la búsqueda", de: "In der Suche lösen", fr: "Désépingler de la recherche", tr: "Aramadaki sabitlemeyi kaldır", tw: "取消搜尋置頂", ko: "검색 고정 해제")
+            } else {
+                label
+            };
             let y0 = t + pad + i as i32 * ih;
             let c = if i == menu_len() - 1 { DANGER } else { c_text() };
             text(dc, v.fonts[F_PATH], c, RECT { left: l + pad + p(12), top: y0, right: l + mw - pad, bottom: y0 + ih }, label, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
