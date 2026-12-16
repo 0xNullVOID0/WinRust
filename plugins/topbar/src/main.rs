@@ -31,6 +31,7 @@ mod file_manager;
 mod quick;
 mod tray;
 mod tray_icon; // the NIF_ICON rule, testable without Windows
+mod link; // the network icon's state: which connection is in use (pure, tested on the host)
 mod status;
 mod run;
 mod shot;
@@ -46,7 +47,7 @@ mod thumbs;
 mod preview_material;
 mod wmi;
 mod grouping; // which windows share one taskbar button
-use {tray::*, status::*, run::*, shot::*, lang::*, settings::*};
+use {tray::*, link::*, status::*, run::*, shot::*, lang::*, settings::*};
 use grouping::{group_key, is_host};
 use windows::{
     Win32::{
@@ -362,6 +363,7 @@ thread_local! {
     static VOL: Cell<(i32, bool)> = const { Cell::new((-1, false)) }; // (percent or -1 = unknown, muted)
     static WIFI: Cell<i32> = const { Cell::new(-1) }; // signal quality 0..100, -1 = not on wifi
     static INET: Cell<bool> = const { Cell::new(true) }; // Windows sees a way to the internet (any adapter)
+    static WIRED: Cell<bool> = const { Cell::new(false) }; // the default route is not Wi-Fi: a cable is in use (#555)
     static TICK: Cell<u32> = const { Cell::new(0) };
     static EP: RefCell<Option<IAudioEndpointVolume>> = const { RefCell::new(None) };
     static TB_MSG: Cell<u32> = const { Cell::new(0) }; // "TaskbarCreated"
@@ -5783,16 +5785,18 @@ mod tests {
     }
     #[test]
     fn network_icon_state() {
-        use super::{INET, Link, WIFI, arcs_lit, net};
-        let at = |q: i32, inet: bool| {
+        use super::{INET, Link, WIFI, WIRED, arcs_lit, net};
+        let at = |q: i32, inet: bool, wired: bool| {
             WIFI.set(q);
             INET.set(inet);
+            WIRED.set(wired);
             net()
         };
-        assert!(at(80, true) == Link::Wifi(80));
-        assert!(at(80, false) == Link::NoInternet(80)); // wifi without a way out: the warning icon
-        assert!(at(-1, true) == Link::Cable);
-        assert!(at(-1, false) == Link::Offline); // nothing at all: the crossed-out wifi icon
+        assert!(at(80, true, false) == Link::Wifi(80));
+        assert!(at(80, false, false) == Link::NoInternet(80)); // wifi without a way out: the warning icon
+        assert!(at(-1, true, false) == Link::Cable);
+        assert!(at(-1, false, false) == Link::Offline); // nothing at all: the crossed-out wifi icon
+        assert!(at(80, true, true) == Link::Cable); // a cable in use outranks connected wifi (#555)
         assert_eq!((arcs_lit(0), arcs_lit(40), arcs_lit(100)), (1, 2, 3));
     }
 
