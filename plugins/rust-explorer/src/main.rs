@@ -420,6 +420,14 @@ const MENU_TERM: u32 = 0x9006;
 const MENU_CODE: u32 = 0x9007;
 const MENU_CMD_ADMIN: u32 = 0x9008;
 const MENU_PS_ADMIN: u32 = 0x9009;
+const MENU_OPEN: u32 = 0x9010;
+const MENU_OPEN_WITH: u32 = 0x9011;
+const MENU_CUT: u32 = 0x9012;
+const MENU_COPY: u32 = 0x9013;
+const MENU_COPY_PATH: u32 = 0x9014;
+const MENU_DELETE: u32 = 0x9015;
+const MENU_PROPERTIES: u32 = 0x9016;
+const MENU_MORE: u32 = 0x9017;
 
 /// True while the window shows the inside of a .zip: read-only, its rows are no files on disk.
 fn in_zip() -> bool { zipx::split_zip(&cur_dir()).is_some() }
@@ -588,7 +596,47 @@ fn open_code(what: &Path) {
     if let Some(exe) = code() { let _ = std::process::Command::new(exe).arg(what).spawn(); }
 }
 
-/// The shell menu for the selection, with our "Compress to ZIP" / "Extract here" on top.
+/// "Copy as path" as Explorer writes it: quoted, one per line.
+fn path_text(paths: &[PathBuf]) -> String {
+    paths.iter().map(|p| format!("\"{}\"", p.display())).collect::<Vec<_>>().join("\r\n")
+}
+
+/// The short menu for the selection: WinRust's own, so it shows at once. `extra` = the items the long menu has on top,
+/// their labels are reused here. Returns the picked id (0: none).
+fn quick_menu(h: HWND, paths: &[PathBuf], extra: &[(u32, &str)], at: Option<POINT>) -> u32 {
+    let single = paths.len() == 1;
+    unsafe {
+        let m = CreatePopupMenu();
+        let add = |id: u32, glyph: &'static str, label: &str| menu::item(m, id as usize, glyph, label, false);
+        let reuse = |id: u32, glyph: &'static str| if let Some(&(_, label)) = extra.iter().find(|e| e.0 == id) { add(id, glyph, label) };
+        if single || paths.iter().all(|p| p.is_file()) {
+            add(MENU_OPEN, "\u{E8E5}", t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开", es: "Abrir", de: "Öffnen", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기"));
+        }
+        if single && paths[0].is_file() {
+            add(MENU_OPEN_WITH, "\u{E7AC}", t!("Открыть с помощью…", "Open with…", pt: "Abrir com…", zh: "打开方式…", es: "Abrir con…", de: "Öffnen mit…", fr: "Ouvrir avec…"));
+        }
+        menu::sep(m);
+        add(MENU_CUT, "\u{E8C6}", t!("Вырезать", "Cut", ja: "切り取り", pt: "Recortar", zh: "剪切", es: "Cortar", de: "Ausschneiden", fr: "Couper"));
+        add(MENU_COPY, "\u{E8C8}", t!("Копировать", "Copy", ja: "コピー", pt: "Copiar", zh: "复制", es: "Copiar", de: "Kopieren", fr: "Copier", tr: "Kopyala", tw: "複製"));
+        add(MENU_COPY_PATH, "\u{E71B}", t!("Копировать как путь", "Copy as path", pt: "Copiar como caminho", zh: "复制文件地址", es: "Copiar como ruta", de: "Als Pfad kopieren", fr: "Copier en tant que chemin d’accès"));
+        reuse(MENU_RENAME, "\u{E8AC}");
+        add(MENU_DELETE, "\u{E74D}", t!("Удалить", "Delete", ja: "削除", pt: "Excluir", zh: "删除", es: "Eliminar", de: "Löschen", fr: "Supprimer", tr: "Sil", tw: "刪除"));
+        menu::sep(m);
+        reuse(MENU_EXTRACT, "\u{E896}");
+        reuse(MENU_ZIP, "\u{E8B7}");
+        reuse(if extra.iter().any(|e| e.0 == MENU_TERM) { MENU_TERM } else { MENU_CMD }, "\u{E756}");
+        reuse(MENU_CODE, "\u{E943}");
+        reuse(MENU_PIN, "\u{E718}");
+        menu::sep(m);
+        if single {
+            add(MENU_PROPERTIES, "\u{E946}", t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性", es: "Propiedades", de: "Eigenschaften", fr: "Propriétés", tr: "Özellikler", tw: "內容"));
+        }
+        add(MENU_MORE, "\u{E712}", t!("Дополнительные параметры", "Show more options", pt: "Mostrar mais opções", zh: "显示更多选项", es: "Mostrar más opciones", de: "Weitere Optionen anzeigen", fr: "Afficher plus d’options"));
+        menu::track_at(h, m, at) as u32
+    }
+}
+
+/// The menu for the selection: the short one first, the shell's own behind "Show more options".
 fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT>) {
     if zipx::split_zip(dir).is_some() { return zip_menu(h, paths); }
     let mut extra = vec![
@@ -607,8 +655,37 @@ fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT>) {
     let pin = match paths { [path] => ui::pin_action(path), _ => None };
     if let Some(action) = pin { extra.push((MENU_PIN, action.label())); }
     let extra = if jobs::busy() || paths.iter().any(sh::is_portable) { &[][..] } else { &extra[..] };
-    let picked = sh::show(h, paths, extra, at);
+    // where the click was: the long menu opens at the same spot as the short one
+    let at = at.or_else(|| unsafe {
+        let mut pt: POINT = std::mem::zeroed();
+        GetCursorPos(&mut pt);
+        Some(pt)
+    });
+    // Windows' menu waits for every extension before it shows. It comes first only when there is nothing of ours to offer
+    // (a phone, a running job) or with Shift, which asks for its extended verbs.
+    let picked = if extra.is_empty() || unsafe { GetKeyState(0x10) } < 0 {
+        sh::show(h, paths, extra, at)
+    } else {
+        match quick_menu(h, paths, extra, at) {
+            0 => return,
+            MENU_MORE => sh::show(h, paths, extra, at),
+            id => Ok(sh::MenuChoice::Custom(id)),
+        }
+    };
     match picked {
+        Ok(sh::MenuChoice::Custom(MENU_OPEN)) => for p in paths { unsafe { activate(h, p.clone(), p.is_dir()) } },
+        Ok(sh::MenuChoice::Custom(MENU_OPEN_WITH)) => {
+            let before = sh::top_windows();
+            unsafe { ShellExecuteW(h, w("openas").as_ptr(), w(&paths[0].to_string_lossy()).as_ptr(), ptr::null(), ptr::null(), SW_SHOWNORMAL) };
+            sh::keep_on_screen(before);
+        }
+        Ok(sh::MenuChoice::Custom(id @ (MENU_CUT | MENU_COPY))) => if let Err(e) = sh::clip_set(h, paths, id == MENU_CUT) { warn(h, &e.message()) },
+        Ok(sh::MenuChoice::Custom(MENU_COPY_PATH)) => if let Err(e) = sh::clip_text(h, &path_text(paths)) { warn(h, &e.message()) },
+        Ok(sh::MenuChoice::Custom(MENU_DELETE)) => {
+            let _ = sh::fileop(h, sh::Op::Delete, paths, &dir.to_path_buf());
+            reload(h);
+        }
+        Ok(sh::MenuChoice::Custom(MENU_PROPERTIES)) => properties(&paths[0]),
         Ok(sh::MenuChoice::Custom(MENU_CMD)) => open_cmd(here),
         Ok(sh::MenuChoice::Custom(MENU_TERM)) => open_term(here),
         Ok(sh::MenuChoice::Custom(MENU_CMD_ADMIN)) => open_admin(h, here, false),
@@ -1894,6 +1971,25 @@ mod sh {
     }
 
     pub fn clip_clear() { unsafe { let _ = OleSetClipboard(None); } }
+
+    /// Plain text on the clipboard ("Copy as path").
+    pub fn clip_text(h: *mut c_void, text: &str) -> Result<()> {
+        use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+        let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        unsafe {
+            OpenClipboard(Some(HWND(h)))?;
+            let put = (|| {
+                EmptyClipboard()?;
+                let hg = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2)?;
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), GlobalLock(hg) as *mut u16, wide.len());
+                let _ = GlobalUnlock(hg);
+                SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(hg.0)))?; // the clipboard owns the memory from here
+                Ok(())
+            })();
+            let _ = CloseClipboard();
+            put
+        }
+    }
 
     struct Pidls(Vec<*mut ITEMIDLIST>);
     impl Drop for Pidls { fn drop(&mut self) { for p in &self.0 { unsafe { CoTaskMemFree(Some(*p as *const c_void)) }; } } }
@@ -3706,6 +3802,11 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn copy_as_path_quotes_each_on_its_own_line() {
+        assert_eq!(super::path_text(&[r"C:\a b\x.txt".into(), r"C:\y".into()]), "\"C:\\a b\\x.txt\"\r\n\"C:\\y\"");
+    }
+
     #[test]
     fn start_args_selects_files_and_folders_from_any_explorer_syntax() {
         let parse = |items: &[&str]| super::parse_start_target(items.iter().map(|s| s.to_string()));
