@@ -130,6 +130,7 @@ enum Cmd {
     InstallPicked,
     PickUpdate(String),
     Wallpaper,
+    DefaultApps,
 }
 
 const CONFIRM_SECS: u32 = 15;
@@ -704,6 +705,7 @@ fn apps_rows(list: &[ext::App]) -> Vec<Row> {
     let mut rows = vec![Row::Header(tf!("Установленные программы: {}", "Installed programs: {}", ja: "インストール済みのプログラム: {}", pt: "Programas instalados: {}", zh: "已安装程序：{}", es: "Programas instalados: {}", de: "Installierte Programme: {}", fr: "Programmes installés : {}", tr: "Kurulu programlar: {}", tw: "已安裝程式：{}", list.len()))];
     let by_date = BY_DATE.load(std::sync::atomic::Ordering::Relaxed);
     let order = if by_date { t!("по дате установки", "install date", ja: "インストール日", pt: "data de instalação", zh: "安装日期", es: "fecha de instalación", de: "nach Installationsdatum", fr: "date d’installation", tr: "kurulum tarihi", tw: "安裝日期") } else { t!("по имени", "name", ja: "名前", pt: "nome", zh: "名称", es: "nombre", de: "nach Name", fr: "nom", tr: "ad", tw: "名稱") };
+    rows.push(Row::Item(t!("Приложения по умолчанию", "Default apps", ja: "既定のアプリ", pt: "Aplicativos padrão", zh: "默认应用", es: "Aplicaciones predeterminadas", de: "Standard-Apps", fr: "Applications par défaut", tr: "Varsayılan uygulamalar", tw: "預設應用程式").into(), t!("открыть параметры Windows", "open Windows Settings", ja: "Windows の設定を開く", pt: "abrir as Configurações do Windows", zh: "打开 Windows 设置", es: "abrir Configuración de Windows", de: "Windows-Einstellungen öffnen", fr: "ouvrir les paramètres Windows", tr: "Windows Ayarları'nı aç", tw: "開啟 Windows 設定").into(), Cmd::DefaultApps));
     rows.push(Row::Item(t!("Сортировка", "Sort by", ja: "並べ替え", pt: "Classificar por", zh: "排序方式", es: "Ordenar por", de: "Sortieren nach", fr: "Trier par", tr: "Sırala", tw: "排序方式").into(), order.into(), Cmd::AppsSort));
     let mut list: Vec<&ext::App> = list.iter().collect();
     if by_date {
@@ -1608,6 +1610,11 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         if sys::pick_wallpaper(hwnd).is_ok() {
                             say(t!("Обои изменены", "Wallpaper changed", ja: "壁紙を変更しました", pt: "Plano de fundo alterado", es: "Fondo de pantalla cambiado", de: "Hintergrundbild geändert", fr: "Fond d’écran modifié", tr: "Duvar kâğıdı değiştirildi", tw: "桌布已變更").into());
                         }
+                    }
+                    Cmd::DefaultApps => {
+                        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+                        let (op, page) = (wide("open"), wide("ms-settings:defaultapps"));
+                        ShellExecuteW(null_mut(), op.as_ptr(), page.as_ptr(), null(), null(), SW_SHOWNORMAL);
                     }
                     Cmd::EmptyBin => {
                         if ext::empty_bin(hwnd) {
