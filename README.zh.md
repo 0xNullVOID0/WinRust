@@ -143,8 +143,7 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 **任务栏**
 
 ![桌面上的任务栏](docs/screenshots/taskbar.webp)
-![任务栏菜单](docs/screenshots/taskbar-menu.png)
-![栏菜单，新外观](docs/screenshots/topbar-menu-new.png)
+![运行框](docs/screenshots/run.webp)
 
 **任务管理器**（俄文界面）
 
@@ -152,7 +151,7 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 
 **文件管理器**
 
-![文件管理器](docs/screenshots/explorer.png)
+![文件管理器](docs/screenshots/explorer.webp)
 
 ---
 
