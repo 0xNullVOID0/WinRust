@@ -2885,9 +2885,26 @@ unsafe fn fg_covers(bar: HWND) -> Option<RECT> {
     GetWindowRect(fg, &mut r);
     let caption = GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
     let fs = covers_monitor(r, m, caption, IsZoomed(fg) != 0);
-    // the snipping overlay covers the screen for a moment: the bar sliding away under it flickered (#224)
+    // Screen-capture tools keep their own full-screen overlay (topmost, borderless, usually a tool window) up while
+    // the selection is made: the bar sliding away under it flickered (#224) and, for overlays held for the whole
+    // capture, the bar sat the capture out and only came back ~1.5 s after it. Keep the bar in place for them.
+    // Known exes first (portable builds rename the exe, so Sniplite is matched by its file-name prefix), then any
+    // borderless topmost tool/layered window: a fullscreen game or video is neither while covering the screen.
     let exe = if fs { exe_of(fg).to_lowercase() } else { String::new() };
-    if exe.ends_with("\\snippingtool.exe") || exe.ends_with("\\screenclippinghost.exe") {
+    let file = exe.rsplit('\\').next().unwrap_or("");
+    let capture = file.starts_with("sniplite")
+        || [
+            "snippingtool.exe", "screenclippinghost.exe", "snipaste.exe", "pixpin.exe", "fscapture.exe",
+            "greenshot.exe", "sharex.exe", "screentogif.exe", "flameshot.exe", "winshuncapture.exe",
+            "picpick.exe",
+        ]
+        .iter()
+        .any(|x| file == *x);
+    let exs = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
+    let overlay = exs & WS_EX_TOPMOST != 0
+        && exs & WS_EX_APPWINDOW == 0
+        && exs & (WS_EX_TOOLWINDOW | WS_EX_LAYERED) != 0;
+    if capture || overlay {
         return None;
     }
     if fs {

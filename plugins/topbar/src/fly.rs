@@ -4,7 +4,7 @@ use super::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{
     Condvar, Mutex, OnceLock, mpsc,
-    atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, Ordering::{Acquire, Relaxed, Release}},
+    atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering::{Acquire, Relaxed, Release}},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -140,7 +140,6 @@ static APPS_GEN: AtomicU64 = AtomicU64::new(0);
 static LAST_APPS_LOAD: AtomicU64 = AtomicU64::new(0);
 static APPS_LOADING: AtomicBool = AtomicBool::new(false);
 static START_HW: AtomicIsize = AtomicIsize::new(0); // current open Start HWND for background worker notifications
-static ICON_PX_ATOM: AtomicI32 = AtomicI32::new(24);
 pub static PREVIEW: AtomicBool = AtomicBool::new(false); // `--preview`: stays open without focus
 const READS_READY: u32 = WM_APP + 1;
 const WIFI_CHANGED: u32 = WM_APP + 2;
@@ -149,7 +148,7 @@ static READ_TARGET: AtomicIsize = AtomicIsize::new(0);
 const ROWS: usize = 10;
 const WM_APP_ICON: u32 = WM_APP + 20;
 const WM_APP_APPS: u32 = WM_APP + 21;
-const ICON_CACHE_CAP: usize = 256;
+const ICON_CACHE_CAP: usize = 1024; // every Start entry is pre-warmed now: the cache must hold the whole list
 
 struct IconQueue {
     fifo: VecDeque<(Vec<u16>, i32)>,
@@ -158,7 +157,6 @@ struct IconQueue {
 
 static ICON_WORK: OnceLock<(Mutex<IconQueue>, Condvar)> = OnceLock::new();
 static ICON_DONE: Mutex<Vec<(Vec<u16>, isize)>> = Mutex::new(Vec::new());
-static ICON_POSTED: AtomicBool = AtomicBool::new(false);
 
 fn icon_worker() -> &'static (Mutex<IconQueue>, Condvar) {
     ICON_WORK.get_or_init(|| {
@@ -178,8 +176,10 @@ fn icon_worker() -> &'static (Mutex<IconQueue>, Condvar) {
                 };
                 let ic = lnk_icon_at(&item.0, item.1);
                 ICON_DONE.lock().unwrap().push((item.0, ic as isize));
+                // Post for every finished icon: a single post that lands on a panel being closed (or is handled while
+                // the panel is not the current one) must not silence the worker for the rest of the session.
                 let hw = START_HW.load(Relaxed);
-                if hw != 0 && !ICON_POSTED.swap(true, Release) {
+                if hw != 0 {
                     PostMessageW(hw as HWND, WM_APP_ICON, 0, 0);
                 }
             }
@@ -197,6 +197,20 @@ fn enqueue_icon(path: Vec<u16>, px: i32) {
     }
 }
 
+/// Queues every app icon that is not cached yet (UI thread only: `ICONS` is thread-local). Opening Start warms the
+/// whole list in the background, so scrolling down finds the icons already there instead of iconless rows.
+fn enqueue_missing_icons() {
+    let px = icon_px();
+    let apps = APPS.lock().unwrap();
+    ICONS.with_borrow_mut(|m| {
+        for a in apps.iter().filter(|a| !a.is_group) {
+            if !m.contains_key(&a.path) {
+                enqueue_icon(a.path.clone(), px);
+            }
+        }
+    });
+}
+
 /// Clears cached Start icons (e.g. when the user changes icon size) so they reload at the new size.
 pub unsafe fn clear_icons() {
     ICONS.with_borrow_mut(|m| {
@@ -206,6 +220,7 @@ pub unsafe fn clear_icons() {
             }
         }
     });
+    ICON_RETRY.with_borrow_mut(|r| r.clear());
     for (_, ic) in ICON_DONE.lock().unwrap().drain(..) {
         if ic != 0 {
             DestroyIcon(ic as HICON);
@@ -255,6 +270,7 @@ thread_local! {
     static SCROLL: Cell<usize> = const { Cell::new(0) };
     static SELALL: Cell<bool> = const { Cell::new(false) }; // Ctrl+A in the search: the next key replaces the query
     static ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // by path: the app list is reloaded and reordered
+    static ICON_RETRY: RefCell<HashSet<Vec<u16>>> = RefCell::new(HashSet::new()); // paths whose icon failed once: retried once
     static SEL: Cell<usize> = const { Cell::new(0) }; // Start: the row Enter opens (arrow keys move it)
     static OVER: Cell<Option<Act>> = const { Cell::new(None) };
     static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider
@@ -495,16 +511,11 @@ pub fn load_apps() {
     v.iter().filter_map(|a| group_of(&a.path_str).map(str::to_string)).for_each(|g| *count.entry(g).or_default() += 1);
     v.extend(count.into_iter().filter(|c| c.1 > 1).map(|(g, _)| { let id = wide(&format!("{GROUP}{g}")); AppEntry::new(g, id, false) }));
     v.sort_unstable_by(|a, b| a.lower.cmp(&b.lower));
-    // Pre-warm icons for the first visible rows so opening Start shows icons immediately with zero UI stutter.
-    let px = ICON_PX_ATOM.load(Relaxed).max(16);
-    let warm: Vec<Vec<u16>> = {
-        let pinned = PINNED.lock().unwrap();
-        if pinned.is_empty() {
-            v.iter().filter(|a| !a.is_group).take(ROWS).map(|a| a.path.clone()).collect()
-        } else {
-            pinned.iter().take(ROWS).map(|p| wide(p)).collect()
-        }
-    };
+    // Pre-warm every app icon so opening Start and scrolling down shows icons at once: warming only the first
+    // screenful left the rows below it iconless until the worker caught up (a screenshot taken right after
+    // scrolling caught blank rows).
+    let px = icon_px().max(16);
+    let warm: Vec<Vec<u16>> = v.iter().filter(|a| !a.is_group).map(|a| a.path.clone()).collect();
     *APPS.lock().unwrap() = v;
     APPS_GEN.fetch_add(1, Release);
     LAST_APPS_LOAD.store(unsafe { now_ms() }, Relaxed);
@@ -1773,7 +1784,6 @@ pub fn toggle(k: Kind) {
         NOTE.set(String::new());
         CONFIRM.set(-1);
         OVER.set(None);
-        ICON_PX_ATOM.store(icon_px(), Relaxed);
         let mut t: SYSTEMTIME = zeroed();
         GetLocalTime(&mut t);
         CAL.set((t.wYear as i32, t.wMonth as i32));
@@ -1825,6 +1835,7 @@ pub fn toggle(k: Kind) {
             }
             START_HW.store(hw as isize, Relaxed);
             drain_ready_icons(); // absorb any icons pre-warmed at startup before the first paint
+            enqueue_missing_icons(); // ...and warm whatever is left, so a scroll never shows a blank row
         }
         FIN.set((x, fy));
         FIN_TOP.set(at_top());
@@ -2250,6 +2261,9 @@ unsafe fn drain_ready_icons() -> bool {
         }
         for (path, raw) in ready {
             let ic = raw as HICON;
+            if !ic.is_null() {
+                ICON_RETRY.with_borrow_mut(|r| { r.remove(&path); }); // a retry that worked
+            }
             if let Some(old) = m.insert(path, ic) {
                 if !old.is_null() && old != ic {
                     DestroyIcon(old);
@@ -2907,6 +2921,11 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             let px = icon_px();
                             let ic = ICONS.with_borrow_mut(|m| {
                                 if let Some(&ic) = m.get(&app.path) {
+                                    // a load that came back empty is retried once (a transient shell failure must not
+                                    // leave the row blank for the rest of the session)
+                                    if ic.is_null() && ICON_RETRY.with_borrow_mut(|r| r.insert(app.path.clone())) {
+                                        enqueue_icon(app.path.clone(), px);
+                                    }
                                     ic
                                 } else {
                                     m.insert(app.path.clone(), null_mut());
@@ -2986,7 +3005,6 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_PAINT => paint(hw, k),
         WM_ERASEBKGND => return 1,
         WM_APP_ICON => {
-            ICON_POSTED.store(false, Release);
             if drain_ready_icons() {
                 InvalidateRect(hw, null(), 0);
             }
