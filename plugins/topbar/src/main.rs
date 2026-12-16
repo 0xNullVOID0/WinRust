@@ -33,6 +33,7 @@ mod shot;
 mod lang;
 mod settings;
 mod second; // a bar on every other monitor
+mod workarea; // the strip a monitor's bar reserves: pure geometry, testable on the host
 mod notif; // notifications under the calendar
 mod rem; // reminders of the calendar
 mod island; // the Dynamic Island: a collapsible pill / notch at the top of the screen
@@ -1181,9 +1182,9 @@ unsafe fn work_area_drifted() -> bool {
     let want = BAR_WORK.get();
     if want.0 < 0 { return false; }
     let mut current: RECT = zeroed();
-    let primary = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut current as *mut _ as *mut _, 0) != 0
-        && (current.left, current.top, current.right, current.bottom) != want;
-    primary || second::drifted()
+    let primary = (SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut current as *mut _ as *mut _, 0) != 0)
+        .then(|| ([want.0, want.1, want.2, want.3], [current.left, current.top, current.right, current.bottom]));
+    second::drifted(primary) // and every other monitor: a fullscreen app can reset one without touching the primary's (#601)
 }
 
 /// Explorer can insist on its own work area and answer every correction with another change: maximized windows then

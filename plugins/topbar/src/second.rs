@@ -3,6 +3,7 @@
 //! shortcut: always horizontal (a side bar or the dock is a plain strip here), the primary monitor's scale, no tooltips,
 //! previews or app menus; a button with several windows steps through them.
 use super::*;
+use super::workarea::{bar_rect, work};
 use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HMONITOR};
 
 thread_local! {
@@ -37,17 +38,28 @@ fn rect([left, top, right, bottom]: [i32; 4]) -> RECT {
 
 /// Every monitor but the primary one.
 pub unsafe fn others() -> Vec<[i32; 4]> {
+    monitors().into_iter().map(|(m, _)| m).collect()
+}
+
+/// Every monitor but the primary one and its current work area, for the drift check in main.
+pub(crate) unsafe fn work_areas() -> Vec<([i32; 4], [i32; 4])> {
+    if !enabled() { return Vec::new(); }
+    monitors()
+}
+
+/// Every monitor but the primary one: (monitor rect, current work area).
+unsafe fn monitors() -> Vec<([i32; 4], [i32; 4])> {
     unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> i32 {
         let mut mi: MONITORINFO = zeroed();
         mi.cbSize = size_of::<MONITORINFO>() as u32;
         if GetMonitorInfoW(m, &mut mi) != 0 && mi.dwFlags & 1 == 0 {
             // MONITORINFOF_PRIMARY
-            let r = mi.rcMonitor;
-            (*(lp as *mut Vec<[i32; 4]>)).push([r.left, r.top, r.right, r.bottom]);
+            let (r, w) = (mi.rcMonitor, mi.rcWork);
+            (*(lp as *mut Vec<([i32; 4], [i32; 4])>)).push(([r.left, r.top, r.right, r.bottom], [w.left, w.top, w.right, w.bottom]));
         }
         1
     }
-    let mut v: Vec<[i32; 4]> = Vec::new();
+    let mut v: Vec<([i32; 4], [i32; 4])> = Vec::new();
     EnumDisplayMonitors(null_mut(), null(), Some(each), &mut v as *mut _ as LPARAM);
     v
 }
@@ -56,14 +68,11 @@ fn height() -> i32 {
     if vert() { sc(BAR_H) } else { bar_h() }
 }
 
-/// The bar's rectangle on a monitor.
-fn bar_rect(m: [i32; 4], h: i32, top: bool) -> [i32; 4] {
-    if top { [m[0], m[1], m[2], m[1] + h] } else { [m[0], m[3] - h, m[2], m[3]] }
-}
-
-/// What stays for maximized windows when the bar takes `strip` pixels.
-fn work(m: [i32; 4], strip: i32, top: bool) -> [i32; 4] {
-    if top { [m[0], m[1] + strip, m[2], m[3]] } else { [m[0], m[1], m[2], m[3] - strip] }
+/// True when the bar has to place itself again: some other monitor's work area is not what its bar reserves (#601).
+/// `primary` is the primary monitor's (reserved, current) work area, `None` when it could not be read.
+pub(crate) unsafe fn drifted(primary: Option<([i32; 4], [i32; 4])>) -> bool {
+    let strip = if i18n::style::autohide() { 0 } else { height() };
+    workarea::drifted(primary, &work_areas(), strip, at_top())
 }
 
 /// Creates, moves or removes the bars to match the monitors and settings. Called whenever the main bar is placed.
@@ -90,20 +99,6 @@ pub(crate) unsafe fn sync() {
 /// The work area a bar's monitor should have.
 fn wanted_work(m: [i32; 4]) -> [i32; 4] {
     work(m, if i18n::style::autohide() { 0 } else { height() }, at_top())
-}
-
-/// Explorer can give a secondary monitor its whole screen back (its own hidden taskbar there, a display change) after
-/// sync() reserved the bar's strip: maximized windows then slide under the bar. SPI_GETWORKAREA only sees the primary
-/// monitor, so each bar's monitor is checked here.
-pub(crate) unsafe fn drifted() -> bool {
-    bars().iter().any(|&(_, m)| {
-        let mut mi: MONITORINFO = zeroed();
-        mi.cbSize = size_of::<MONITORINFO>() as u32;
-        GetMonitorInfoW(MonitorFromRect(&rect(m), MONITOR_DEFAULTTONEAREST), &mut mi) != 0 && {
-            let c = mi.rcWork;
-            [c.left, c.top, c.right, c.bottom] != wanted_work(m)
-        }
-    })
 }
 
 /// Hidden under a fullscreen window of its monitor, and with auto-hide while the pointer is away.
