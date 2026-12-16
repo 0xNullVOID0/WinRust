@@ -41,7 +41,9 @@ mod island; // the Dynamic Island: a collapsible pill / notch at the top of the 
 mod thumbs;
 mod preview_material;
 mod wmi;
+mod grouping; // which windows share one taskbar button
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*};
+use grouping::{group_key, is_host};
 use windows::{
     Win32::{
         Media::Audio::{Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender},
@@ -1633,11 +1635,6 @@ unsafe fn win_icon(w: HWND) -> HICON {
     if ic.is_null() { own(w) } else { ic }
 }
 
-fn is_host(exe: &str) -> bool {
-    const HOSTS: [&str; 8] = ["applicationframehost.exe", "javaw.exe", "java.exe", "pythonw.exe", "python.exe", "mmc.exe", "rundll32.exe", "dllhost.exe"];
-    HOSTS.iter().any(|h| exe.rsplit('\\').next() == Some(*h))
-}
-
 /// Icon of the Store app behind an ApplicationFrameHost window (cached by app id), null if it cannot be found.
 unsafe fn store_icon(frame: HWND) -> HICON {
     use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
@@ -2052,17 +2049,18 @@ fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
             o.retain(|w| loose.contains(w));
             o.extend(loose.iter().filter(|w| !o.contains(w)).copied().collect::<Vec<_>>());
             for &w in o.iter() {
-                // windows of one app share a button (a click then offers the list); generic hosts (Store apps, java...) stay apart (#90)
-                // the window's own AppUserModelID is part of the key: a web app installed from Brave runs as brave.exe too (#118, #117)
+                // windows of one app share a button (a click then offers the list); a generic host (Store apps, java...) is told apart by
+                // the window's own AppUserModelID, which is part of the key: a web app installed from Brave runs as brave.exe too (#118, #117)
                 let exe = unsafe { exe_of(w) };
-                let key = if active && unsafe { file_manager::window(w, &exe) } { file_manager::UNPINNED.to_string() }
-                    else { format!("{exe}|{}", unsafe { win_meta(w).0 }) };
-                let same = (!exe.is_empty() && !is_host(&exe)).then(|| keys.iter().position(|k| *k == key)).flatten();
+                let meta = unsafe { win_meta(w) };
+                let key = if active && unsafe { file_manager::window(w, &exe) } { Some(file_manager::UNPINNED.to_string()) }
+                    else { group_key(&exe, &meta.0) };
+                let same = key.as_ref().and_then(|key| keys.iter().position(|k| k == key));
                 match same {
                     Some(i) => btns[i].wins.push(w),
                     None => {
-                        btns.push(Btn { pin: None, wins: vec![w], icon: unsafe { win_meta(w).1 }, mon: 0, title: String::new() });
-                        keys.push(key);
+                        btns.push(Btn { pin: None, wins: vec![w], icon: meta.1, mon: 0, title: String::new() });
+                        keys.push(key.unwrap_or_default());
                     }
                 }
             }
