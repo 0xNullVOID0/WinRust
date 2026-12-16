@@ -1318,6 +1318,20 @@ unsafe fn exe_of(h: HWND) -> String {
     exe
 }
 
+/// Full exe path of the process that owns the window, keeping the case the file system reports (for showing/copying to the user).
+unsafe fn exe_raw(h: HWND) -> String {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(h, &mut pid);
+    let p = OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+    if p.is_null() {
+        return String::new();
+    }
+    let (mut b, mut n) = ([0u16; 520], 520u32);
+    let ok = QueryFullProcessImageNameW(p, 0, b.as_mut_ptr(), &mut n);
+    CloseHandle(p);
+    if ok == 0 { String::new() } else { String::from_utf16_lossy(&b[..n as usize]) }
+}
+
 unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
     let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
     let mut cloaked = 0u32; // UWP windows that are suspended / on another desktop are visible but cloaked
@@ -1370,8 +1384,8 @@ fn expand_env(s: &str) -> String {
     out
 }
 
-/// Target exe of a shortcut (lower-case), "" if it has none (e.g. Store apps).
-unsafe fn lnk_target(lnk: &[u16]) -> String {
+/// Target exe of a shortcut, as written in the link, "" if it has none (e.g. Store apps).
+unsafe fn lnk_path(lnk: &[u16]) -> String {
     (|| -> Option<String> {
         let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         sl.cast::<IPersistFile>().ok()?.Load(PCWSTR(lnk.as_ptr()), STGM(0)).ok()?;
@@ -1379,17 +1393,22 @@ unsafe fn lnk_target(lnk: &[u16]) -> String {
         sl.GetPath(&mut b, null_mut(), 0).ok()?;
         let path = String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0)?]);
         if !path.is_empty() {
-            return Some(path.to_lowercase());
+            return Some(path);
         }
         // shell links without a file target (the File Explorer pin) usually take their icon from the app's exe:
         // "%windir%\explorer.exe,0" -> match the app's windows by that exe
         let mut idx = 0;
         sl.GetIconLocation(&mut b, &mut idx).ok()?;
         let icon = String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0)?]);
-        let icon = expand_env(&icon).to_lowercase();
+        let icon = expand_env(&icon);
         icon.ends_with(".exe").then_some(icon)
     })()
     .unwrap_or_default()
+}
+
+/// Target exe of a shortcut (lower-case), "" if it has none (e.g. Store apps).
+unsafe fn lnk_target(lnk: &[u16]) -> String {
+    lnk_path(lnk).to_lowercase()
 }
 
 /// Like `lnk_icon`, but takes an explicit pixel size (safe from background threads) and only resolves `lnk_target`
@@ -3810,6 +3829,7 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
     enum A {
         Win(HWND),
         Open,
+        CopyPath,
         Pin,
         Left,
         Right,
@@ -3831,6 +3851,15 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
         (n, false) => tf!("Запущено · {}", "Running · {}", ja: "実行中 · {}", pt: "Em execução · {}", zh: "运行中 · {}", es: "En ejecución · {}", de: "Aktiv · {}", fr: "En cours · {}", tr: "Çalışıyor · {}", tw: "執行中 · {}", windows_ru(n)),
     };
     let icon = if picon.is_null() { bicon } else { picon };
+    // the app's path as the user expects to read it: the target a pin points at, the file manager that stands in for
+    // it, or the exe of the running window, keeping the case the file system reports
+    let copy_target = if !lnk.is_empty() {
+        lnk_path(&wide(&lnk))
+    } else if manager.is_some() {
+        launch.clone()
+    } else {
+        wins.first().map(|&w| exe_raw(w)).unwrap_or_default()
+    };
     let mut items: Vec<(fly::MItem, A)> = Vec::new();
     if wins.len() > 1 {
         for &w in wins.iter().take(6) {
@@ -3842,6 +3871,9 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
     if !launch.is_empty() {
         let it = fly::MItem::new(if wins.is_empty() { t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开", es: "Abrir", de: "Öffnen", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기") } else { t!("Новое окно", "New window", ja: "新しいウィンドウ", pt: "Nova janela", zh: "新建窗口", es: "Nueva ventana", de: "Neues Fenster", fr: "Nouvelle fenêtre", tr: "Yeni pencere", tw: "開啟新視窗") });
         items.push((if items.is_empty() { it } else { it.sep() }, A::Open));
+    }
+    if !copy_target.is_empty() {
+        items.push((fly::MItem::new(t!("Копировать путь", "Copy path", ja: "パスをコピー", pt: "Copiar caminho", zh: "复制路径", es: "Copiar ruta", de: "Pfad kopieren", fr: "Copier le chemin", tr: "Yolu kopyala", tw: "複製路徑", ko: "경로 복사")), A::CopyPath));
     }
     if pin.is_some() {
         items.push((fly::MItem::new(t!("Открепить от панели", "Unpin from the bar", ja: "バーから固定を外す", pt: "Desafixar da barra", zh: "从任务栏取消固定", es: "Desanclar de la barra", de: "Von Leiste lösen", fr: "Désépingler de la barre", tr: "Çubuktan kaldır", tw: "從工作列取消釘選")), A::Pin));
@@ -3881,6 +3913,15 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
             }
             Some(A::Open) => {
                 if let Some(rx) = &manager { open_file_manager(rx, !wins.is_empty()); } else { open(&wide(&launch)); }
+            }
+            Some(A::CopyPath) => {
+                // another app may hold the clipboard for a moment: retry briefly instead of failing silently
+                for _ in 0..5 {
+                    if hist::set_text(hwnd, &copy_target) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
             }
             Some(A::Pin) => {
                 // by path, not by the index seen when the menu opened: PINS may have changed meanwhile
