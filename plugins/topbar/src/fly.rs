@@ -237,9 +237,35 @@ fn start_h() -> i32 {
     let room = (unsafe { pop_room() } as f32 / SCALE.get()) as i32;
     room.min(640).max(list_y() + 40 * 3 + START_FOOT)
 }
-/// App rows that fit in Start.
+/// App rows that fit in Start; in the grid, the tiles that fit.
 fn start_rows() -> usize {
+    if grid() {
+        return GRID_COLS * ((start_h() - list_y() - START_FOOT) / GRID_H).max(1) as usize;
+    }
     rows_in(start_h(), list_y())
+}
+/// Start as a grid of tiles, like Windows 11's (Settings), while nothing is typed: search results stay a list.
+fn grid() -> bool {
+    crate::opt(crate::Opt::StartGrid) != 0 && QUERY.with_borrow(|q| q.is_empty())
+}
+const GRID_COLS: usize = 6;
+const GRID_H: i32 = 82;
+/// Apps per step of the arrow keys and the wheel: a row of tiles in the grid, one row of the list.
+fn start_step() -> usize {
+    if grid() { GRID_COLS } else { 1 }
+}
+/// Where the `i`th visible app of Start sits.
+fn app_rect(w: i32, i: usize) -> RECT {
+    if grid() {
+        let (c, row, cw) = ((i % GRID_COLS) as i32, (i / GRID_COLS) as i32, (w - 24) / GRID_COLS as i32);
+        return r(12 + c * cw, list_y() + row * GRID_H, 12 + (c + 1) * cw, list_y() + (row + 1) * GRID_H);
+    }
+    r(12, list_y() + 40 * i as i32, w - 12, list_y() + 40 * (i as i32 + 1))
+}
+/// The furthest Start can scroll: whole rows of tiles in the grid.
+fn scroll_max() -> usize {
+    let st = start_step();
+    filtered().len().saturating_sub(start_rows()).div_ceil(st) * st
 }
 fn rows_in(h: i32, top: i32) -> usize {
     ((h - top - START_FOOT) / 40).clamp(0, ROWS as i32) as usize
@@ -1443,7 +1469,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
         Kind::Start => {
             let f = filtered();
             let s = SCROLL.get();
-            let mut v: Vec<_> = (0..start_rows()).filter(|i| s + i < f.len()).map(|i| (r(12, list_y() + 40 * i as i32, w - 12, list_y() + 40 * (i as i32 + 1)), Act::App(s + i))).collect();
+            let mut v: Vec<_> = (0..start_rows()).filter(|i| s + i < f.len()).map(|i| (app_rect(w, i), Act::App(s + i))).collect();
             if crate::opt(crate::Opt::NoStore) == 0 {
                 v.push((r(20, 66, w - 20, 118), Act::Store));
             }
@@ -2912,17 +2938,19 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             fill(dc, *rc, mix(if sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, pal().accent, 0.45 * pulse), sc(8));
                         }
                         g(*a, *rc, if sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, if sel { mix(pal().hover, pal().accent, 0.18) } else { pal().hover }, sc(8));
-                        if sel {
+                        let tile = grid(); // icon on top, the name under it
+                        if sel && !tile {
                             fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
                         }
+                        let px = icon_px();
                         let folder = app.path_str.strip_prefix(GROUP);
                         if folder.is_some() {
                             SelectObject(dc, f_glyph);
-                            text(dc, if folder == Some(OPEN_GROUP.lock().unwrap().as_str()) { "\u{E70D}" } else { "\u{E8B7}" }, RECT { left: rc.left + sc(8), right: rc.left + sc(44), ..*rc }, pal().accent, DT_CENTER);
+                            let at = if tile { RECT { top: rc.top + sc(8), bottom: rc.top + sc(16) + px, ..*rc } } else { RECT { left: rc.left + sc(8), right: rc.left + sc(44), ..*rc } };
+                            text(dc, if folder == Some(OPEN_GROUP.lock().unwrap().as_str()) { "\u{E70D}" } else { "\u{E8B7}" }, at, pal().accent, DT_CENTER);
                             SelectObject(dc, f_txt);
                         } else {
                             // Never extract icons synchronously in WM_PAINT: queue missing ones to the background worker.
-                            let px = icon_px();
                             let ic = ICONS.with_borrow_mut(|m| {
                                 if let Some(&ic) = m.get(&app.path) {
                                     // a load that came back empty is retried once (a transient shell failure must not
@@ -2938,8 +2966,15 @@ unsafe fn paint(hw: HWND, k: Kind) {
                                 }
                             });
                             if !ic.is_null() {
-                                DrawIconEx(dc, rc.left + sc(13), (rc.top + rc.bottom - px) / 2, ic, px, px, 0, null_mut(), DI_NORMAL); // at its loaded size: no stretching
+                                let (ix, iy) = if tile { ((rc.left + rc.right - px) / 2, rc.top + sc(12)) } else { (rc.left + sc(13), (rc.top + rc.bottom - px) / 2) };
+                                DrawIconEx(dc, ix, iy, ic, px, px, 0, null_mut(), DI_NORMAL); // at its loaded size: no stretching
                             }
+                        }
+                        if tile {
+                            SelectObject(dc, f_small);
+                            text(dc, &app.name, RECT { left: rc.left + sc(4), top: rc.top + sc(16) + px, right: rc.right - sc(4), bottom: rc.bottom - sc(4) }, pal().text, DT_CENTER);
+                            SelectObject(dc, f_txt);
+                            continue;
                         }
                         text(dc, &app.name, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);
                         SelectObject(dc, f_small);
@@ -3149,17 +3184,20 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_MOUSEWHEEL => {
             if k == Kind::Start {
                 let up = (wp >> 16) as i16 > 0;
-                SCROLL.set(if up { SCROLL.get().saturating_sub(2) } else { (SCROLL.get() + 2).min(filtered().len().saturating_sub(start_rows())) });
+                let st = if grid() { GRID_COLS } else { 2 };
+                SCROLL.set(if up { SCROLL.get().saturating_sub(st) } else { (SCROLL.get() + st).min(scroll_max()) });
                 InvalidateRect(hw, null(), 0);
             }
         }
-        WM_KEYDOWN if k == Kind::Start && (wp == VK_DOWN as usize || wp == VK_UP as usize) => {
-            // arrows move the row Enter opens; the list scrolls to keep it in view
+        WM_KEYDOWN if k == Kind::Start && (wp == VK_DOWN as usize || wp == VK_UP as usize || grid() && (wp == VK_LEFT as usize || wp == VK_RIGHT as usize)) => {
+            // arrows move the row (the tile) Enter opens; the list scrolls to keep it in view
             let n = filtered().len();
             if n > 0 {
-                let s = if wp == VK_DOWN as usize { (SEL.get() + 1).min(n - 1) } else { SEL.get().saturating_sub(1) };
+                let st = if wp == VK_DOWN as usize || wp == VK_UP as usize { start_step() } else { 1 };
+                let s = if wp == VK_DOWN as usize || wp == VK_RIGHT as usize { (SEL.get() + st).min(n - 1) } else { SEL.get().saturating_sub(st) };
                 SEL.set(s);
-                SCROLL.set(SCROLL.get().min(s).max((s + 1).saturating_sub(start_rows())));
+                let row = s - s % start_step(); // the grid scrolls by whole rows
+                SCROLL.set(SCROLL.get().min(row).max((row + start_step()).saturating_sub(start_rows())));
                 InvalidateRect(hw, null(), 0);
             }
         }

@@ -50,6 +50,7 @@ mod fit;
 mod preview_material;
 mod wmi;
 mod grouping; // which windows share one taskbar button
+mod discord; // Discord's unread count from its window title
 use {tray::*, link::*, status::*, run::*, shot::*, lang::*, settings::*};
 use grouping::{group_key, is_host};
 use windows::{
@@ -310,8 +311,8 @@ fn appdata_file(name: &str) -> PathBuf {
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen }
-pub(crate) const OPTS: [(Opt, &str); 28] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount }
+pub(crate) const OPTS: [(Opt, &str); 31] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -340,6 +341,9 @@ pub(crate) const OPTS: [(Opt, &str); 28] = [
     (Opt::NoSnip, "topbar-no-snip.txt"), // 1: Win+Shift+S / PrtSc reach Windows and other capture tools
     (Opt::FitContent, "topbar-fit-content.txt"),
     (Opt::IslandKeepOpen, "topbar-island-keep-open.txt"),
+    (Opt::IndicatorStyle, "topbar-indicator-style.txt"), // the running-app mark: 0 pill, 1 dot, 2 wide line, 3 none
+    (Opt::StartGrid, "topbar-start-grid.txt"), // 1: Start shows its apps as a grid of tiles
+    (Opt::NoDiscordCount, "topbar-no-discord-count.txt"), // 1: no unread count on Discord's button
 ];
 static OPT_VALS: std::sync::OnceLock<[std::sync::atomic::AtomicU32; OPTS.len()]> = std::sync::OnceLock::new();
 
@@ -444,6 +448,7 @@ thread_local! {
     static SH_MSG: Cell<u32> = const { Cell::new(0) }; // "SHELLHOOK": window events for the shell (we are the shell hook window without explorer)
     static EXP_TRAY: Cell<HWND> = const { Cell::new(null_mut()) }; // explorer's taskbar we registered with
     static OVERLAYS: RefCell<Vec<(HWND, HICON)>> = const { RefCell::new(Vec::new()) };
+    static DISCORD: RefCell<Vec<(HWND, u32)>> = const { RefCell::new(Vec::new()) }; // Discord windows with unread messages and how many
     static FLASH: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) }; // windows asking for attention (FlashWindowEx) until activated (#129)
     static APP_FG: Cell<HWND> = const { Cell::new(null_mut()) }; // last foreground window that is not ours: the language button acts on it
     static LANG_TRY: Cell<(u32, usize, usize)> = const { Cell::new((0, 0, 0)) }; // (thread, layout before, layout asked for) of the last switch, checked by timer 7
@@ -2368,6 +2373,7 @@ fn refresh_status() {
         if n % 3 == 0 {
             read_wifi();
         }
+        refresh_discord();
     }
     unsafe {
         // icons of apps that died without NIM_DELETE
@@ -3579,6 +3585,28 @@ unsafe fn set_overlay(w: HWND, icon: HICON) {
     second::invalidate();
 }
 
+/// Discord's unread counts, from its windows' titles: the overlay badge it sets goes to Explorer's taskbar.
+unsafe fn refresh_discord() {
+    let mut now = Vec::new();
+    if opt(Opt::NoDiscordCount) == 0 {
+        BTNS.with_borrow(|b| for &w in b.iter().flat_map(|b| &b.wins) {
+            let title = win_title(w);
+            if title.starts_with('(') && discord::is_discord(&exe_of(w)) {
+                if let Some(n) = discord::title_count(&title).filter(|&n| n > 0) { now.push((w, n)); }
+            }
+        });
+    }
+    if DISCORD.with_borrow(|d| *d != now) {
+        DISCORD.set(now);
+        InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
+        second::invalidate();
+    }
+}
+
+fn discord_for(wins: &[HWND]) -> Option<u32> {
+    DISCORD.with_borrow(|d| d.iter().filter(|(w, _)| wins.contains(w)).map(|&(_, n)| n).max())
+}
+
 fn overlay_for(wins: &[HWND]) -> HICON {
     OVERLAYS.with_borrow(|icons| icons.iter().rev().find(|(w, _)| wins.contains(w)).map_or(null_mut(), |&(_, icon)| icon))
 }
@@ -3595,6 +3623,8 @@ unsafe fn task_icon(dc: HDC, icon: HICON, x: i32, y: i32, size: i32, attention: 
     if !badge.is_null() {
         let d = (size * 3 / 5).max(1);
         DrawIconEx(dc, x + size - d, y + size - d, badge, d, d, 0, null_mut(), DI_NORMAL);
+    } else if let Some(n) = discord_for(wins) {
+        count_badge(dc, x, y, size, &discord::label(n));
     } else if attention && size >= 6 {
         let d = ((size * 2 + 2) / 5).max(5);
         let rim = (d / 8).max(1);
@@ -3606,6 +3636,68 @@ unsafe fn task_icon(dc: HDC, icon: HICON, x: i32, y: i32, size: i32, attention: 
         fill(dc, r, pal().bg, d);
         fill(dc, RECT { left: r.left + rim, top: r.top + rim, right: r.right - rim, bottom: r.bottom - rim }, BAD, d - 2 * rim);
     }
+}
+
+thread_local! {
+    // the running-app mark's own colour per app, by exe path (lower case): "path\tRRGGBB" lines
+    static MARK_COLORS: RefCell<Option<HashMap<String, u32>>> = const { RefCell::new(None) };
+}
+
+fn mark_colors<T>(f: impl FnOnce(&mut HashMap<String, u32>) -> T) -> T {
+    MARK_COLORS.with_borrow_mut(|m| f(m.get_or_insert_with(|| parse_mark_colors(&std::fs::read_to_string(appdata_file("topbar-app-colors.txt")).unwrap_or_default()))))
+}
+
+fn parse_mark_colors(s: &str) -> HashMap<String, u32> {
+    s.lines().filter_map(|l| { let (k, v) = l.split_once('\t')?; Some((k.to_string(), u32::from_str_radix(v.trim(), 16).ok().filter(|&c| c <= 0xFF_FF_FF)?)) }).filter(|(k, _)| !k.is_empty()).collect()
+}
+
+unsafe fn mark_color(wins: &[HWND]) -> Option<u32> {
+    let exe = exe_of(*wins.first()?);
+    mark_colors(|m| m.get(&exe).copied())
+}
+
+fn set_mark_color(exe: &str, c: Option<u32>) {
+    mark_colors(|m| {
+        match c { Some(c) => _ = m.insert(exe.to_string(), c), None => _ = m.remove(exe) }
+        let _ = std::fs::write(appdata_file("topbar-app-colors.txt"), m.iter().map(|(k, v)| format!("{k}\t{v:06X}\n")).collect::<String>());
+    });
+    unsafe {
+        InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
+        second::invalidate();
+    }
+}
+
+/// The running-app mark in the chosen style (Settings: Running app mark). `r` is the default pill, `along` the button's
+/// length along the bar. Returns false when nothing was drawn or the mark is not the pill (no second pill next to it).
+pub(crate) unsafe fn app_mark(dc: HDC, mut r: RECT, along: i32, wins: &[HWND], col: u32, active: bool, vertical: bool) -> bool {
+    let style = opt(Opt::IndicatorStyle);
+    if style >= 3 || wins.is_empty() {
+        return false;
+    }
+    let col = mark_color(wins).map_or(col, |c| if active { c } else { mix(pal().bg, c, 0.65) });
+    if style != 0 {
+        let len = if style == 1 { sc(if active { 6 } else { 4 }) } else { along - sc(10) }.max(1);
+        if vertical { let m = (r.top + r.bottom) / 2; (r.top, r.bottom) = (m - len / 2, m - len / 2 + len) } else { let m = (r.left + r.right) / 2; (r.left, r.right) = (m - len / 2, m - len / 2 + len) }
+    }
+    fill(dc, r, col, sc(3));
+    style == 0
+}
+
+/// A red pill with a number over the icon's top right corner.
+unsafe fn count_badge(dc: HDC, x: i32, y: i32, size: i32, label: &str) {
+    let h = sc(14).max(9);
+    let w = (sc(7) * label.len() as i32 + sc(6)).max(h);
+    let l = x + size - w / 2 - sc(2);
+    let t = (y - h / 3).max(0);
+    fill(dc, RECT { left: l - 1, top: t - 1, right: l + w + 1, bottom: t + h + 1 }, pal().bg, h + 2);
+    fill(dc, RECT { left: l, top: t, right: l + w, bottom: t + h }, BAD, h);
+    let font = CreateFontW(-sc(10).max(7), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
+    let prev = SelectObject(dc, font as HGDIOBJ);
+    let old = GetTextColor(dc);
+    text(dc, label, RECT { left: l, top: t, right: l + w, bottom: t + h }, 0xFF_FF_FF, DT_CENTER);
+    SetTextColor(dc, old);
+    SelectObject(dc, prev);
+    DeleteObject(font as HGDIOBJ);
 }
 
 /// The side bar: the same layout as the bottom one, run along the height (top to bottom: gear, search, Start, pins and windows,
@@ -3662,7 +3754,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
                 let pl = sc(6) + (sc(12) as f32 * ta) as i32;
                 let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
                 let px = if left { sc(1) } else { cr.right - sc(4) };
-                fill(dc, RECT { left: px, top: mid - pl / 2, right: px + sc(3), bottom: mid + pl / 2 }, col, sc(3));
+                app_mark(dc, RECT { left: px, top: mid - pl / 2, right: px + sc(3), bottom: mid + pl / 2 }, l.bw, &b.wins, col, act || att, true);
             }
         }
     });
@@ -3980,7 +4072,7 @@ unsafe fn paint(hwnd: HWND) {
                 let pw = sc(8) + (sc(16) as f32 * ta) as i32;
                 let py = bot - sc(4);
                 let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
-                fill(dc, RECT { left: x + (bw - pw) / 2, top: py, right: x + (bw + pw) / 2, bottom: py + sc(3) }, col, sc(3));
+                app_mark(dc, RECT { left: x + (bw - pw) / 2, top: py, right: x + (bw + pw) / 2, bottom: py + sc(3) }, bw, &b.wins, col, act || att, false);
             } else {
                 // squeezes a little on click, lifts a pixel on hover; the size itself never changes
                 let isz = (icon_px().min(bw - sc(6)).min(bot - top - sc(4)) as f32 * (1.0 - 0.10 * tp)) as i32;
@@ -3990,9 +4082,10 @@ unsafe fn paint(hwnd: HWND) {
                     let pw = sc(6) + (sc(12) as f32 * ta) as i32; // the running-app pill stretches when its window is active
                     let py = bot - sc(4);
                     let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
-                    fill(dc, RECT { left: x + (bw - pw) / 2, top: py, right: x + (bw + pw) / 2, bottom: py + sc(3) }, col, sc(3));
-                    if b.wins.len() > 1 {
+                    let pill = app_mark(dc, RECT { left: x + (bw - pw) / 2, top: py, right: x + (bw + pw) / 2, bottom: py + sc(3) }, bw, &b.wins, col, act || att, false);
+                    if pill && b.wins.len() > 1 {
                         // a second, shorter pill: more than one window behind this button
+                        let col = mark_color(&b.wins).map_or(col, |c| if act || att { c } else { mix(pal().bg, c, 0.65) });
                         fill(dc, RECT { left: x + (bw + pw) / 2 + sc(2), top: py, right: x + (bw + pw) / 2 + sc(5), bottom: py + sc(3) }, col, sc(3));
                     }
                 }
@@ -4233,6 +4326,8 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
         Monitor,
         Close,
         Kill,
+        Color,
+        NoColor,
     }
     let (wins, pin, bicon) = BTNS.with_borrow(|b| b.get(h as usize).map(|b| (b.wins.clone(), b.pin, b.icon)).unwrap_or((vec![], None, null_mut())));
     let exe = wins.first().map(|&w| exe_of(w)).unwrap_or_default();
@@ -4286,6 +4381,12 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
     if !launch.is_empty() {
         let s = fly::start_pinned(&launch);
         items.push((fly::MItem::new(if s { t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除", es: "Quitar de Inicio", de: "Aus Start entfernen", fr: "Retirer de Démarrer", tr: "Başlat'tan kaldır", tw: "從開始功能表移除") } else { t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单", es: "Agregar a Inicio", de: "Zu Start hinzufügen", fr: "Ajouter à Démarrer", tr: "Başlat'a ekle", tw: "新增至開始功能表", ko: "시작 메뉴에 추가") }), A::Start));
+    }
+    if !exe.is_empty() && opt(Opt::IndicatorStyle) < 3 {
+        items.push((fly::MItem::new(t!("Цвет метки…", "Mark colour…", ja: "印の色…", pt: "Cor da marca…", zh: "标记颜色…")), A::Color));
+        if mark_colors(|m| m.contains_key(&exe)) {
+            items.push((fly::MItem::new(t!("Обычный цвет метки", "Default mark colour", ja: "印の色を既定に戻す", pt: "Cor padrão da marca", zh: "默认标记颜色")), A::NoColor));
+        }
     }
     if !wins.is_empty() {
         if GetSystemMetrics(SM_CMONITORS) > 1 {
@@ -4344,6 +4445,8 @@ unsafe fn app_menu(hwnd: HWND, h: i32) {
             }
             Some(A::Start) => fly::start_toggle(&launch),
             Some(A::Monitor) => wins.iter().for_each(|&w| next_monitor(w)),
+            Some(A::Color) => if let Some(c) = settings::ask_color(hwnd, mark_colors(|m| m.get(&exe).copied()).unwrap_or(pal().accent)) { set_mark_color(&exe, Some(c)) },
+            Some(A::NoColor) => set_mark_color(&exe, None),
             Some(A::Close) => wins.iter().for_each(|&w| close_window(w)),
             Some(A::Kill) => {
                 let mut pids: Vec<u32> = wins
@@ -6090,6 +6193,16 @@ mod restore_rect_tests {
         assert!(clamp_rect(&mut n, work));
         assert_eq!((n.left, n.top, n.right, n.bottom), (0, 0, 1920, 1040));
         assert!(!clamp_rect(&mut n, work));
+    }
+}
+
+#[cfg(test)]
+mod mark_color_tests {
+    #[test]
+    fn colours_file_skips_bad_lines() {
+        let m = super::parse_mark_colors("c:\\a\\x.exe\tFF0000\nbroken\n\t00FF00\nc:\\y.exe\tGGGGGG\nc:\\z.exe\t1000000\n");
+        assert_eq!(m.len(), 1);
+        assert_eq!(m.get("c:\\a\\x.exe"), Some(&0xFF0000));
     }
 }
 
