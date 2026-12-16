@@ -1,12 +1,62 @@
 //! topbar: run (split out of main.rs; shares its items through `super::*`).
 use super::*;
+use std::sync::atomic::{AtomicU32, AtomicUsize};
 
 static TILE_KEY_DOWN: AtomicBool = AtomicBool::new(false);
 static WIN_DOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0); // LWin 1, RWin 2, from every event the hook sees
+static WIN_HELD: AtomicU32 = AtomicU32::new(0); // Win+key still down: auto-repeat must not re-fire the action
+static PREV_DESKTOP: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 /// The Win keys Windows still holds down although their release already went by.
 fn stuck_win(seen: u8, system: u8) -> u8 {
     system & !seen
+}
+
+/// Tracks LWin (1) and RWin (2) from events the hook sees; Win+L clears them because the release goes to the Secure Desktop.
+fn win_down_after(seen: u8, vk: u32, down: bool) -> u8 {
+    if vk == b'L' as u32 && down && seen != 0 {
+        return 0;
+    }
+    let bit = match vk as u16 { VK_LWIN => 1, VK_RWIN => 2, _ => return seen };
+    if down { seen | bit } else { seen & !bit }
+}
+
+/// (current index, desktop count) from the registry.
+fn desktops() -> Option<(usize, usize)> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RegGetValueW};
+    let key = wide(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops");
+    let get = |name: &str| -> Option<Vec<u8>> {
+        let n = wide(name);
+        let mut buf = vec![0u8; 1024];
+        let mut len = buf.len() as u32;
+        let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), n.as_ptr(), RRF_RT_REG_BINARY, null_mut(), buf.as_mut_ptr().cast(), &mut len) };
+        (r == 0).then(|| { buf.truncate(len as usize); buf })
+    };
+    index_in(&get("VirtualDesktopIDs")?, &get("CurrentVirtualDesktop")?)
+}
+
+fn index_in(ids: &[u8], cur: &[u8]) -> Option<(usize, usize)> {
+    let i = ids.chunks_exact(16).position(|c| c == cur)?;
+    Some((i, ids.len() / 16))
+}
+
+/// Switches to virtual desktop `target` using Ctrl+Win+Left/Right (Win is already held by the user).
+/// shortcut: relies on Windows' own virtual desktop shortcuts being enabled.
+fn switch_desktop(target: usize) {
+    let Some((cur, count)) = desktops() else { return };
+    if target == cur || target >= count { return }
+    PREV_DESKTOP.store(cur, Relaxed);
+    let key = if target > cur { VK_RIGHT } else { VK_LEFT };
+    let tap = |vk: u16, up: bool| {
+        let mut i: INPUT = unsafe { zeroed() };
+        i.r#type = INPUT_KEYBOARD;
+        i.Anonymous.ki = KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { 0 }, time: 0, dwExtraInfo: 0 };
+        i
+    };
+    let seq = [tap(VK_CONTROL, false), tap(key, false), tap(key, true), tap(VK_CONTROL, true)];
+    for _ in 0..cur.abs_diff(target) {
+        unsafe { SendInput(seq.len() as u32, seq.as_ptr(), size_of::<INPUT>() as i32) };
+    }
 }
 
 /// The Windows "Run" box. `rundll32 shell32.dll,#61` cannot do it: ordinal 61 is RunFileDlg(hwnd, icon, dir, title,
@@ -57,17 +107,21 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 return 1;
             }
         }
-        // 0xE8 means "Win was used": reshell swallows Win+E before this hook sees E (#452)
+        // 0xE8 means "Win was used"
         if k.vkCode == 0xE8 && down0 {
             WIN_ALONE.store(false, Relaxed);
         }
-        let win_bit = match k.vkCode as u16 { VK_LWIN => 1, VK_RWIN => 2, _ => 0 };
-        if win_bit != 0 {
-            if down0 { WIN_DOWN.fetch_or(win_bit, Relaxed) } else { WIN_DOWN.fetch_and(!win_bit, Relaxed) };
-        } else if down0 && k.flags & LLKHF_INJECTED == 0 {
+        let prev_win = WIN_DOWN.load(Relaxed);
+        let next_win = win_down_after(prev_win, k.vkCode, down0);
+        if next_win != prev_win {
+            WIN_DOWN.store(next_win, Relaxed);
+            if k.vkCode == b'L' as u32 && down0 {
+                WIN_ALONE.store(false, Relaxed); // Win+L release goes to the Secure Desktop
+            }
+        } else if !matches!(k.vkCode as u16, VK_LWIN | VK_RWIN) && down0 && k.flags & LLKHF_INJECTED == 0 {
             // a lost release leaves Win held: typing G then opened the Game Bar (#308)
             let sys = (GetAsyncKeyState(VK_LWIN as i32) < 0) as u8 | ((GetAsyncKeyState(VK_RWIN as i32) < 0) as u8) << 1;
-            let stuck = stuck_win(WIN_DOWN.load(Relaxed), sys);
+            let stuck = stuck_win(next_win, sys);
             for (bit, vk) in [(1, VK_LWIN), (2, VK_RWIN)] {
                 if stuck & bit != 0 {
                     win_release(vk);
@@ -75,6 +129,9 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             }
         }
         if k.flags & LLKHF_INJECTED == 0 {
+            if !down0 && WIN_HELD.load(Relaxed) == k.vkCode {
+                WIN_HELD.store(0, Relaxed); // also when Win was let go first
+            }
             // Win+Shift+S is our own region clipper (also under Explorer); without explorer nobody opens the screen
             // capture either: PrtSc (when Windows is set to snip with it; otherwise it copies the screen by itself) does it here
             let held = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
@@ -113,6 +170,21 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
                 return 1;
             }
+            // Win+Ctrl+1..3 -> virtual desktop 1..3, Win+` -> previous desktop (consolidated here so one elevated hook owns all Win+ chords)
+            let desktop_id = match k.vkCode {
+                0x31..=0x33 if held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) => Some(k.vkCode as usize - 0x31),
+                0xC0 if !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) => Some(usize::MAX),
+                _ => None,
+            };
+            if let Some(id) = desktop_id && (held(VK_LWIN) || held(VK_RWIN)) {
+                if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
+                    WIN_ALONE.store(false, Relaxed);
+                    keybd_event(0xE8, 0, 0, 0);
+                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    std::thread::spawn(move || switch_desktop(if id == usize::MAX { PREV_DESKTOP.load(Relaxed) } else { id }));
+                }
+                return 1;
+            }
             // Win+Space / Win+Shift+Space: without explorer nobody switches the keyboard layout (Alt+Shift still works, the
             // system handles that one itself). Our own Start in front: the system switcher's request never reaches the elevated
             // bar (UIPI drops it), so it is done here too (#105).
@@ -122,6 +194,21 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     keybd_event(0xE8, 0, 0, 0); // a key between Win down and up: no Start menu on release
                     keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
                     PostMessageW(BAR.load(Relaxed) as HWND, NEXT_LANG, held(VK_SHIFT) as usize, 0);
+                }
+                return 1;
+            }
+            // Win+E / Win+D / Win+I: handled in this elevated hook (not in unelevated reshell, where UIPI drops Win-up whenever
+            // an elevated popup like Win+X takes focus, leaving Win stuck).
+            if matches!(k.vkCode, 0x45 | 0x44 | 0x49) && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
+                if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
+                    WIN_ALONE.store(false, Relaxed);
+                    keybd_event(0xE8, 0, 0, 0); // a key between Win down and up: no Start menu on release
+                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    match k.vkCode {
+                        0x45 => { std::thread::spawn(|| unsafe { open(&wide(winrust_common::THIS_PC)); }); }
+                        0x44 => { std::thread::spawn(winrust_common::desktop::toggle); }
+                        _ => { std::thread::spawn(|| winrust_common::settings::open("ms-settings:")); }
+                    }
                 }
                 return 1;
             }
@@ -150,16 +237,6 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     }
                     return 1;
                 }
-            }
-            // Win+I: without Explorer Windows half-opens its Settings (a black window that eats the clicks, #464)
-            if !EXPLORER_UP.load(Relaxed) && k.vkCode == b'I' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
-                if down0 {
-                    WIN_ALONE.store(false, Relaxed);
-                    keybd_event(0xE8, 0, 0, 0); // a key between Win down and up: no Start menu on release
-                    keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
-                    std::thread::spawn(|| winrust_common::settings::open("ms-settings:")); // the hook must not wait
-                }
-                return 1;
             }
             // Win+V: clipboard history is Explorer's; without it, ours (#171)
             if !EXPLORER_UP.load(Relaxed) && k.vkCode == b'V' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
@@ -247,7 +324,8 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
 
 #[cfg(test)]
 mod tests {
-    use super::stuck_win;
+    use super::{index_in, stuck_win, win_down_after};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LWIN, VK_RWIN};
 
     #[test]
     fn only_a_released_win_key_is_stuck() {
@@ -255,6 +333,24 @@ mod tests {
         assert_eq!(stuck_win(1, 1), 0); // really held
         assert_eq!(stuck_win(2, 3), 1);
         assert_eq!(stuck_win(1, 0), 0); // Windows cannot say (an elevated app in front)
+    }
+
+    #[test]
+    fn win_down_clears_on_release_and_win_l() {
+        let m = win_down_after(0, VK_LWIN as u32, true);
+        assert_eq!(m, 1);
+        assert_eq!(win_down_after(m, b'E' as u32, true), 1);
+        assert_eq!(win_down_after(m, b'L' as u32, true), 0); // Win+L goes to Secure Desktop
+        assert_eq!(win_down_after(0, b'L' as u32, true), 0);
+        let both = win_down_after(m, VK_RWIN as u32, true);
+        assert_eq!(win_down_after(both, VK_LWIN as u32, false), 2);
+    }
+
+    #[test]
+    fn finds_desktop_index() {
+        let ids = [[1u8; 16], [2; 16], [3; 16]].concat();
+        assert_eq!(index_in(&ids, &[2; 16]), Some((1, 3)));
+        assert_eq!(index_in(&ids, &[9; 16]), None);
     }
 }
 
