@@ -1127,7 +1127,12 @@ fn icon_of(p: &PathBuf, dir: bool) -> i32 {
         return si.iSysImageIndex;
     }
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let own = !dir && matches!(ext.as_str(), "exe" | "lnk" | "ico" | "url" | "scr");
+    // a folder customized by desktop.ini is marked read-only or system: only those need the disk (#629)
+    let custom = dir && {
+        let a = unsafe { windows_sys::Win32::Storage::FileSystem::GetFileAttributesW(w(&p.to_string_lossy()).as_ptr()) };
+        a != u32::MAX && a & 0x5 != 0 // READONLY | SYSTEM
+    };
+    let own = custom || (!dir && matches!(ext.as_str(), "exe" | "lnk" | "ico" | "url" | "scr"));
     let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
     let attr = if dir { 0x10 } else { 0x80 }; // DIRECTORY / NORMAL
     let flags = SHGFI_SYSICONINDEX | SHGFI_SMALLICON | if own { 0 } else { SHGFI_USEFILEATTRIBUTES };
