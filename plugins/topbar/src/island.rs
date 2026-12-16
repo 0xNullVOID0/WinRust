@@ -442,8 +442,7 @@ unsafe fn battery(dc: HDC, r: RECT, pct: i32, ac: bool, glyph_c: u32, text_c: u3
 
 /// "Sun, 13 Dec" in the user's language.
 unsafe fn long_date() -> String {
-    let mut t: SYSTEMTIME = zeroed();
-    GetLocalTime(&mut t);
+    let t = display_now();
     let mut b = [0u16; 64];
     let n = GetDateFormatW(0x0400, 0, &t, wide("ddd, d MMM").as_ptr(), b.as_mut_ptr(), 64).max(1) as usize - 1;
     String::from_utf16_lossy(&b[..n])

@@ -76,8 +76,9 @@ use windows_sys::Win32::{
     System::{
         LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW},
         Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
-        SystemInformation::{GetLocalTime, GetTickCount64},
+        SystemInformation::{GetLocalTime, GetSystemTime, GetTickCount64},
         Threading::{OpenProcess, QueryFullProcessImageNameW, TerminateProcess},
+        Time::{FileTimeToSystemTime, SystemTimeToFileTime},
     },
     UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
@@ -2231,12 +2232,26 @@ fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
     });
     let mut primary = btns.len();
     if opt(Opt::OwnMonitor) != 0 && second::enabled() {
-        let of = |w: HWND| unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) } as isize;
-        let main = unsafe { MonitorFromWindow(BAR.load(Relaxed) as HWND, MONITOR_DEFAULTTOPRIMARY) } as isize;
+        // Asked by geometry, never by the bar window's current monitor: a bar that slides away (fullscreen, auto-hide)
+        // can end up at the other monitor's edge, which made the secondary bar think it had no windows (pins only).
+        let of = |w: HWND| unsafe { mon_id(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST)) };
+        let main = unsafe { mon_id(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTONEAREST)) };
         (btns, primary) = by_monitor(btns, main, of);
     }
     PRIMARY_N.set(primary);
     btns
+}
+
+/// A monitor's identity that survives display changes and bar moves: the origin of its rectangle in virtual-screen
+/// coordinates (unlike HMONITOR, which Windows may re-create). The primary monitor is (0, 0) = 0, the same value `Btn.mon`
+/// uses for the primary entries of `by_monitor`.
+pub(crate) unsafe fn mon_id(mon: HMONITOR) -> isize {
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(mon, &mut mi) == 0 {
+        return 0;
+    }
+    ((mi.rcMonitor.left as i64) << 32 | (mi.rcMonitor.top as i64 & 0xffff_ffff)) as isize
 }
 
 /// One entry per button and monitor, so every index-based click, menu and preview sees only that bar's windows (#350).
@@ -3065,7 +3080,7 @@ fn in_the_way(class: &str, zoomed: bool, win: [i32; 4], bar: [i32; 4]) -> bool {
 pub(crate) unsafe fn front_covers(bar_wnd: HWND, bar: [i32; 4]) -> bool {
     let fg = GetForegroundWindow();
     if fg.is_null() || fg == bar_wnd || IsIconic(fg) != 0 || IsWindowVisible(fg) == 0
-        || MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) != MonitorFromWindow(bar_wnd, MONITOR_DEFAULTTOPRIMARY) {
+        || MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) != MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTONEAREST) {
         return false;
     }
     let mut cls = [0u16; 64];
@@ -3447,16 +3462,91 @@ unsafe fn view_sig() -> u64 {
 }
 
 unsafe fn clock_texts() -> (String, String) {
-    clock_texts_of(0x0400) // LOCALE_USER_DEFAULT
+    let (off, h24) = clock_prefs();
+    let t = display_now();
+    let (time, date) = clock_texts_for(&t, 0x0400, h24.unwrap_or(off.is_some()));
+    (time, date)
 }
 /// The time and the date as `locale` (an LCID) formats them: short time without seconds, short date.
 unsafe fn clock_texts_of(locale: u32) -> (String, String) {
     let mut t: SYSTEMTIME = zeroed();
     GetLocalTime(&mut t);
-    let (mut a, mut b) = ([0u16; 40], [0u16; 40]);
-    let n = GetTimeFormatW(locale, 2, &t, null(), a.as_mut_ptr(), 40).max(1) as usize - 1; // TIME_NOSECONDS
-    let m = GetDateFormatW(locale, 1, &t, null(), b.as_mut_ptr(), 40).max(1) as usize - 1; // DATE_SHORTDATE
-    (String::from_utf16_lossy(&a[..n]), String::from_utf16_lossy(&b[..m]))
+    clock_texts_for(&t, locale, false)
+}
+/// Time and date of a SYSTEMTIME; `h24` formats the time as HH:mm, whatever the locale's short time looks like.
+unsafe fn clock_texts_for(t: &SYSTEMTIME, locale: u32, h24: bool) -> (String, String) {
+    let time = if h24 {
+        format!("{:02}:{:02}", t.wHour, t.wMinute)
+    } else {
+        let mut a = [0u16; 40];
+        let n = GetTimeFormatW(locale, 2, t, null(), a.as_mut_ptr(), 40).max(1) as usize - 1; // TIME_NOSECONDS
+        String::from_utf16_lossy(&a[..n])
+    };
+    let mut b = [0u16; 40];
+    let m = GetDateFormatW(locale, 1, t, null(), b.as_mut_ptr(), 40).max(1) as usize - 1; // DATE_SHORTDATE
+    (time, String::from_utf16_lossy(&b[..m]))
+}
+
+/// %ProgramData%\WinRust\clock-offset.txt: hours from UTC to show instead of the system time zone ("8" = Beijing
+/// time); absent or not a whole number from -12 to 14 = the system's local time. clock-24h.txt: "1" = 24-hour HH:mm,
+/// "0" = the locale's format; absent = 24-hour when a fixed offset is set, the locale's format otherwise.
+fn clock_cfg_file(name: &str) -> Option<PathBuf> {
+    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join(name))
+}
+
+fn clock_offset_of(s: &str) -> Option<i32> {
+    let s = s.trim();
+    let s = s.strip_prefix("UTC").or_else(|| s.strip_prefix("GMT")).unwrap_or(s).trim();
+    let n: i32 = s.parse().ok()?;
+    (-12..=14).contains(&n).then_some(n)
+}
+
+thread_local! {
+    static CLOCK_CFG: Cell<(u64, (Option<i32>, Option<bool>))> = const { Cell::new((u64::MAX, (None, None))) };
+}
+
+/// (fixed UTC offset in hours, forced 24-hour setting), re-read at most once a second so the files can be edited live.
+fn clock_prefs() -> (Option<i32>, Option<bool>) {
+    let sec = unsafe { GetTickCount64() / 1000 };
+    CLOCK_CFG.with(|c| {
+        let (at, v) = c.get();
+        if at == sec {
+            return v;
+        }
+        let read = |name: &str| clock_cfg_file(name).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        let off = clock_offset_of(&read("clock-offset.txt"));
+        let h24 = match read("clock-24h.txt").trim().to_ascii_lowercase().as_str() {
+            "" => None,
+            "0" | "false" | "no" | "off" => Some(false),
+            _ => Some(true),
+        };
+        let v = (off, h24);
+        c.set((sec, v));
+        v
+    })
+}
+
+/// The time the bar shows: the system's local time, or UTC shifted by clock-offset.txt when that file sets one.
+pub(crate) unsafe fn display_now() -> SYSTEMTIME {
+    let (off, _) = clock_prefs();
+    let Some(h) = off else {
+        let mut t: SYSTEMTIME = zeroed();
+        GetLocalTime(&mut t);
+        return t;
+    };
+    let mut utc: SYSTEMTIME = zeroed();
+    GetSystemTime(&mut utc);
+    let (mut ft, mut shifted) = (zeroed::<FILETIME>(), zeroed::<SYSTEMTIME>());
+    if SystemTimeToFileTime(&utc, &mut ft) == 0 {
+        return utc;
+    }
+    let ticks = ((ft.dwHighDateTime as u64) << 32 | ft.dwLowDateTime as u64) as i64 + h as i64 * 3600 * 10_000_000;
+    if ticks < 0 {
+        return utc;
+    }
+    ft.dwLowDateTime = ticks as u32;
+    ft.dwHighDateTime = (ticks >> 32) as u32;
+    if FileTimeToSystemTime(&ft, &mut shifted) == 0 { utc } else { shifted }
 }
 
 // ITaskbarList3::SetOverlayIcon on the Windows task band. Keep a copy; callers own the original.

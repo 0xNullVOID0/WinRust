@@ -1784,8 +1784,7 @@ pub fn toggle(k: Kind) {
         NOTE.set(String::new());
         CONFIRM.set(-1);
         OVER.set(None);
-        let mut t: SYSTEMTIME = zeroed();
-        GetLocalTime(&mut t);
+        let t = display_now();
         CAL.set((t.wYear as i32, t.wMonth as i32));
         SELDAY.set((0, 0, 0)); // each opening starts on today
         REM_TEXT.set(String::new());
@@ -2117,8 +2116,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         Act::NoteOpen(id) => crate::notif::open(id),
         Act::NoteClear => crate::notif::clear(),
         Act::CalToday => {
-            let mut t: SYSTEMTIME = zeroed();
-            GetLocalTime(&mut t);
+            let t = display_now();
             CAL.set((t.wYear as i32, t.wMonth as i32));
             SELDAY.set((0, 0, 0));
         }
