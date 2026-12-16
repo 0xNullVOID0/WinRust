@@ -424,7 +424,11 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     flip(Opt::IslandSlim);
                     island::update();
                 }),
-                Row::new(t!("Наведите, чтобы раскрыть; клик закрепляет, правый клик сворачивает", "Hover to open it; a click keeps it open, a right click folds it", ja: "ポインターで展開、クリックで固定、右クリックでたたむ", pt: "Passe o mouse para abrir; um clique fixa, o botão direito recolhe", zh: "悬停展开；单击保持展开，右键收起"), Kind::Head, |_| {}),
+                toggle(t!("Не сворачивать при воспроизведении", "Stay expanded during playback", ja: "再生中は展開したままにする", pt: "Manter expandida durante a reprodução", zh: "播放时保持展开"), crate::opt(Opt::IslandKeepOpen) != 0, || {
+                    flip(Opt::IslandKeepOpen);
+                    island::update();
+                }),
+                Row::new(t!("Наведение раскрывает, клик закрепляет, правый клик открывает меню", "Hover to expand, click to pin, right-click for options", ja: "ホバーで展開、クリックで固定、右クリックでメニュー", pt: "Passe para expandir, clique para fixar, botão direito para opções", zh: "悬停展开，单击固定，右键打开菜单"), Kind::Head, |_| {}),
             ]
         }
         6 => {
@@ -503,6 +507,14 @@ fn keep_visible(now: i32, i: usize, h: i32) -> i32 {
 }
 
 /// Opens the window, or brings the open one to the front.
+pub(crate) unsafe fn island_settings() {
+    bar_settings();
+    let h = WIN.get();
+    if !h.is_null() {
+        goto(h, 5);
+    }
+}
+
 pub(crate) unsafe fn bar_settings() {
     let w = WIN.get();
     if !w.is_null() && IsWindow(w) != 0 {

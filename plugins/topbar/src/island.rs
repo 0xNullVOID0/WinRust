@@ -3,7 +3,7 @@
 //!   - slim:     a thin line, when "fold into a thin line" is on and nothing plays, or after a right click;
 //!   - compact:  the clock, or a moving equalizer and the track's title while music plays;
 //!   - expanded: time and date, the track with previous / play-pause / next, the battery.
-//! It opens while the pointer is over it, a click keeps it open (a second click lets it go), a right click folds it.
+//! It opens while the pointer is over it, a click keeps it open (a second click lets it go), a right click opens its menu.
 //! A new track opens it for a few seconds. It hides while a fullscreen app runs.
 //!
 //! It is painted in the bar's colours and transparency (the style, custom colours, opacity), re-read every frame.
@@ -57,6 +57,7 @@ struct State {
 }
 
 thread_local! {
+    static MOVE_PENDING: Cell<bool> = const { Cell::new(false) };
     static ST: RefCell<State> = const { RefCell::new(State {
         hwnd: null_mut(), w: 0.0, h: 0.0, vw: 0.0, vh: 0.0, alpha: 0.0, hover: false, pinned: false, folded: false,
         peek_until: 0, hot: -1, track: String::new(), phase: 0.0, shown: false, last_frame: 0, last_poll: 0,
@@ -147,7 +148,8 @@ fn media_buttons(w: i32, h: i32) -> [RECT; 3] {
 
 /// The expanded island is tall enough for its buttons (they appear once it has grown).
 fn has_controls(h: i32) -> bool {
-    h > sc(100)
+    // Art ends at y=66. The centre button starts 58 px above the bottom.
+    h - sc(38) - sc(40) / 2 >= sc(66) + if notch() { sc(4) } else { 0 }
 }
 
 fn hit(r: &RECT, x: i32, y: i32) -> bool {
@@ -225,7 +227,7 @@ fn watch_media() {
                 let _ = old.RemoveMediaPropertiesChanged(a);
                 let _ = old.RemovePlaybackInfoChanged(b);
             }
-            if let Ok(s) = m.GetCurrentSession() {
+            if let Some(s) = crate::quick::preferred_session(m) {
                 let a = s.MediaPropertiesChanged(&TypedEventHandler::new(|_, _| {
                     refresh();
                     Ok(())
@@ -266,7 +268,8 @@ unsafe fn step() -> bool {
             s.peek_until = t + 3000;
         }
         s.track = title;
-        let size = target(s.hover, s.pinned, s.folded, t < s.peek_until, slim_allowed(), playing);
+        let keep_open = playing && !s.folded && crate::opt(Opt::IslandKeepOpen) != 0;
+        let size = target(s.hover, s.pinned || keep_open, s.folded, t < s.peek_until, slim_allowed(), playing);
         let (tw, th) = dims(size, playing, m.is_some());
         // real elapsed time: a late WM_TIMER must not slow the animation down (clamped after a rest)
         let dt = (t.saturating_sub(s.last_frame) as f32 / 1000.0).clamp(0.004, 0.05);
@@ -411,7 +414,9 @@ unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>) {
     }
 
     // 3. coverage -> premultiplied alpha; GDI left alpha 0 everywhere, so it is set from the mask alone
-    let a_all = (alpha.clamp(0.0, 1.0) * 255.0 * i18n::style::bar_opacity() as f32 / 100.0) as u32; // the bar's transparency too
+    // Keep the rounded mask and fullscreen fade, but give controls a solid surface.
+    let opacity = if expanded_ish || ST.with_borrow(|s| s.hover) { 100 } else { i18n::style::bar_opacity() };
+    let a_all = (alpha.clamp(0.0, 1.0) * 255.0 * opacity as f32 / 100.0) as u32;
     for (p, &c) in px.iter_mut().zip(mask.iter()) {
         let a = c as u32 * a_all / 255;
         let (r, g, b) = ((*p >> 16 & 255) * a / 255, (*p >> 8 & 255) * a / 255, (*p & 255) * a / 255);
@@ -555,6 +560,7 @@ unsafe fn pointer_in(hwnd: HWND) -> Option<(i32, i32)> {
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER if wp == TIMER => {
+            MOVE_PENDING.set(false);
             // the hover follows the pointer itself: WM_MOUSELEAVE misses a pointer that leaves while the window shrinks
             let over = pointer_in(h);
             let (w, hh) = ST.with_borrow(|s| (sc(s.w as i32), sc(s.h as i32)));
@@ -600,7 +606,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             0
         }
         WM_MOUSEMOVE => {
-            SetTimer(h, TIMER, FRAME_MS, None); // react at once
+            // Resetting the same timer on every move can postpone the first
+            // hover frame indefinitely on high-rate mice.
+            if !MOVE_PENDING.replace(true) {
+                SetTimer(h, TIMER, FRAME_MS, None);
+            }
             0
         }
         WM_LBUTTONDOWN => {
@@ -618,6 +628,18 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             0
         }
         WM_RBUTTONUP => {
+            let menu = CreatePopupMenu();
+            if menu.is_null() { return 0; }
+            let settings = t!("Настройки острова", "Island settings", ja: "アイランドの設定", pt: "Configurações da ilha", zh: "灵动岛设置");
+            let fold = t!("Свернуть", "Fold", ja: "たたむ", pt: "Recolher", zh: "收起");
+            AppendMenuW(menu, MF_STRING, 1, wide(settings).as_ptr());
+            AppendMenuW(menu, MF_STRING, 2, wide(fold).as_ptr());
+            let mut pt = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut pt);
+            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, null());
+            DestroyMenu(menu);
+            if cmd == 1 { settings::island_settings(); }
+            if cmd != 2 { return 0; }
             ST.with_borrow_mut(|s| {
                 s.folded = true;
                 s.pinned = false;
@@ -684,6 +706,12 @@ mod tests {
         }
         assert!((x - 100.0).abs() < 0.5, "x = {x}");
         assert!(peak < 110.0, "overshoots too much: {peak}");
+    }
+
+    #[test]
+    fn media_controls_do_not_overlap_the_art_while_growing() {
+        assert!(!has_controls(sc(110)));
+        assert!(has_controls(sc(124) + if notch() { sc(4) } else { 0 }));
     }
 
     #[test]
