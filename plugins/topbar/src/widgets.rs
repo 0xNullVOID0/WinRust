@@ -69,7 +69,42 @@ fn net_text() -> String {
     format!("↓{} ↑{}", rate(down), rate(up))
 }
 
-fn own() -> Vec<String> {
+const HISTORY: usize = 6;
+static LOAD: Mutex<[u8; HISTORY]> = Mutex::new([0; HISTORY]);
+
+fn record(samples: &mut [u8; HISTORY], percent: u8) -> bool {
+    let before = *samples;
+    samples.rotate_left(1);
+    samples[HISTORY - 1] = percent;
+    *samples != before
+}
+
+pub(crate) fn meter_width() -> i32 {
+    if crate::opt(Opt::CpuWidget) == 2 && !vert() { sc(30) } else { 0 }
+}
+
+pub(crate) fn cpu_tip() -> String {
+    format!("CPU {}%", LOAD.lock().unwrap()[HISTORY - 1])
+}
+
+// Six one-second samples, newest at the right. A faint full-height track shows the scale.
+unsafe fn paint_meter(dc: HDC, left: i32, mid: i32, w: i32) {
+    let p = pal();
+    let samples = *LOAD.lock().unwrap();
+    let h = sc(18);
+    let start = left + (w - sc(23)) / 2;
+    for (i, &pct) in samples.iter().enumerate() {
+        let x = i as i32 * 4;
+        let r = RECT { left: start + sc(x), right: start + sc(x + 3), top: mid - h / 2, bottom: mid - h / 2 + h };
+        fill(dc, r, mix(p.bg, p.text, 0.14), sc(2));
+        let height = ((h * pct as i32 + 50) / 100).max(sc(2));
+        let color = if i == HISTORY - 1 { p.text } else { p.accent };
+        fill(dc, RECT { top: r.bottom - height, ..r }, color, sc(2));
+    }
+}
+
+fn own() -> (Vec<String>, bool) {
+    let mut changed = false;
     use windows_sys::Win32::System::{SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX}, Threading::GetSystemTimes};
     let mut v = Vec::new();
     if crate::opt(Opt::CpuWidget) != 0 {
@@ -79,7 +114,12 @@ fn own() -> Vec<String> {
         let n = |f: &FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
         let now = (n(&t[0]), n(&t[1]) + n(&t[2])); // kernel time includes the idle time
         let was = std::mem::replace(&mut *TIMES.lock().unwrap(), now);
-        v.push(format!("CPU {}%", busy(was, now)));
+        let pct = busy(was, now) as u8;
+        if crate::opt(Opt::CpuWidget) == 2 {
+            changed = record(&mut LOAD.lock().unwrap(), pct);
+        } else {
+            v.push(format!("CPU {pct}%"));
+        }
     }
     if crate::opt(Opt::MemWidget) != 0 {
         let mut m: MEMORYSTATUSEX = unsafe { zeroed() };
@@ -90,7 +130,7 @@ fn own() -> Vec<String> {
     if crate::opt(Opt::NetWidget) != 0 {
         v.push(net_text());
     }
-    v
+    (v, changed)
 }
 
 fn texts() -> Vec<String> {
@@ -101,9 +141,9 @@ fn texts() -> Vec<String> {
 
 /// Once a second: true when a widget's text changed.
 pub(crate) fn poll() -> bool {
-    let new = own();
+    let (new, meter_changed) = own();
     let changed = std::mem::replace(&mut *OWN.lock().unwrap(), new.clone()) != new;
-    poll_mods() | changed
+    poll_mods() | changed | meter_changed
 }
 
 /// Reads the file again when it changed; true when the texts did.
@@ -167,25 +207,29 @@ fn slots(dc: HDC, f: HFONT, t: &[String]) -> Vec<i32> {
 pub(crate) fn width() -> i32 {
     let t = texts();
     if t.is_empty() || vert() {
-        return 0;
+        return meter_width();
     }
     unsafe {
         let [_, f_small, _, _] = bar_fonts();
         let dc = CreateCompatibleDC(null_mut());
         let w: i32 = slots(dc, f_small, &t).iter().map(|w| w + sc(GAP)).sum::<i32>() + sc(GAP);
         DeleteDC(dc);
-        w
+        w + meter_width()
     }
 }
 
 pub(crate) unsafe fn paint(dc: HDC, x0: i32, top: i32, bot: i32) {
+    let meter = meter_width();
+    if meter > 0 {
+        paint_meter(dc, x0, (top + bot) / 2, meter);
+    }
     let t = texts();
     if t.is_empty() || vert() {
         return;
     }
     let [_, f_small, _, _] = bar_fonts();
     let ws = slots(dc, f_small, &t); // the widths `width()` gave the layout: a pill keeps its size when it is repainted
-    let mut x = x0 + sc(GAP);
+    let mut x = x0 + meter + sc(GAP);
     let (pt, pb) = (top + sc(4), bot - sc(4));
     for (i, s) in t.iter().enumerate() {
         let w = ws.get(i).copied().unwrap_or(0);
@@ -213,6 +257,17 @@ mod tests {
     fn processor_load_is_the_share_not_idle() {
         assert_eq!(super::busy((100, 200), (150, 400)), 75);
         assert_eq!(super::busy((0, 0), (0, 0)), 0);
+    }
+
+    #[test]
+    fn meter_keeps_six_samples_and_stops_repainting_at_rest() {
+        let mut samples = [0; super::HISTORY];
+        for v in [100, 0, 25, 50, 75, 99, 30] {
+            assert!(super::record(&mut samples, v));
+        }
+        assert_eq!(samples, [0, 25, 50, 75, 99, 30]);
+        for _ in 0..5 { assert!(super::record(&mut samples, 30)); }
+        assert!(!super::record(&mut samples, 30));
     }
 
     #[test]

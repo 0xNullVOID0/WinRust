@@ -162,6 +162,7 @@ const GEAR: i32 = -12; // the gear at the left end: the bar's settings window
 const GEAR_X: (i32, i32) = (6, 36); // its left edge and width, before scaling (sc() is applied where used)
 const POW_R: i32 = -15; // Restart button next to the clock (#173)
 const POW_S: i32 = -16; // Shut down button
+const CPU_METER: i32 = -18;
 const KEYB: i32 = -17; // touch keyboard button, in the same pill (#195)
 // The right group: the language label, then one pill with the wifi, the volume and (on a laptop) the battery with its
 // percentage. layout() adds these up and paint() draws them at the same offsets, so the group is as wide as it draws.
@@ -172,7 +173,7 @@ const SYS_BAT_W: i32 = 22; // the battery itself
 const SYS_BAT_PCT: i32 = 40; // the percentage next to it
 const SYS_BAT: i32 = SYS_BAT_W + 8 + SYS_BAT_PCT; // 70: the battery and the percentage
 const SYS_END: i32 = 2; // air after the last icon, inside the pill
-const CLOCK_PAD: i32 = 10; // air on each side of the clock block
+const CLOCK_PAD: i32 = 6; // air on each side of the clock block
 const CLOCK_MIN: i32 = 72; // a short date ("1/1/2026") must not make the block hug its edges
 const SYS_GRP: i32 = -11; // hover key of the one pill around wifi + volume + battery (they open the same panel)
 const START_CHANGED: u32 = WM_APP + 22;
@@ -398,10 +399,15 @@ fn bar_h() -> i32 {
     let d = [-6, 0, 8][i18n::style::bar_size() as usize % 3]; // small / normal / large
     if vert() { sc(60 + d) } else { sc(BAR_H + d) }
 }
+fn lang_slot() -> i32 {
+    // A single CJK layout indicator needs less room than a three-letter tag.
+    if !vert() && LANG_LABEL.with_borrow(|s| s.chars().count() == 1) { 28 } else { SYS_LANG }
+}
+
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
 /// volume icon and the clock (and a click on empty space opened the battery panel).
 fn sys_w() -> i32 {
-    sc(SYS_LANG + SYS_WIFI + SYS_VOL + SYS_END + if BAT.get().0 >= 0 { SYS_BAT } else { 0 })
+    sc(lang_slot() + SYS_WIFI + SYS_VOL + SYS_END + if BAT.get().0 >= 0 { SYS_BAT } else { 0 })
 }
 /// Width and height of `s` in the font `f` of `dc`.
 unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
@@ -812,6 +818,7 @@ unsafe fn tip_text(h: i32) -> String {
             Link::Cable => t!("Интернет по кабелю", "Internet over a cable", ja: "有線のインターネット", pt: "Internet por cabo", zh: "有线网络", es: "Internet por cable", de: "Internet über Kabel", fr: "Internet par câble", tr: "Kablolu internet", tw: "有線網路").into(),
             Link::Offline => t!("Нет подключения к сети", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接", es: "No conectado", de: "Nicht verbunden", fr: "Non connecté", tr: "Bağlı değil", tw: "未連線").into(),
         },
+        CPU_METER => widgets::cpu_tip(),
         VOL_I => vol_tip(),
         BAT_I => match BAT.get() {
             (p, ac) if p >= 0 => format!("Battery {p}%{}", if ac { " · plugged in" } else { "" }),
@@ -2583,7 +2590,11 @@ fn drag_slot(axis: i32, x0: i32, bw: i32, gap: i32, count: i32, apps_left: i32, 
 fn layout(w: i32) -> Layout {
     let gap = sc(4);
     let clock = (w - sc(6) - clock_w(), w - sc(6));
-    let power = (clock.0 - sc(4) - sc(32) * power_keys().len() as i32, clock.0 - sc(4));
+    let power = if power_keys().is_empty() {
+        (clock.0, clock.0)
+    } else {
+        (clock.0 - sc(4) - sc(32) * power_keys().len() as i32, clock.0 - sc(4))
+    };
     let sys = (power.0 - sc(4) - sys_w(), power.0 - sc(4));
     let wid = (sys.0 - widgets::width(), sys.0);
     let apps = (wid.0 - sc(24) * tray_count() as i32, wid.0);
@@ -2677,11 +2688,11 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     }
     if x >= l.sys.0 {
         let d = x - l.sys.0;
-        let (lw, ww) = (sc(SYS_LANG), sc(SYS_WIFI));
+        let (lw, ww) = (sc(lang_slot()), sc(SYS_WIFI));
         return if d < lw { LANG } else if d < lw + ww { WIFI_I } else if d < lw + ww + sc(SYS_VOL) { VOL_I } else if BAT.get().0 >= 0 { BAT_I } else { NONE };
     }
     if x >= l.wid.0 {
-        return NONE; // a widget is text only
+        return if x < l.wid.0 + widgets::meter_width() { CPU_METER } else { NONE };
     }
     if x >= l.apps.0 {
         // no chevron when nothing is hidden: the first kept icon then sits in its slot
@@ -3502,15 +3513,15 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     });
 
     paint_power(dc, &l, hot, f_glyph, cell);
-    glow(dc, LANG, hot == LANG, cell(l.sys.0, sc(SYS_LANG)), pal().bg, pal().hover, sc(8));
-    let grp = cell(l.sys.0 + sc(SYS_LANG + 2), l.sys.1 - l.sys.0 - sc(SYS_LANG + 2));
+    glow(dc, LANG, hot == LANG, cell(l.sys.0, sc(lang_slot())), pal().bg, pal().hover, sc(8));
+    let grp = cell(l.sys.0 + sc(lang_slot() + 2), l.sys.1 - l.sys.0 - sc(lang_slot() + 2));
     let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
     if tg > 0.01 || pg > 0.0 {
         fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
     }
     SelectObject(dc, f_bold);
-    LANG_LABEL.with_borrow(|label| text(dc, label, cell(l.sys.0, sc(SYS_LANG)), pal().text, DT_CENTER));
-    let y0 = l.sys.0 + sc(SYS_LANG);
+    LANG_LABEL.with_borrow(|label| text(dc, label, cell(l.sys.0, sc(lang_slot())), pal().text, DT_CENTER));
+    let y0 = l.sys.0 + sc(lang_slot());
     net_icon(dc, cx, y0 + sc(SYS_WIFI) / 2, icon_sc(17), f_glyph);
     SelectObject(dc, f_glyph);
     let (vol, muted) = VOL.get();
@@ -3844,15 +3855,15 @@ unsafe fn paint(hwnd: HWND) {
     // system group: language on its own, then one pill for wifi + volume + battery (like Windows 11: they open one panel)
     paint_power(dc, &l, hot, f_glyph, |s, len| RECT { left: s, top, right: s + len, bottom: bot });
     let tb = RECT { left: l.sys.0, top, right: l.sys.1, bottom: bot };
-    glow(dc, LANG, hot == LANG, cell(tb.left, sc(SYS_LANG)), pal().bg, pal().hover, sc(8));
-    let grp = RECT { left: tb.left + sc(SYS_LANG + 2), top, right: tb.right, bottom: bot };
+    glow(dc, LANG, hot == LANG, cell(tb.left, sc(lang_slot())), pal().bg, pal().hover, sc(8));
+    let grp = RECT { left: tb.left + sc(lang_slot() + 2), top, right: tb.right, bottom: bot };
     let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
     if tg > 0.01 || pg > 0.0 {
         fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
     }
-    let x = tb.left + sc(SYS_LANG);
+    let x = tb.left + sc(lang_slot());
     SelectObject(dc, f_bold);
-    LANG_LABEL.with_borrow(|label| text(dc, label, cell(tb.left, sc(SYS_LANG)), pal().text, DT_CENTER));
+    LANG_LABEL.with_borrow(|label| text(dc, label, cell(tb.left, sc(lang_slot())), pal().text, DT_CENTER));
     net_icon(dc, x + sc(SYS_WIFI) / 2, mid, icon_sc(17), f_glyph);
     SelectObject(dc, f_glyph);
     let (vol, muted) = VOL.get();
@@ -4896,10 +4907,11 @@ unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
         CLOCK => (l.clock.0 + l.clock.1) / 2,
         SHOWDESK => l.clock.1 + sc(3),
         POW_R | POW_S | KEYB => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(32) + sc(16),
-        LANG => l.sys.0 + sc(21),
-        WIFI_I => l.sys.0 + sc(58),
-        VOL_I => l.sys.0 + sc(90),
-        BAT_I => l.sys.0 + sc(130),
+        CPU_METER => l.wid.0 + widgets::meter_width() / 2,
+        LANG => l.sys.0 + sc(lang_slot()) / 2,
+        WIFI_I => l.sys.0 + sc(lang_slot()) + sc(SYS_WIFI) / 2,
+        VOL_I => l.sys.0 + sc(lang_slot()) + sc(SYS_WIFI) + sc(SYS_VOL) / 2,
+        BAT_I => l.sys.0 + sc(lang_slot()) + sc(SYS_WIFI) + sc(SYS_VOL) + sc(SYS_BAT) / 2,
         t if (TAPP..TAPP + 100).contains(&t) => l.apps.0 + (t - TAPP) * sc(24) + sc(12),
         i => l.btn_pos(i) + l.btn_width(i) / 2,
     }
@@ -5051,6 +5063,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if work_area_drifted() && may_fix_drift() { fix_work_area_drift(hwnd); }
             refresh_status();
             if widgets::poll() {
+                if HOT.get() == CPU_METER && IsWindowVisible(TIPWND.get()) != 0 {
+                    show_tip(widgets::cpu_tip(), tip_cx(&bar_layout(hwnd), CPU_METER));
+                }
                 // a mod's widget text changed (a file date check, once a second); this tick may run on another window.
                 // Only that strip is repainted: a pill keeps its width, so nothing else on the bar has to move (#466)
                 let bar = BAR.load(Relaxed) as HWND;
@@ -5713,6 +5728,16 @@ mod tests {
             }
             DeleteDC(dc);
         }
+    }
+
+    #[test]
+    fn single_layout_indicator_has_a_compact_slot() {
+        use super::*;
+        let saved = LANG_LABEL.replace("ENG".to_string());
+        assert_eq!(lang_slot(), SYS_LANG);
+        LANG_LABEL.set("中".to_string());
+        if !vert() { assert_eq!(lang_slot(), 28); }
+        LANG_LABEL.set(saved);
     }
 
     /// The right group ends where its last icon ends: a wider slot was the hole between the volume icon and the clock
