@@ -23,6 +23,7 @@ mod app_icon; // the app-icon size rule, pure so it can be tested on any host
 mod clip;
 mod icon_contrast;
 mod widgets; // the mods' widgets on the bar
+mod emoji;
 mod hist;
 mod fly;
 mod alt_order; // Alt+Tab order: normal windows before always-on-top overlays
@@ -191,6 +192,7 @@ const LANG_READY: u32 = WM_APP + 21; // a lang worker has a new label
 const TILE_WINDOWS: u32 = WM_APP + 19; // posted by the keyboard hook: Ctrl+Alt+T
 const VOLKEY: u32 = WM_APP + 14; // posted by the keyboard hook: a volume key (wp 0 up, 1 down, 2 mute)
 const WIN_V: u32 = WM_APP + 18; // posted by the keyboard hook: Win+V with no explorer (our clipboard history, #171)
+const WIN_EMOJI: u32 = WM_APP + 22; // posted by the keyboard hook: Win+. / Win+; with no explorer (#581)
 const SNIP: u32 = WM_APP + 13; // posted by the keyboard hook: PrtSc / Win+Shift+S with no explorer to handle them
 static EXPLORER_UP: AtomicBool = AtomicBool::new(true); // explorer's taskbar exists (it handles PrtSc itself then); refreshed by the bar
 static SHELL_EXPLORER: AtomicBool = AtomicBool::new(true); // Explorer is the shell, even without a taskbar of its own
@@ -5010,6 +5012,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let (x, w) = bar_x_w();
             hist::show(hwnd, x + w / 2);
         }
+        WIN_EMOJI => emoji::show(),
         0x031D => hist::on_update(hwnd), // WM_CLIPBOARDUPDATE
         NEXT_LANG => next_lang(hwnd, wp == 1),
         TILE_WINDOWS => tile_windows(),
