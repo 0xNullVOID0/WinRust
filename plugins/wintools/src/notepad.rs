@@ -169,9 +169,15 @@ fn apply_font(e: HWND) {
     let f = FACE.with_borrow(|f| *f);
     let font = f.map_or_else(|| crate::gui::font("Consolas", 11), |lf| unsafe { CreateFontIndirectW(&lf) });
     let dirty = send(e, EM_GETMODIFY, 0, 0);
-    send(e, WM_SETFONT, font as usize, 1);
+    // WM_SETFONT replaces RichEdit's default character format: the colour must be set again after it.
+    crate::look_order::apply(
+        || {
+            send(e, WM_SETFONT, font as usize, 1);
+            send(e, EM_SETZOOM, ZOOM.get() as usize, 100);
+        },
+        || crate::theme::colour(e),
+    );
     send(e, EM_SETMODIFY, dirty as usize, 0);
-    send(e, EM_SETZOOM, ZOOM.get() as usize, 100);
 }
 
 // tabs on top, then the menu row, the text, the status line
@@ -290,8 +296,7 @@ fn new_tab() {
     send(e, EM_SETUNDOLIMIT, 1000, 0);
     send(e, EM_SETEVENTMASK, 0, (ENM_CHANGE | ENM_SELCHANGE) as isize);
     send(e, 0xD3 /* EM_SETMARGINS */, 3, (px(14) | px(14) << 16) as isize);
-    crate::theme::colour(e);
-    apply_font(e);
+    apply_font(e); // sets the colour too, after the font
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(200);
     let tab = ctl(h, "BUTTON", "", BS_PUSHBUTTON as u32, 0, NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     set_kind(tab, KIND_TAB);
