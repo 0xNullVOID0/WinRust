@@ -104,6 +104,69 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
     });
 }
 
+/// WM_COPYDATA (dwData 0) from SHAppBarMessage: dwMessage at 0x28, then the handle to shell32's shared copy of the caller's
+/// APPBARDATA and the caller's pid: 8-byte handle at 0x30 + pid at 0x38 on x64 (0x40 bytes), WoW64 0x38 bytes with the
+/// handle at 0x2C and the pid at 0x30.
+fn appbar_request(d: &[u8]) -> Option<(u32, usize, u32)> {
+    if d.len() < 0x34 {
+        return None;
+    }
+    let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
+    if d.len() >= 0x40 {
+        Some((u(0x28), u64::from_le_bytes(d[0x30..0x38].try_into().unwrap()) as usize, u(0x38)))
+    } else {
+        Some((u(0x28), u(0x2C) as usize, u(0x30)))
+    }
+}
+
+/// The taskbar strip the bar itself occupies on the primary monitor, for ABM_GETTASKBARPOS.
+unsafe fn taskbar_strip() -> (u32, RECT) {
+    let (cx, cy, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), bar_h());
+    if vert() {
+        if i18n::style::side() == i18n::style::Side::Left {
+            (ABE_LEFT, RECT { left: 0, top: 0, right: h, bottom: cy })
+        } else {
+            (ABE_RIGHT, RECT { left: cx - h, top: 0, right: cx, bottom: cy })
+        }
+    } else if at_top() {
+        (ABE_TOP, RECT { left: 0, top: 0, right: cx, bottom: h })
+    } else {
+        let bottom = cy - dock_gap();
+        (ABE_BOTTOM, RECT { left: 0, top: bottom - h, right: cx, bottom })
+    }
+}
+
+/// Answers SHAppBarMessage(ABM_GETTASKBARPOS) when explorer's taskbar is not there (rs-shell). Apps that only add their
+/// tray icon when a taskbar exists (walk's NotifyIcon: Tailscale, #471) otherwise never call NIM_ADD. The reply goes into
+/// shell32's shared copy of the caller's APPBARDATA: uEdge at 0x0C, rc at 0x10. SHLockShared/SHUnlockShared map it.
+unsafe fn appbar_answer(d: &[u8]) -> LRESULT {
+    let Some((msg, h, pid)) = appbar_request(d) else { return 0 };
+    if msg != ABM_GETTASKBARPOS || h == 0 || pid == 0 {
+        return 0;
+    }
+    let lib = LoadLibraryW(wide("shlwapi.dll").as_ptr());
+    if lib.is_null() {
+        return 0;
+    }
+    let (Some(lock), Some(unlock)) = (GetProcAddress(lib, c"SHLockShared".as_ptr().cast()), GetProcAddress(lib, c"SHUnlockShared".as_ptr().cast())) else {
+        return 0;
+    };
+    let lock: unsafe extern "system" fn(HANDLE, u32) -> *mut core::ffi::c_void = std::mem::transmute(lock);
+    let unlock: unsafe extern "system" fn(*mut core::ffi::c_void) -> i32 = std::mem::transmute(unlock);
+    let p = lock(h as HANDLE, pid);
+    if p.is_null() {
+        return 0;
+    }
+    let (edge, rc) = taskbar_strip();
+    let base = p as *mut u8;
+    base.add(0x0C).cast::<u32>().write_unaligned(edge);
+    for (i, v) in [rc.left, rc.top, rc.right, rc.bottom].into_iter().enumerate() {
+        base.add(0x10 + i * 4).cast::<i32>().write_unaligned(v);
+    }
+    unlock(p);
+    1
+}
+
 /// WM_COPYDATA (dwData 3) from Shell_NotifyIconGetRect: u32 magic, u32 op, size, pad, hWnd@16 uID@20 guid@24.
 /// Op 1 wants the icon's left / top, op 2 its width / height, packed in one LRESULT.
 fn icon_query(d: &[u8]) -> Option<(u32, isize, u32, [u8; 16])> {
@@ -227,10 +290,18 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
             }
         }
         // SHAppBarMessage (our own bar's work-area reservation, ABM_SETSTATE...) also goes to "Shell_TrayWnd": hand it to explorer's
-        // with a timeout: a hung explorer must not freeze the bar
-        let mut r = 0usize;
-        SendMessageTimeoutW(find_other("Shell_TrayWnd"), msg, wp, lp, SMTO_ABORTIFHUNG, 2000, &mut r);
-        return r as LRESULT;
+        // with a timeout: a hung explorer must not freeze the bar. Without explorer's taskbar (rs-shell), answer the bar position
+        // ourselves: nobody else does.
+        let other = find_other("Shell_TrayWnd");
+        if !other.is_null() {
+            let mut r = 0usize;
+            SendMessageTimeoutW(other, msg, wp, lp, SMTO_ABORTIFHUNG, 2000, &mut r);
+            return r as LRESULT;
+        }
+        if c.dw == 0 && c.cb >= 0x34 && !c.p.is_null() {
+            return appbar_answer(std::slice::from_raw_parts(c.p, c.cb as usize));
+        }
+        return 0;
     }
     DefWindowProcW(hwnd, msg, wp, lp)
 }
@@ -413,6 +484,59 @@ mod tests {
             TRAYFLY.set(prior_fly);
             DestroyWindow(overflow);
             DestroyWindow(bar);
+        }
+    }
+
+    #[test]
+    fn reads_an_appbar_request_in_both_layouts() {
+        let mut d = vec![0u8; 0x40];
+        d[0x28..0x2C].copy_from_slice(&5u32.to_le_bytes()); // ABM_GETTASKBARPOS
+        d[0x30..0x38].copy_from_slice(&0x1234_5678_9ABCu64.to_le_bytes());
+        d[0x38..0x3C].copy_from_slice(&4242u32.to_le_bytes());
+        assert_eq!(appbar_request(&d), Some((5, 0x1234_5678_9ABC, 4242)));
+        // WoW64: 0x38 bytes, 4-byte handle at 0x2C, pid at 0x30
+        let mut w = vec![0u8; 0x38];
+        w[0x28..0x2C].copy_from_slice(&5u32.to_le_bytes());
+        w[0x2C..0x30].copy_from_slice(&0x1ABCu32.to_le_bytes());
+        w[0x30..0x34].copy_from_slice(&77u32.to_le_bytes());
+        assert_eq!(appbar_request(&w), Some((5, 0x1ABC, 77)));
+        assert!(appbar_request(&w[..0x30]).is_none());
+    }
+
+    #[test]
+    fn answers_get_taskbar_pos_through_the_shared_copy() {
+        unsafe {
+            let lib = LoadLibraryW(wide("shlwapi.dll").as_ptr());
+            assert!(!lib.is_null());
+            let alloc = GetProcAddress(lib, c"SHAllocShared".as_ptr().cast()).expect("SHAllocShared");
+            let free = GetProcAddress(lib, c"SHFreeShared".as_ptr().cast()).expect("SHFreeShared");
+            let lock = GetProcAddress(lib, c"SHLockShared".as_ptr().cast()).expect("SHLockShared");
+            let unlock = GetProcAddress(lib, c"SHUnlockShared".as_ptr().cast()).expect("SHUnlockShared");
+            let alloc: unsafe extern "system" fn(*const core::ffi::c_void, u32, u32) -> HANDLE = std::mem::transmute(alloc);
+            let free: unsafe extern "system" fn(HANDLE, u32) -> i32 = std::mem::transmute(free);
+            let lock: unsafe extern "system" fn(HANDLE, u32) -> *mut core::ffi::c_void = std::mem::transmute(lock);
+            let unlock: unsafe extern "system" fn(*mut core::ffi::c_void) -> i32 = std::mem::transmute(unlock);
+            let pid = std::process::id();
+            let h = alloc(core::ptr::null(), 0x28, pid); // enhanced APPBARDATA
+            assert!(!h.is_null());
+            let mut d = vec![0u8; 0x40];
+            d[0x28..0x2C].copy_from_slice(&5u32.to_le_bytes());
+            d[0x30..0x38].copy_from_slice(&(h as usize as u64).to_le_bytes());
+            d[0x38..0x3C].copy_from_slice(&pid.to_le_bytes());
+            assert_eq!(appbar_answer(&d), 1);
+            let p = lock(h, pid);
+            assert!(!p.is_null());
+            let b = p as *const u8;
+            let edge = b.add(0x0C).cast::<u32>().read_unaligned();
+            let left = b.add(0x10).cast::<i32>().read_unaligned();
+            let top = b.add(0x14).cast::<i32>().read_unaligned();
+            let right = b.add(0x18).cast::<i32>().read_unaligned();
+            let bottom = b.add(0x1C).cast::<i32>().read_unaligned();
+            let (want_edge, want) = taskbar_strip();
+            assert_eq!(edge, want_edge);
+            assert_eq!((left, top, right, bottom), (want.left, want.top, want.right, want.bottom));
+            unlock(p);
+            free(h, pid);
         }
     }
 
