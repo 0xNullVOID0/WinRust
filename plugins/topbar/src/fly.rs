@@ -1612,7 +1612,9 @@ pub fn context_menu(x: i32) {
 /// Starts the fade-out of the open flyout (it stays as a ghost window until the fade ends).
 pub fn close() {
     let h = FH.replace(null_mut());
-    FLY.set(None);
+    if FLY.replace(None) == Some(Kind::Start) {
+        start_changed();
+    }
     START_HW.store(0, Relaxed);
     READ_TARGET.store(0, Relaxed);
     if h.is_null() {
@@ -1692,6 +1694,14 @@ pub(crate) fn move_over_pill(x: i32) {
     let y = FIN.get().1;
     FIN.set((x, y));
     unsafe { SetWindowPos(FH.get(), null_mut(), x, y + sc(14), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+}
+
+// Re-evaluate visibility after the flyout transition, even if the fullscreen poll is asleep.
+fn start_changed() {
+    let bar = BAR.load(Relaxed) as HWND;
+    if !bar.is_null() {
+        unsafe { PostMessageW(bar, START_CHANGED, 0, 0) };
+    }
 }
 
 unsafe fn repaint_bar() {
@@ -1822,6 +1832,9 @@ pub fn toggle(k: Kind) {
         SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
         FH.set(hw);
         FLY.set(Some(k));
+        if k == Kind::Start {
+            start_changed();
+        }
         begin_state_reads(hw, k);
         ShowWindow(hw, SW_SHOW);
         if k == Kind::Start {

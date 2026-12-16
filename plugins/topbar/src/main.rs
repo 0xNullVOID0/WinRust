@@ -171,6 +171,7 @@ const SYS_END: i32 = 2; // air after the last icon, inside the pill
 const CLOCK_PAD: i32 = 10; // air on each side of the clock block
 const CLOCK_MIN: i32 = 72; // a short date ("1/1/2026") must not make the block hug its edges
 const SYS_GRP: i32 = -11; // hover key of the one pill around wifi + volume + battery (they open the same panel)
+const START_CHANGED: u32 = WM_APP + 22;
 const WIN_START: u32 = WM_APP + 10; // posted by the keyboard hook: Win key pressed alone
 const ALT_TAB: u32 = WM_APP + 11; // posted by the keyboard hook: Alt+Tab (wp 1 = Shift held: backwards)
 const ALT_UP: u32 = WM_APP + 12; // posted by the keyboard hook: Alt released while switching (wp 1 = Esc: cancel)
@@ -2979,9 +2980,14 @@ unsafe fn bar_area() -> [i32; 4] {
     }
 }
 
+// Start is an explicit request to see the bar, even during the fullscreen settling delay.
+fn hide_for_fullscreen(fullscreen: bool, start_open: bool) -> bool {
+    fullscreen && !start_open
+}
+
 unsafe fn fs_update(hwnd: HWND) {
     second::update(hwnd);
-    let fs = fs_settled(fullscreen_now(hwnd));
+    let fs = hide_for_fullscreen(fs_settled(fullscreen_now(hwnd)), fly::is_open(fly::Kind::Start));
     // a fullscreen game keeps the screen: the pointer at the bottom edge does not bring the bar (games park it at the
     // edges all the time); Win opens Start, which brings the bar with it
     let mut pt = POINT { x: 0, y: 0 };
@@ -4932,6 +4938,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             InvalidateRect(hwnd, null(), 0);
         }
         WM_TIMER if wp == 5 => bar_step(hwnd),
+        START_CHANGED => fs_update(hwnd),
         WIN_START => fly::toggle(fly::Kind::Start),
         ALT_TAB => alt_tab(wp == 1),
         WIN_NUM => win_num(wp),
@@ -5892,6 +5899,14 @@ mod opacity_tests {
 
 #[cfg(test)]
 mod fullscreen_hold_tests {
+    #[test]
+    fn start_temporarily_reveals_the_bar_in_fullscreen() {
+        assert!(super::hide_for_fullscreen(true, false));
+        assert!(!super::hide_for_fullscreen(true, true));
+        assert!(!super::hide_for_fullscreen(false, true));
+        assert!(!super::hide_for_fullscreen(false, false));
+    }
+
     use super::keeps_fullscreen;
 
     #[test]
