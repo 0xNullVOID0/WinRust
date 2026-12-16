@@ -3080,6 +3080,9 @@ unsafe fn delete_word(h: HWND) {
 /// Rename box subclass: Ctrl+Backspace plus layered-desktop refresh while typing.
 unsafe extern "system" fn label_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        if m == WM_WINDOWPOSCHANGING && !desk() {
+            ui::clamp_rename_pos(lp);
+        }
         if m == WM_CHAR && wp == 0x7F {
             delete_word(h);
             if desk() { desk_alpha::request_render(ST.with_borrow(|st| st.list)); }
@@ -3551,13 +3554,22 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     }
                     LVN_BEGINLABELEDITW => {
                         if showing_drives() { return 1; }
-                        let hdr = ST.with_borrow(|st| usize::try_from((*(lp as *const NMLVDISPINFOW)).item.iItem).ok().and_then(|i| st.rows.get(i)).is_some_and(|r| r.hdr));
-                        if hdr || ST.with_borrow(|st| usize::try_from((*(lp as *const NMLVDISPINFOW)).item.iItem).ok().and_then(|i| st.rows.get(i)).is_some_and(|r| r.name == BIN)) { return 1; } // a heading or the Recycle Bin cannot be renamed
-                        let e = SendMessageW(ST.with_borrow(|st| st.list), LVM_GETEDITCONTROL, 0, 0) as HWND;
-                        if e != 0 as HWND { LABEL_OLD.store(SetWindowLongPtrW(e, GWLP_WNDPROC, label_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed); }
+                        let idx = usize::try_from((*(lp as *const NMLVDISPINFOW)).item.iItem).ok();
+                        let row = idx.and_then(|i| ST.with_borrow(|st| st.rows.get(i).map(|r| (r.hdr, r.dir, r.name.clone()))));
+                        if row.as_ref().is_some_and(|(hdr, _, name)| *hdr || name == BIN) { return 1; } // a heading or the Recycle Bin cannot be renamed
+                        let e = SendMessageW(list, LVM_GETEDITCONTROL, 0, 0) as HWND;
+                        if e != 0 as HWND {
+                            LABEL_OLD.store(SetWindowLongPtrW(e, GWLP_WNDPROC, label_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed);
+                            if !desk() {
+                                if let (Some(i), Some((_, is_dir, name))) = (idx, row) {
+                                    ui::begin_rename(list, e, i, is_dir, &name);
+                                }
+                            }
+                        }
                         if desk() { desk_alpha::request_render(list); }
                     }
                     LVN_ENDLABELEDITW => {
+                        if !desk() { ui::end_rename(list); }
                         let it = &(*(lp as *const NMLVDISPINFOW)).item;
                         if !it.pszText.is_null() {
                             let new = wstr(it.pszText);
