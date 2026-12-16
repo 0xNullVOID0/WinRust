@@ -19,6 +19,7 @@ use std::{
 extern crate winrust_common;
 use winrust_common as i18n;
 use winrust_common::style::{Style, card, on_accent, pal, rgb, style, ui_face};
+mod app_icon; // the app-icon size rule, pure so it can be tested on any host
 mod clip;
 mod widgets; // the mods' widgets on the bar
 mod hist;
@@ -1541,18 +1542,12 @@ unsafe fn msix_exe_icon(exe: &str) -> HICON {
 /// Size app icons are drawn at. Icons are loaded at exactly this size:
 /// a 32 px icon stretched by DrawIconEx comes out jagged.
 fn icon_px() -> i32 {
-    match opt(Opt::AppIconPx) {
-        // follows the bar size the way Explorer's does: 16 / 24 / 32 px
-        0 => icon_sc([16, 24, 32][i18n::style::bar_size() as usize % 3]),
-        px => sc(app_icon_px(px)),
-    }
+    // Auto follows the bar size the way Explorer's does: 16 / 24 / 32 px (#490). The general "Icons" percentage
+    // scales the bar's other symbols, not these.
+    sc(app_icon::logical(i18n::style::bar_size(), i18n::style::icon_size(), opt(Opt::AppIconPx)))
 }
 
-/// The app-icon sizes the settings offer, logical px; anything else in the file reads as the nearest one.
-pub(crate) const APP_ICON_SIZES: [u32; 5] = [16, 20, 24, 28, 32];
-fn app_icon_px(v: u32) -> i32 {
-    APP_ICON_SIZES.iter().copied().min_by_key(|&s| s.abs_diff(v)).unwrap_or(24) as i32
-}
+pub(crate) use app_icon::APP_ICON_SIZES;
 
 /// The largest icon a labeled button ("never combine") draws: 20 px unless the user chose an app icon size.
 fn labeled_icon_cap() -> i32 {
