@@ -3,6 +3,11 @@
 
 use super::*;
 
+thread_local! {
+    pub(super) static BAR_T: Cell<u64> = const { Cell::new(0) };
+    pub(super) static PRESS: Cell<(i32, u64)> = const { Cell::new((i32::MIN, 0)) }; // last clicked element and when
+}
+
 pub(super) fn mix(a: u32, b: u32, t: f32) -> u32 {
     let ch = |s: u32| {
         let (x, y) = (((a >> s) & 255) as f32, ((b >> s) & 255) as f32);

@@ -3,6 +3,13 @@
 
 use super::*;
 
+pub(super) static BIN_ASKING: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    pub(super) static DESK_IL: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    pub(super) static DESK_FONT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    pub(super) static DESK_ICON_MAP: std::cell::RefCell<std::collections::HashMap<i32, i32>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
 pub(super) fn is_bin(p: &std::path::Path) -> bool { p.file_name().is_some_and(|n| n == BIN) }
 
 /// The desktop's 2 s timer: the bin icon turns empty / full when its contents change, whoever emptied or filled it.

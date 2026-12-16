@@ -3,6 +3,11 @@
 
 use super::*;
 
+thread_local! {
+    pub(super) static DISCORD: RefCell<Vec<(HWND, u32)>> = const { RefCell::new(Vec::new()) }; // Discord windows with unread messages and how many
+    pub(super) static CLOCK_CFG: Cell<(u64, (Option<i32>, Option<bool>))> = const { Cell::new((u64::MAX, (None, None))) };
+}
+
 pub(super) unsafe fn clock_texts() -> (String, String) {
     let (off, h24) = clock_prefs();
     let t = display_now();

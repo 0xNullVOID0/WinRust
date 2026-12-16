@@ -3,6 +3,11 @@
 
 use super::*;
 
+thread_local! {
+    pub(super) static EXE_CACHE: RefCell<HashMap<usize, (u32, String)>> = RefCell::new(HashMap::new()); // hwnd -> (pid, exe): refresh runs twice a second
+    pub(super) static EXE_ICONS: RefCell<HashMap<String, HICON>> = RefCell::new(HashMap::new()); // crisp icons of running apps, by exe
+}
+
 pub(super) unsafe fn exe_of(h: HWND) -> String {
     let mut pid = 0u32;
     GetWindowThreadProcessId(h, &mut pid);

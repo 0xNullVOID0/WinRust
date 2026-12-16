@@ -3,6 +3,10 @@
 
 use super::*;
 
+thread_local! {
+    pub(super) static APP_FG: Cell<HWND> = const { Cell::new(null_mut()) }; // last foreground window that is not ours: the language button acts on it
+}
+
 /// The app window the user is typing in: the foreground window, or, while our own bar / panel / menu holds the
 /// foreground (after a right click, a closed Start...), the last app window that had it.
 pub(super) unsafe fn app_window() -> HWND {

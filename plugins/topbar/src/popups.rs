@@ -3,6 +3,14 @@
 
 use super::*;
 
+thread_local! {
+    pub(super) static TIPWND: Cell<HWND> = const { Cell::new(null_mut()) };
+    pub(super) static TIP: RefCell<String> = const { RefCell::new(String::new()) };
+    pub(super) static TRAY_MENU_OWNER: Cell<u32> = const { Cell::new(0) };
+    pub(super) static TF_ANIM: Cell<(u64, i32, i32)> = const { Cell::new((0, 0, 0)) }; // tray flyout: when it opened, its final x, y
+    pub(super) static FHOT: Cell<i32> = const { Cell::new(-1) };
+}
+
 pub(super) fn fly_hint(empty: bool) -> &'static str {
     if empty {
         t!("Больше значков нет", "No more icons", ja: "これ以上アイコンはありません", pt: "Não há mais ícones", zh: "没有更多图标", es: "No hay más iconos", de: "Keine weiteren Symbole", fr: "Plus d’icônes", tr: "Başka simge yok", tw: "沒有更多圖示")

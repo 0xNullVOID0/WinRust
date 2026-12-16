@@ -2,6 +2,11 @@
 use super::*;
 
 thread_local! {
+    pub(super) static WIRED: Cell<bool> = const { Cell::new(false) }; // the default route is not Wi-Fi: a cable is in use (#555)
+    pub(super) static EP: RefCell<Option<IAudioEndpointVolume>> = const { RefCell::new(None) };
+}
+
+thread_local! {
     static AUDIO_EN: RefCell<Option<IMMDeviceEnumerator>> = const { RefCell::new(None) }; // created once
     pub(crate) static OUTPUT_NAME: RefCell<String> = const { RefCell::new(String::new()) };
     static EP_ID: RefCell<String> = const { RefCell::new(String::new()) }; // id of the device EP belongs to

@@ -3,6 +3,11 @@
 
 use super::*;
 
+thread_local! {
+    // windows topbar itself minimized while maximized: they must come back maximized even if the placement flags lost it (#268)
+    pub(super) static WAS_MAX: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Something dragged from another window and held over an app button brings that app forward (#265).
 // shortcut: polled by the 1 s tick, so 1-2 s; an OLE drop target if that feels slow
 pub(super) unsafe fn drag_hover(hwnd: HWND) {

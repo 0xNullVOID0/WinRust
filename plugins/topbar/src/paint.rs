@@ -3,6 +3,12 @@
 
 use super::*;
 
+thread_local! {
+    // the running-app mark's own colour per app, by exe path (lower case): "path\tRRGGBB" lines
+    pub(super) static MARK_COLORS: RefCell<Option<HashMap<String, u32>>> = const { RefCell::new(None) };
+    pub(super) static BG: Cell<(HDC, HBITMAP, u64)> = const { Cell::new((null_mut(), null_mut(), 0)) }; // cached background layer and its key
+}
+
 /// Fills `r` (right / bottom exclusive) in colour `c`; `rad` > 0 rounds the corners (rad = corner diameter), anti-aliased
 /// through GDI+. Plain GDI for square boxes and when GDI+ is not available.
 pub(super) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {

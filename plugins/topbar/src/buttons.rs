@@ -3,6 +3,14 @@
 
 use super::*;
 
+pub(super) static SHELL_EXPLORER: AtomicBool = AtomicBool::new(true); // Explorer is the shell, even without a taskbar of its own
+thread_local! {
+    pub(super) static TICK: Cell<u32> = const { Cell::new(0) };
+    // hwnd -> (pid, when read, AppUserModelID, icon): the AUMID is a COM call and a host app's icon up to two 40 ms
+    // WM_GETICON round trips, too much for every refresh; re-read after META_TTL (apps set both shortly after start)
+    pub(super) static META: RefCell<HashMap<usize, (u32, u64, String, HICON)>> = RefCell::new(HashMap::new());
+}
+
 pub(crate) fn refresh_buttons() {
     if file_manager::replacement() != i18n::replacement_file_manager() {
         unsafe { load_pins(); }

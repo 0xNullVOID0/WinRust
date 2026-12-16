@@ -1,6 +1,10 @@
 //! topbar: tray (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
+thread_local! {
+    pub(super) static SH_MSG: Cell<u32> = const { Cell::new(0) }; // "SHELLHOOK": window events for the shell (we are the shell hook window without explorer)
+}
+
 /// First top-level window of the class that is not our own tray host (explorer's real taskbar).
 pub(crate) unsafe fn find_other(class: &str) -> HWND {
     let (c, mut h) = (wide(class), null_mut());

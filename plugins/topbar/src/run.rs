@@ -1,5 +1,7 @@
 //! topbar: run (split out of main.rs; shares its items through `super::*`).
 use super::*;
+
+pub(super) static WIN_ALONE: AtomicBool = AtomicBool::new(false);
 use std::sync::atomic::{AtomicU32, AtomicUsize};
 
 static TILE_KEY_DOWN: AtomicBool = AtomicBool::new(false);

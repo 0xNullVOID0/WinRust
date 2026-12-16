@@ -3,6 +3,8 @@
 
 use super::*;
 
+pub(super) static MAIN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
 /// The row under client y (device px), None above the rows or past the last one.
 pub(super) fn row_at_scrolled(a: &App, y: i32) -> Option<usize> {
     let p = |v: i32| (v as f64 * (a.dpi as f64 / 96.0)) as i32;
