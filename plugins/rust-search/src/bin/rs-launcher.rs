@@ -25,6 +25,8 @@ mod store_win;
 mod script_host;
 #[path = "../mods_rt.rs"]
 mod mods_rt;
+#[path = "../recent.rs"]
+mod recent;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -119,6 +121,7 @@ struct St {
     fonts: [isize; 5],
     text: Vec<u16>,
     results: Vec<String>,
+    recent: bool, // `results` is the search history (empty query), not an answer to a query
     top: usize, // first visible result
     sel: usize,
     sel_f: f32, // animated selection row, relative to `top`
@@ -247,8 +250,9 @@ unsafe fn show(h: HWND, run: bool) {
         s.text.clear();
         s.all = false;
         s.run = run;
-        // Run mode opens on the recent history; search starts empty
-        (s.results, s.run_src) = if run { run::suggest("", &run::history(), &[]).into_iter().unzip() } else { (vec![], vec![]) };
+        // Run mode opens on the recent history; search opens on the recently opened files
+        (s.results, s.run_src) = if run { run::suggest("", &run::history(), &[]).into_iter().unzip() } else { (recent::paths(), vec![]) };
+        s.recent = !run && !s.results.is_empty();
         (s.rename, s.menu) = (None, None);
         if matches!(s.purge, Some(Purge::Confirm { .. })) {
             s.purge = None;
@@ -323,7 +327,7 @@ unsafe fn refresh(h: HWND) {
     let q = st(|s| String::from_utf16_lossy(&s.text));
     let seq = QUERY_SEQ.fetch_add(1, SeqCst) + 1;
     if q.trim().is_empty() {
-        return apply_results(h, vec![]);
+        return apply_recent(h);
     }
     let hw = h as isize;
     let mods = st(|s| s.mods.clone());
@@ -342,6 +346,19 @@ unsafe fn refresh(h: HWND) {
 unsafe fn apply_results(h: HWND, res: Vec<String>) {
     st(|s| {
         s.results = res;
+        s.recent = false;
+        s.menu = None;
+        (s.top, s.sel, s.sel_f) = (0, 0, 0.0);
+        s.th = target_height(s);
+    });
+    start_anim(h);
+}
+
+/// Empty query: the files opened most recently, read again so the list is current.
+unsafe fn apply_recent(h: HWND) {
+    st(|s| {
+        s.results = recent::paths();
+        s.recent = !s.results.is_empty();
         s.menu = None;
         (s.top, s.sel, s.sel_f) = (0, 0, 0.0);
         s.th = target_height(s);
@@ -359,6 +376,7 @@ unsafe fn open(h: HWND, reveal: bool) {
     if let Some((.., act)) = quick::split(&p) {
         return quick_act(h, act);
     }
+    recent::remember(&p); // history of opened files, shown while the search box is empty
     if reveal {
         winrust_common::reveal(&p);
     } else {
@@ -760,12 +778,7 @@ unsafe fn text_changed(h: HWND) {
         st(|s| s.run_src = src);
     } else if st(|s| s.text.is_empty()) {
         KillTimer(h, T_DEBOUNCE);
-        st(|s| {
-            s.results.clear();
-            (s.top, s.sel, s.sel_f) = (0, 0, 0.0);
-            s.th = target_height(s);
-        });
-        start_anim(h);
+        apply_recent(h);
     } else {
         SetTimer(h, T_DEBOUNCE, 70, None); // wait for a pause in typing before asking
     }
@@ -1190,6 +1203,9 @@ unsafe fn run_menu(h: HWND, i: usize) {
         0 => open(h, false),
         1 => {
             hide(h);
+            if quick::split(&p).is_none() {
+                recent::remember(&p);
+            }
             ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&p).as_ptr(), null(), null(), SW_SHOWNORMAL);
         }
         2 => open(h, true),
@@ -1243,6 +1259,7 @@ unsafe fn finish_rename(h: HWND) {
             ask_box(h, &format!("Cannot rename:\n{e}"), MB_OK | MB_ICONERROR);
             return;
         }
+        recent::rename(&old, &dst);
     }
     end_rename(h, Some(dst));
 }
@@ -1273,6 +1290,7 @@ unsafe fn remove(h: HWND, p: &str, purge: bool) {
         return begin_purge(h, p);
     }
     hide(h);
+    recent::forget(p);
     let p = p.to_string();
     std::thread::spawn(move || {
         if let Err(e) = recycle(&p) {
@@ -1591,6 +1609,7 @@ struct View {
     menu_pinned: bool, // the menu's file is already in Start: item 3 reads "Remove from Start"
     purge: Option<PView>,
     run: bool,
+    recent: bool, // rows are the search history (empty query)
 }
 
 /// What the purge panel shows, snapshotted for one paint.
@@ -1881,6 +1900,7 @@ unsafe fn paint(h: HWND) {
         menu_pinned: s.menu.as_ref().is_some_and(|m| start_pinned(&m.path)),
         purge: purge_view(s),
         run: s.run,
+        recent: s.recent,
     });
     let mut ps: PAINTSTRUCT = zeroed();
     let dc = BeginPaint(h, &mut ps);
@@ -2005,7 +2025,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
         text(dc, v.fonts[F_PATH], c_dim(), RECT { left, top: y0 + p(29), right, bottom: y0 + p(47) }, sub, DT_SINGLELINE | DT_END_ELLIPSIS);
     }
     let foot_y = rows_top + (nrows as f32 * row_h) as i32;
-    let more = if v.total > nrows { format!("   \u{2022}   {}", results_text(v.total)) } else { String::new() };
+    let more = if v.total > nrows { format!("   \u{2022}   {}", if v.recent { items_text(v.total) } else { results_text(v.total) }) } else { String::new() };
     text(
         dc,
         v.fonts[F_HINT],
@@ -2016,7 +2036,12 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
         } else if v.renaming {
             winrust_common::t!("Новое имя     ↵ переименовать     Esc отмена", "Type the new name     \u{21B5} rename     Esc cancel", ja: "新しい名前     ↵ 名前の変更     Esc キャンセル", pt: "Novo nome     ↵ renomear     Esc cancelar", zh: "新名称     ↵ 重命名     Esc 取消", es: "Escribe el nombre nuevo     \u{21B5} cambiar nombre     Esc cancelar", de: "Neuen Namen eingeben     ↵ umbenennen     Esc abbrechen", fr: "Saisissez le nouveau nom     ↵ renommer     Esc annuler", tr: "Yeni adı yaz     ↵ yeniden adlandır     Esc iptal", tw: "輸入新名稱     ↵ 重新命名     Esc 取消").to_string()
         } else {
-            winrust_common::tf!("\u{2191}\u{2193} выбор     \u{21B5} открыть     Ctrl+\u{21B5} папка     ПКМ меню     Esc закрыть{}", "\u{2191}\u{2193} select     \u{21B5} open     Ctrl+\u{21B5} folder     Right-click menu     Esc close{}", ja: "\u{2191}\u{2193} 選択     \u{21B5} 開く     Ctrl+\u{21B5} フォルダー     右クリック メニュー     Esc 閉じる{}", pt: "\u{2191}\u{2193} selecionar     \u{21B5} abrir     Ctrl+\u{21B5} pasta     Menu do botão direito     Esc fechar{}", zh: "\u{2191}\u{2193} 选择     \u{21B5} 打开     Ctrl+\u{21B5} 文件夹     右键菜单     Esc 关闭{}", es: "\u{2191}\u{2193} seleccionar     \u{21B5} abrir     Ctrl+\u{21B5} carpeta     Clic derecho: menú     Esc cerrar{}", de: "↑↓ auswählen     ↵ öffnen     Strg+↵ Ordner     Rechtsklick Menü     Esc schließen{}", fr: "↑↓ sélectionner     ↵ ouvrir     Ctrl+↵ dossier     menu clic droit     Esc fermer{}", tr: "↑↓ seç     ↵ aç     Ctrl+↵ klasör     Sağ tık menüsü     Esc kapat{}", tw: "\u{2191}\u{2193} 選擇     \u{21B5} 開啟     Ctrl+\u{21B5} 資料夾     右鍵選單     Esc 關閉{}", more)
+            let hint: String = winrust_common::tf!("\u{2191}\u{2193} выбор     \u{21B5} открыть     Ctrl+\u{21B5} папка     ПКМ меню     Esc закрыть{}", "\u{2191}\u{2193} select     \u{21B5} open     Ctrl+\u{21B5} folder     Right-click menu     Esc close{}", ja: "\u{2191}\u{2193} 選択     \u{21B5} 開く     Ctrl+\u{21B5} フォルダー     右クリック メニュー     Esc 閉じる{}", pt: "\u{2191}\u{2193} selecionar     \u{21B5} abrir     Ctrl+\u{21B5} pasta     Menu do botão direito     Esc fechar{}", zh: "\u{2191}\u{2193} 选择     \u{21B5} 打开     Ctrl+\u{21B5} 文件夹     右键菜单     Esc 关闭{}", es: "\u{2191}\u{2193} seleccionar     \u{21B5} abrir     Ctrl+\u{21B5} carpeta     Clic derecho: menú     Esc cerrar{}", de: "↑↓ auswählen     ↵ öffnen     Strg+↵ Ordner     Rechtsklick Menü     Esc schließen{}", fr: "↑↓ sélectionner     ↵ ouvrir     Ctrl+↵ dossier     menu clic droit     Esc fermer{}", tr: "↑↓ seç     ↵ aç     Ctrl+↵ klasör     Sağ tık menüsü     Esc kapat{}", tw: "\u{2191}\u{2193} 選擇     \u{21B5} 開啟     Ctrl+\u{21B5} 資料夾     右鍵選單     Esc 關閉{}", more);
+            if v.recent {
+                format!("{}   \u{00B7}   {hint}", winrust_common::t!("Недавние", "Recent", ja: "最近", pt: "Recentes", zh: "最近打开", es: "Recientes", de: "Zuletzt geöffnet", fr: "Récents", tr: "Son kullanılanlar", tw: "最近開啟", ko: "최근 항목"))
+            } else {
+                hint
+            }
         },
         DT_SINGLELINE | DT_VCENTER,
     );
