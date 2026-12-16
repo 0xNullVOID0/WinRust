@@ -23,6 +23,7 @@ mod clip;
 mod widgets; // the mods' widgets on the bar
 mod hist;
 mod fly;
+mod alt_order; // Alt+Tab order: normal windows before always-on-top overlays
 mod file_manager;
 mod quick;
 mod tray;
@@ -842,6 +843,9 @@ unsafe fn alt_tab(back: bool) {
     if IsWindowVisible(sw) == 0 {
         let mut v: Vec<HWND> = Vec::new();
         EnumWindows(Some(collect), &mut v as *mut _ as LPARAM); // z-order: the active window first, then the one before it
+        // ... but the topmost band (always-on-top overlays) comes before every normal window there: tier it back (#549)
+        let with_topmost: Vec<(HWND, bool)> = v.iter().map(|&w| (w, GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0)).collect();
+        v = alt_order::switcher_order(&with_topmost, Some(GetForegroundWindow()));
         // per monitor: only the windows on the active window's monitor (when there is another one to switch to), shown on that monitor
         let mut mon = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) };
         if i18n::style::alttab_per_monitor() && !v.is_empty() {
