@@ -1510,6 +1510,15 @@ unsafe fn reload_icons() {
 /// Apps run by a generic host (Store apps in ApplicationFrameHost, Java games in javaw, scripts in python...) would all
 /// get the host's icon: those keep the window's own icon.
 unsafe fn win_icon(w: HWND) -> HICON {
+    // A window that names its own icon (PKEY_AppUserModel_RelaunchIconResource, as Explorer's taskbar honours) keeps it:
+    // two profiles of one app (Claude Desktop, browser profiles) then look apart, without a pin for each
+    let res = win_relaunch_icon(w);
+    if !res.is_empty() {
+        let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(format!("relaunch:{res}")).or_insert_with(|| relaunch_icon(&res, icon_px())));
+        if !ic.is_null() {
+            return ic;
+        }
+    }
     let exe = exe_of(w);
     let own = |w| {
         let i = icon_of(w);
@@ -1645,6 +1654,36 @@ unsafe fn lnk_aumid(lnk: &[u16]) -> String {
         s
     })()
     .unwrap_or_default()
+}
+
+/// The icon resource ("file,index") a window names in PKEY_AppUserModel_RelaunchIconResource, "" if none.
+unsafe fn win_relaunch_icon(h: HWND) -> String {
+    use windows::{core::GUID, Win32::{Foundation::{HWND as WHWND, PROPERTYKEY}, System::Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc}, UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow}}};
+    (|| -> Option<String> {
+        let ps: IPropertyStore = SHGetPropertyStoreForWindow(WHWND(h)).ok()?;
+        let key = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 3 }; // RelaunchIconResource
+        let p = PropVariantToStringAlloc(&ps.GetValue(&key).ok()?).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    })()
+    .unwrap_or_default()
+}
+
+/// "C:\x\app.ico,0" or "app.exe,-101" rendered at `px` pixels; null if it cannot be loaded.
+unsafe fn relaunch_icon(res: &str, px: i32) -> HICON {
+    use windows_sys::Win32::UI::Shell::SHDefExtractIconW;
+    let (file, idx) = match res.rsplit_once(',') {
+        Some((f, i)) if i.trim().parse::<i32>().is_ok() => (f, i.trim().parse::<i32>().unwrap_or(0)),
+        _ => (res, 0),
+    };
+    let file = expand_env(file.trim().trim_matches('"'));
+    if file.is_empty() {
+        return null_mut();
+    }
+    let mut big: HICON = null_mut();
+    let hr = SHDefExtractIconW(wide(&file).as_ptr(), idx, 0, &mut big, null_mut(), px as u32 & 0xFFFF);
+    if hr != 0 { null_mut() } else { big }
 }
 
 /// The AppUserModelID a window carries (Store apps, installed web apps), "" if none.
