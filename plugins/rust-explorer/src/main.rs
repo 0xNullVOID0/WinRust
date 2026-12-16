@@ -1367,6 +1367,12 @@ fn folder_sizes(h: HWND, dir: PathBuf, names: Vec<String>) {
 fn reload(h: HWND) { load(h, cur_dir()); }
 
 /// (list, current dir, full paths of the selected rows)
+/// Formats selected paths like Windows Explorer's "Copy as path" (Ctrl+Shift+C):
+/// each path wrapped in double quotes and separated by CRLF, with no trailing newline.
+fn format_copy_paths(paths: &[PathBuf]) -> String {
+    paths.iter().map(|p| format!("\"{}\"", p.display())).collect::<Vec<_>>().join("\r\n")
+}
+
 fn selected() -> (HWND, PathBuf, Vec<PathBuf>) {
     ST.with_borrow(|st| {
         // Drive roots are destinations, not ordinary rows you can cut, rename or delete.
@@ -1530,7 +1536,7 @@ mod wall {
 /// Shell integration through COM (windows crate): file operations, context menu, drag and drop.
 mod sh {
     use std::{cell::RefCell, ffi::c_void, os::windows::ffi::OsStrExt, path::PathBuf};
-    use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW}, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*, SystemServices::MODIFIERKEYS_FLAGS}, UI::{Shell::{Common::ITEMIDLIST, *}, WindowsAndMessaging::*}}};
+    use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::{CloseClipboard, EmptyClipboard, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData}, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*, SystemServices::MODIFIERKEYS_FLAGS}, UI::{Shell::{Common::ITEMIDLIST, *}, WindowsAndMessaging::*}}};
 
     #[derive(Clone, Copy)]
     pub enum Op { Copy, Move, Delete, Erase } // Delete: into the bin. Erase: for good, the shell asks first
@@ -1821,6 +1827,36 @@ mod sh {
             let _ = GlobalUnlock(m.u.hGlobal);
             ReleaseStgMedium(&mut m);
             v
+        }
+    }
+
+    /// Puts UTF-16 text on the system clipboard (used by Ctrl+Shift+C "Copy as path").
+    pub fn clip_set_text(h: *mut c_void, text: &str) -> Result<()> {
+        unsafe {
+            let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+            let bytes = wide.len() * size_of::<u16>();
+            let hg = GlobalAlloc(GMEM_MOVEABLE, bytes)?;
+            let dst = GlobalLock(hg) as *mut u16;
+            if dst.is_null() {
+                let _ = GlobalFree(Some(hg));
+                return Err(Error::from_thread());
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+            let _ = GlobalUnlock(hg);
+            if let Err(e) = OpenClipboard(Some(HWND(h))) {
+                let _ = GlobalFree(Some(hg));
+                return Err(e);
+            }
+            let res = (|| -> Result<()> {
+                EmptyClipboard()?;
+                SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(hg.0)))?;
+                Ok(())
+            })();
+            let _ = CloseClipboard();
+            if res.is_err() {
+                let _ = GlobalFree(Some(hg));
+            }
+            res
         }
     }
 
@@ -3343,6 +3379,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         let vk = (*(lp as *const NMLVKEYDOWN)).wVKey as u32;
                         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
                         let shift = GetKeyState(0x10) < 0; // VK_SHIFT
+                        let alt = GetKeyState(VK_MENU as i32) < 0;
                         if desk() && matches!(vk, 0x08 | 0x46 | 0x4D | 0x54 | 0x57 | 0x09 | 0x4C | 0x73) { return 0; } // browsing keys make no sense on the desktop
                         let (list, dir, paths) = selected();
                         match vk {
@@ -3365,6 +3402,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                                 return 0;
                             }
                             0x5D if !desk() && !paths.is_empty() => item_menu(h, &dir, &paths, None),
+                            0x43 if ctrl && shift && !alt && !paths.is_empty() => {
+                                // Ctrl+Shift+C: Copy as path, matching Windows Explorer's quoted CRLF format (#610, #615)
+                                let _ = sh::clip_set_text(h, &format_copy_paths(&paths));
+                                return 0;
+                            }
                             0x43 | 0x58 if ctrl && !paths.is_empty() => { // from a zip: real files in the temp folder, and only a copy (nothing can be cut out of an archive)
                                 match real_paths(&paths) { Ok(p) => { let _ = sh::clip_set(h, &p, vk == 0x58 && !in_zip()); } Err(e) => warn(h, &e) }
                                 return 0;
@@ -3829,6 +3871,19 @@ mod tests {
         let _ = fs::remove_dir(&d);
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), ds);
         assert!(!console_dir(Path::new(r"Portable devices\Phone")) && !console_dir(&d.join(super::BIN)));
+    }
+
+    #[test]
+    fn copy_as_path_quotes_every_selection_and_joins_with_crlf() {
+        assert_eq!(format_copy_paths(&[]), "");
+        assert_eq!(format_copy_paths(&[PathBuf::from(r"C:\Users\me\note.txt")]), r#""C:\Users\me\note.txt""#);
+        assert_eq!(
+            format_copy_paths(&[
+                PathBuf::from(r"C:\Program Files\WinRust\topbar.exe"),
+                PathBuf::from(r"D:\日本語\doc 1.pdf"),
+            ]),
+            "\"C:\\Program Files\\WinRust\\topbar.exe\"\r\n\"D:\\日本語\\doc 1.pdf\"",
+        );
     }
 
     #[test]
