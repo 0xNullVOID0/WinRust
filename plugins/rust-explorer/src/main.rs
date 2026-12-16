@@ -428,6 +428,7 @@ const MENU_COPY_PATH: u32 = 0x9014;
 const MENU_DELETE: u32 = 0x9015;
 const MENU_PROPERTIES: u32 = 0x9016;
 const MENU_MORE: u32 = 0x9017;
+const MENU_WALLPAPER: u32 = 0x9018;
 
 /// True while the window shows the inside of a .zip: read-only, its rows are no files on disk.
 fn in_zip() -> bool { zipx::split_zip(&cur_dir()).is_some() }
@@ -596,6 +597,17 @@ fn open_code(what: &Path) {
     if let Some(exe) = code() { let _ = std::process::Command::new(exe).arg(what).spawn(); }
 }
 
+/// A picture Windows can show as the wallpaper.
+fn is_wallpaper_image(p: &Path) -> bool {
+    p.is_file() && p.extension().is_some_and(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "jpg" | "jpeg" | "png" | "bmp" | "gif" | "tif" | "tiff" | "jfif" | "heic" | "webp"))
+}
+
+fn set_wallpaper(h: HWND, p: &Path) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE};
+    let ok = unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, w(&p.to_string_lossy()).as_ptr() as _, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) } != 0;
+    if !ok { warn(h, &std::io::Error::last_os_error().to_string()); }
+}
+
 /// "Copy as path" as Explorer writes it: quoted, one per line.
 fn path_text(paths: &[PathBuf]) -> String {
     paths.iter().map(|p| format!("\"{}\"", p.display())).collect::<Vec<_>>().join("\r\n")
@@ -615,6 +627,7 @@ fn quick_menu(h: HWND, paths: &[PathBuf], extra: &[(u32, &str)], at: Option<POIN
         if single && paths[0].is_file() {
             add(MENU_OPEN_WITH, "\u{E7AC}", t!("Открыть с помощью…", "Open with…", pt: "Abrir com…", zh: "打开方式…", es: "Abrir con…", de: "Öffnen mit…", fr: "Ouvrir avec…"));
         }
+        reuse(MENU_WALLPAPER, "\u{E7F4}");
         menu::sep(m);
         add(MENU_CUT, "\u{E8C6}", t!("Вырезать", "Cut", ja: "切り取り", pt: "Recortar", zh: "剪切", es: "Cortar", de: "Ausschneiden", fr: "Couper"));
         add(MENU_COPY, "\u{E8C8}", t!("Копировать", "Copy", ja: "コピー", pt: "Copiar", zh: "复制", es: "Copiar", de: "Kopieren", fr: "Copier", tr: "Kopyala", tw: "複製"));
@@ -652,6 +665,8 @@ fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT>) {
     }
     // the shell menu has no Rename here (it needs the shell's own folder view to answer it): the same edit box as F2
     if paths.len() == 1 { extra.push((MENU_RENAME, t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名", es: "Cambiar nombre", de: "Umbenennen", fr: "Renommer", tr: "Yeniden adlandır", tw: "重新命名", ko: "이름 바꾸기"))); }
+    // the shell's "Set as desktop background" needs Explorer's own verb handler (#571)
+    if let [p] = paths { if is_wallpaper_image(p) { extra.push((MENU_WALLPAPER, t!("Сделать фоновым изображением рабочего стола", "Set as desktop background", ja: "デスクトップの背景に設定", pt: "Definir como plano de fundo da área de trabalho", zh: "设置为桌面背景", es: "Establecer como fondo de escritorio", de: "Als Desktophintergrund festlegen", fr: "Choisir comme arrière-plan du Bureau", tr: "Masaüstü arka planı olarak ayarla", tw: "設定為桌面背景"))); } }
     let pin = match paths { [path] => ui::pin_action(path), _ => None };
     if let Some(action) = pin { extra.push((MENU_PIN, action.label())); }
     let extra = if jobs::busy() || paths.iter().any(sh::is_portable) { &[][..] } else { &extra[..] };
@@ -686,6 +701,7 @@ fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT>) {
             reload(h);
         }
         Ok(sh::MenuChoice::Custom(MENU_PROPERTIES)) => properties(&paths[0]),
+        Ok(sh::MenuChoice::Custom(MENU_WALLPAPER)) => set_wallpaper(h, &paths[0]),
         Ok(sh::MenuChoice::Custom(MENU_CMD)) => open_cmd(here),
         Ok(sh::MenuChoice::Custom(MENU_TERM)) => open_term(here),
         Ok(sh::MenuChoice::Custom(MENU_CMD_ADMIN)) => open_admin(h, here, false),
