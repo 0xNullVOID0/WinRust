@@ -466,7 +466,8 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     }
     let _ = run("reg", &["delete", RUN_KEY, "/v", "rs-overlay", "/f"]);
     let _ = run("schtasks", &["/delete", "/tn", "rs-overlay", "/f"]);
-    let _ = run("reg", &["delete", RX_SWITCH, "/f"]);
+    // Only undo the installer-owned switch. NativeDesktop is a user preference that must survive a reinstall.
+    let _ = winrust_common::reg::delete_value(RX_SWITCH, "ReplaceExplorer");
     let folder_restore = restore_folder_bindings();
     for n in ["rs-shell.exe", "rust-explorer.exe"] {
         let _ = run("taskkill", &["/f", "/im", n]);
