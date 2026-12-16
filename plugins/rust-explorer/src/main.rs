@@ -34,6 +34,7 @@ mod pins;
 mod recycle; // rust-explorer --bin: the Recycle Bin window (restore, delete, empty) without Explorer
 mod desk_icons; // high-DPI shell icons (SHIL_EXTRALARGE / SHIL_JUMBO) and drag ghost bitmaps
 mod desk_alpha; // unified 32-bit ARGB dirty-rect desktop compositor (live wallpapers + static)
+mod desk_metrics; // icon / cell / label numbers for the desktop size presets (pure, tested without Windows)
 
 static DESKTOP: AtomicBool = AtomicBool::new(false);
 fn desk() -> bool { DESKTOP.load(Relaxed) }
@@ -680,8 +681,7 @@ fn desktop_row_spacing(height: i32, desired: i32) -> i32 {
     if fitted * 5 >= desired * 4 { fitted } else { desired }
 }
 fn set_desktop_spacing(list: HWND) -> bool {
-    let scale = desktop_scale() as i32;
-    let (cx, desired_cy) = ((88 * scale + 50) / 100, (96 * scale + 50) / 100);
+    let (_, cx, desired_cy) = desk_metrics::desktop_metrics(desktop_scale());
     // the list spans every monitor (#125): rows are fitted to the primary monitor's free height, where desk::Grid starts
     let height = (unsafe { GetSystemMetrics(SM_CYSCREEN) }) - desk_top() - desk_bottom();
     let cy = desktop_row_spacing(height, ui::sc(desired_cy));
@@ -700,7 +700,7 @@ thread_local! {
 unsafe fn desktop_icon(system_index: i32) -> i32 {
     if system_index < 0 { return I_IMAGENONE; }
     if let Some(index) = DESK_ICON_MAP.with_borrow(|map| map.get(&system_index).copied()) { return index; }
-    let px = ui::sc((32 * desktop_scale() as i32 + 50) / 100).max(1);
+    let px = ui::sc(desk_metrics::desktop_metrics(desktop_scale()).0).max(1);
     let mut icon = desk_icons::build_hd_hicon(system_index, px);
     if icon.is_null() {
         let mut fi: SHFILEINFOW = std::mem::zeroed();
@@ -718,8 +718,7 @@ unsafe fn desktop_icon(system_index: i32) -> i32 {
 /// Change desktop icons, labels, and grid spacing together. The regular file manager keeps its own scale.
 #[allow(unsafe_op_in_unsafe_fn)]
 unsafe fn apply_icon_size(list: HWND) {
-    let scale = desktop_scale() as i32;
-    let px = ui::sc((32 * scale + 50) / 100).max(1);
+    let px = ui::sc(desk_metrics::desktop_metrics(desktop_scale()).0).max(1);
     desk_icons::clear_cache(px);
     desk_alpha::clear_label_cache();
     let il = ImageList_Create(px, px, ILC_COLOR32 | ILC_MASK, 64, 64);
@@ -729,7 +728,7 @@ unsafe fn apply_icon_size(list: HWND) {
     put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, il as isize);
     if old != 0 { ImageList_Destroy(old as _); }
     set_desktop_spacing(list);
-    let font = windows_sys::Win32::Graphics::Gdi::CreateFontW(-ui::sc((13 * scale + 50) / 100), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0, w(ui::ui_face()).as_ptr());
+    let font = windows_sys::Win32::Graphics::Gdi::CreateFontW(-ui::sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0, w(ui::ui_face()).as_ptr());
     put(list, WM_SETFONT, font as usize, 1);
     let old_font = DESK_FONT.replace(font as isize);
     if old_font != 0 { windows_sys::Win32::Graphics::Gdi::DeleteObject(old_font as _); }
@@ -3364,7 +3363,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                                     if r.icon < 0 { r.icon = icon_of(&dir.join(&r.name), r.dir); }
                                     Some(r.icon)
                                 }).unwrap_or(-1);
-                                let px = ui::sc((32 * desktop_scale() as i32 + 50) / 100).max(1);
+                                let px = ui::sc(desk_metrics::desktop_metrics(desktop_scale()).0).max(1);
                                 (sys >= 0).then(|| desk_icons::make_drag_hbitmap(sys, px, paths.len()))
                             } else { None };
                             let r = sh::drag(h, list as _, &paths, drag_bmp);
