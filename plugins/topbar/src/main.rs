@@ -1414,7 +1414,7 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
     let n = GetClassNameW(h, cls.as_mut_ptr(), 32) as usize;
     let ours = String::from_utf16_lossy(&cls[..n]) == "topbar";
     let skipped = SKIP.with_borrow(|s| s.contains(&h));
-    if IsWindowVisible(h) != 0 && GetWindow(h, GW_OWNER).is_null() && cloaked == 0 && !ours && GetWindowTextLengthW(h) > 0 && app_style(ex) && !skipped {
+    if IsWindowVisible(h) != 0 && GetWindow(h, GW_OWNER).is_null() && cloaked == 0 && !ours && winrust_common::window_list::listed(GetWindowTextLengthW(h) > 0, ex) && app_style(ex) && !skipped {
         (*(lp as *mut Vec<HWND>)).push(h);
     }
     1
