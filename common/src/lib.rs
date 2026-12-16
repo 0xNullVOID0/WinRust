@@ -29,6 +29,7 @@ pub mod search;
 pub mod settings;
 pub mod style;
 pub mod tables;
+pub mod utf16;
 pub mod svc;
 pub mod wallpaper;
 pub mod window_list;
