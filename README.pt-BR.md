@@ -53,6 +53,21 @@ Se o UAC pedir a senha de **outro administrador**, as configurações por usuár
 
 O instalador abre em inglês. A lista de idiomas fica no canto dele — English, Русский, 日本語, Português (Brasil), 简体中文, Čeština, Español, Deutsch, Français, Türkçe, 繁體中文, 한국어 (textos sem tradução aparecem em inglês) —, na engrenagem da barra (**Configurações da barra → Idioma**) e na página Personalização do rust-settings (**Idioma da interface**). A escolha fica em `%ProgramData%\WinRust\lang.txt` (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`); todos os programas da WinRust em execução trocam em até um segundo, sem reiniciar (uma janela que monta alguns textos ao abrir, como menus ou cabeçalhos de coluna, os mostra no novo idioma na próxima vez que abrir).
 
+## Avisos de antivírus
+
+Alguns antivírus (Kaspersky, ESET, alguns mecanismos do VirusTotal) marcam o `WinRust.exe` ou excluem um dos programas que ele descompacta. São suposições heurísticas, não a assinatura de um malware conhecido. O WinRust parece suspeito para eles porque:
+
+- o exe ainda não tem assinatura de código;
+- ele leva seus programas dentro de um único arquivo e os descompacta durante a instalação;
+- ele faz o que um substituto do shell precisa fazer: inicia seus programas no logon por tarefas agendadas, escuta atalhos da tecla Win, para o Explorer e a Pesquisa do Windows.
+
+Para conferir o que você baixou:
+
+- `Get-FileHash WinRust.exe` deve bater com o hash no `manifest.txt` da mesma versão (assinado com a chave do projeto; o atualizador automático confere o mesmo arquivo);
+- todo o código-fonte está neste repositório, e a CI compila e testa cada push.
+
+Se o instalador disser que um arquivo foi removido, foi o antivírus: restaure-o da quarentena e, por favor, informe o falso positivo ao fabricante (a maioria tem um formulário na web para isso).
+
 ## Remoção
 
 - **Remover tudo** na janela do instalador desfaz tudo: a Pesquisa do Windows, a barra de tarefas, o Explorer e os serviços voltam.

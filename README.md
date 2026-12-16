@@ -88,6 +88,21 @@ If UAC asks for **another administrator's** password, the per-user settings (sta
 
 The installer is in English. Its corner holds a language drop-down — English, Русский, 日本語, Português (Brasil), 简体中文, Čeština, Español, Deutsch, Français, Türkçe, 繁體中文, 한국어 (a text without a translation shows in English); the same list sits behind the gear on the bar (**Bar settings → Language**), and rust-settings has it on its Personalization page (**Interface language**). The choice is stored in `%ProgramData%\WinRust\lang.txt` (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`); every running WinRust program switches within a second, no restart needed (a window that builds some texts when it opens, such as menus or column headers, shows those in the new language the next time it opens).
 
+## Antivirus warnings
+
+Some antivirus programs (Kaspersky, ESET, a few engines on VirusTotal) flag `WinRust.exe` or delete one of the programs it unpacks. These are heuristic guesses, not a known malware signature. WinRust looks suspicious to them because:
+
+- the exe is not code-signed yet;
+- it carries its programs inside one file and unpacks them while installing;
+- it does what a shell replacement has to do: starts its programs at sign-in through scheduled tasks, listens for Win-key shortcuts, stops Explorer and Windows Search.
+
+To check what you downloaded:
+
+- `Get-FileHash WinRust.exe` must match the hash in the same release's `manifest.txt` (signed with the project's key, the auto-updater checks the same file);
+- all the source is in this repository, and CI builds and tests every push.
+
+If the installer says a file was removed, your antivirus took it: restore it from quarantine, and please report it to the vendor as a false positive (most have a web form for that).
+
 ## Remove
 
 - **Remove WinRust** on the installer's first page undoes everything: Windows Search, the taskbar, Explorer and the services come back.

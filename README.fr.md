@@ -87,6 +87,21 @@ Si l’UAC demande le mot de passe **d’un autre administrateur**, les paramèt
 
 L’installateur est en anglais. Le menu déroulant de langue se trouve dans son coin : English, Русский, 日本語, Português (Brasil), 简体中文, Čeština, Español, Deutsch, Français, Türkçe, 繁體中文, 한국어 (un texte non traduit s’affiche en anglais). La même liste se trouve derrière l’engrenage de la barre (**Bar settings → Language**) et sur la page Personnalisation de rust-settings (**Interface language**). Le choix est enregistré dans `%ProgramData%\WinRust\lang.txt` (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`) ; tous les programmes WinRust en cours adoptent la langue en moins d’une seconde, sans redémarrage. Les fenêtres qui construisent certains textes à leur ouverture (menus ou en-têtes de colonnes, par exemple) les affichent dans la nouvelle langue la prochaine fois qu’elles sont ouvertes.
 
+## Alertes des antivirus
+
+Certains antivirus (Kaspersky, ESET, quelques moteurs sur VirusTotal) signalent `WinRust.exe` ou suppriment l’un des programmes qu’il décompresse. Ce sont des suppositions heuristiques, pas la signature d’un logiciel malveillant connu. WinRust leur paraît suspect parce que :
+
+- l’exe n’est pas encore signé ;
+- il transporte ses programmes dans un seul fichier et les décompresse pendant l’installation ;
+- il fait ce que doit faire un remplaçant du shell : il lance ses programmes à l’ouverture de session par des tâches planifiées, écoute les raccourcis de la touche Windows, arrête l’Explorateur et Windows Search.
+
+Pour vérifier ce que vous avez téléchargé :
+
+- `Get-FileHash WinRust.exe` doit correspondre au hachage du `manifest.txt` de la même version (signé avec la clé du projet ; la mise à jour automatique vérifie le même fichier) ;
+- tout le code source est dans ce dépôt, et la CI compile et teste chaque push.
+
+Si l’installateur indique qu’un fichier a été supprimé, c’est l’antivirus : restaurez-le depuis la quarantaine et signalez le faux positif à l’éditeur (la plupart ont un formulaire en ligne).
+
 ## Suppression
 
 - **Remove WinRust** sur la première page de l’installateur annule toutes les modifications : Windows Search, la barre des tâches, Explorer et les services sont rétablis.
