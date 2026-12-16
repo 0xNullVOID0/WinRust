@@ -2609,8 +2609,10 @@ unsafe fn hv(key: i32, on: bool) -> f32 {
 
 /// Rounded highlight that fades in and out; `from` is the colour it sits on. A click also flashes it in the accent colour.
 unsafe fn glow(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i32) {
-    let t = hv(key, on);
-    let p = press_t(key);
+    // The notification area is a single selection. Never retain a trail across cells.
+    let tray = (TAPP..TAPP + 100).contains(&key);
+    let t = if tray { on as u8 as f32 } else { hv(key, on) };
+    let p = if tray && !on { 0.0 } else { press_t(key) };
     if t > 0.01 || p > 0.0 {
         fill(dc, r, mix(mix(from, to, t), pal().accent, 0.5 * p), rad);
     }
