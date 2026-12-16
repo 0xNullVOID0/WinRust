@@ -21,6 +21,7 @@ use winrust_common as i18n;
 use winrust_common::style::{Style, card, on_accent, pal, rgb, style, ui_face};
 mod app_icon; // the app-icon size rule, pure so it can be tested on any host
 mod clip;
+mod icon_contrast;
 mod widgets; // the mods' widgets on the bar
 mod hist;
 mod fly;
@@ -630,7 +631,7 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         // 16 logical px, the small-icon size apps make theirs for: any other size gets resampled and blurs
                         let r = tray::overflow_icon_bounds(n, cols);
                         let size = r.right - r.left;
-                        DrawIconEx(dc, r.left, r.top, ti.icon, size, size, 0, null_mut(), DI_NORMAL);
+                        icon_contrast::draw(dc, r.left, r.top, ti.icon, size);
                     }
                 }
             });
@@ -3369,7 +3370,7 @@ unsafe fn task_icon(dc: HDC, icon: HICON, x: i32, y: i32, size: i32, attention: 
         return;
     }
     if !icon.is_null() {
-        DrawIconEx(dc, x, y, icon, size, size, 0, null_mut(), DI_NORMAL);
+        icon_contrast::draw(dc, x, y, icon, size); // faint glyphs get a backing (#533)
     }
     let badge = overlay_for(wins);
     if !badge.is_null() {
@@ -3465,7 +3466,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             if !ti.icon.is_null() {
                 let r = tray::main_icon_bounds(cr, y);
                 let size = r.right - r.left;
-                DrawIconEx(dc, r.left, r.top, ti.icon, size, size, 0, null_mut(), DI_NORMAL);
+                icon_contrast::draw(dc, r.left, r.top, ti.icon, size);
             }
         }
     });
@@ -3804,7 +3805,7 @@ unsafe fn paint(hwnd: HWND) {
             if !ti.icon.is_null() {
                 let r = tray::main_icon_bounds(cr, x);
                 let size = r.right - r.left;
-                DrawIconEx(dc, r.left, r.top, ti.icon, size, size, 0, null_mut(), DI_NORMAL);
+                icon_contrast::draw(dc, r.left, r.top, ti.icon, size);
             }
         }
     });

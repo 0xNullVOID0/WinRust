@@ -407,7 +407,7 @@ unsafe fn paint(hwnd: HWND) {
             }
             let bounds = tray_icon_bounds(cr, kept.len(), k);
             let size = bounds.right - bounds.left;
-            DrawIconEx(dc, bounds.left, bounds.top, t[i].icon, size, size, 0, null_mut(), DI_NORMAL);
+            icon_contrast::draw(dc, bounds.left, bounds.top, t[i].icon, size);
         }
     });
 
