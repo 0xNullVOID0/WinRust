@@ -88,13 +88,23 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) -> bool {
                     x.cb = u(24);
                 }
                 if flags & 2 != 0 {
-                    let ic = CopyIcon(u(28) as i32 as isize as HICON);
-                    if !ic.is_null() {
-                        if !x.icon.is_null() {
+                    // hIcon = 0 is the off half of a blink, not a no-op (#622)
+                    let raw = u(28) as i32 as isize as HICON;
+                    let ic = if raw.is_null() { null_mut() } else { CopyIcon(raw) };
+                    match tray_icon::icon_frame(!x.icon.is_null(), raw.is_null(), !ic.is_null()) {
+                        tray_icon::IconFrame::Clear => {
                             DestroyIcon(x.icon);
+                            x.icon = null_mut();
+                            changed = true;
                         }
-                        x.icon = ic;
-                        changed = true;
+                        tray_icon::IconFrame::Show => {
+                            if !x.icon.is_null() {
+                                DestroyIcon(x.icon);
+                            }
+                            x.icon = ic;
+                            changed = true;
+                        }
+                        tray_icon::IconFrame::Keep => {}
                     }
                 }
                 if flags & 4 != 0 {

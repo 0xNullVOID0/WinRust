@@ -26,6 +26,7 @@ mod fly;
 mod file_manager;
 mod quick;
 mod tray;
+mod tray_icon; // the NIF_ICON rule, testable without Windows
 mod status;
 mod run;
 mod shot;
