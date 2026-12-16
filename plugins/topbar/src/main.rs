@@ -363,6 +363,10 @@ thread_local! {
     static APP_FG: Cell<HWND> = const { Cell::new(null_mut()) }; // last foreground window that is not ours: the language button acts on it
     static LANG_TRY: Cell<(u32, usize, usize)> = const { Cell::new((0, 0, 0)) }; // (thread, layout before, layout asked for) of the last switch, checked by timer 7
     static BAR_WORK: Cell<(i32, i32, i32, i32)> = const { Cell::new((-1, -1, -1, -1)) }; // last work area reserved by place()
+    static BAR_SCREEN: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // primary screen (cx, cy) when BAR_WORK was computed
+    static LAST_APPBAR: Cell<(u32, i32, i32, i32, i32)> = const { Cell::new((u32::MAX, 0, 0, 0, 0)) }; // last (edge, rect) sent via ABM_SETPOS
+    static DISPLAY_AT: Cell<u64> = const { Cell::new(0) }; // timestamp of last WM_DISPLAYCHANGE
+    static DRIFT_GATE: Cell<(u64, u32)> = const { Cell::new((0, 0)) }; // work-area drift correction budget (#312)
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -1133,11 +1137,15 @@ unsafe fn place(hwnd: HWND) {
         ab.rc.bottom = cy - sane_edge(cy - ab.rc.bottom, cy);
         ab.rc.top = ab.rc.bottom - strip;
     }
-    SHAppBarMessage(ABM_SETPOS, &mut ab);
+    let ab_key = (ab.uEdge, ab.rc.left, ab.rc.top, ab.rc.right, ab.rc.bottom);
+    if LAST_APPBAR.replace(ab_key) != ab_key {
+        SHAppBarMessage(ABM_SETPOS, &mut ab);
+    }
     // No explorer (rs-shell / rust-explorer): nobody handles appbars, so set the work area ourselves. Without it maximized
     // windows slide under the bar and, covering the whole monitor, count as "fullscreen" and hide the bar.
     // Also with Explorer: it does not always honour the appbar when its own taskbar is hidden (#89).
     let work = if vert() { if ab.uEdge == ABE_LEFT { RECT { left: ab.rc.right, top: 0, right: cx, bottom: cy } } else { RECT { left: 0, top: 0, right: ab.rc.left, bottom: cy } } } else if at_top() { RECT { left: 0, top: ab.rc.bottom, right: cx, bottom: cy } } else { RECT { left: 0, top: 0, right: cx, bottom: ab.rc.top } };
+    BAR_SCREEN.set((cx, cy));
     BAR_WORK.set((work.left, work.top, work.right, work.bottom));
     set_work_area(work);
     let (x, w) = bar_x_w();
@@ -1164,16 +1172,45 @@ fn sane_edge(offset: i32, size: i32) -> i32 {
     if (0..=size / 4).contains(&offset) { offset } else { 0 }
 }
 
+struct WorkFit {
+    mon: HMONITOR,
+    screen: RECT,
+    old: RECT,
+    want: RECT,
+    refit_all: bool,
+}
+
 unsafe fn set_work_area(mut want: RECT) {
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
-    GetMonitorInfoW(MonitorFromRect(&want, MONITOR_DEFAULTTONEAREST), &mut mi);
+    let mon = MonitorFromRect(&want, MONITOR_DEFAULTTONEAREST);
+    GetMonitorInfoW(mon, &mut mi);
     let cur = mi.rcWork;
-    if (cur.left, cur.top, cur.right, cur.bottom) != (want.left, want.top, want.right, want.bottom) {
+    let changed = (cur.left, cur.top, cur.right, cur.bottom) != (want.left, want.top, want.right, want.bottom);
+    if changed {
         // SPIF_SENDCHANGE waits for every top-level window (took ~3 s, #94): set quietly and post the notice instead
         SystemParametersInfoW(SPI_SETWORKAREA, 0, &mut want as *mut _ as *mut _, 0);
         PostMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA as usize, 0);
-        EnumWindows(Some(fit_maximized), &want as *const RECT as isize);
+    }
+    let refit_all = DISPLAY_AT.get() != 0 && now_ms().saturating_sub(DISPLAY_AT.get()) < 2500;
+    if changed || refit_all {
+        let wf = WorkFit { mon, screen: mi.rcMonitor, old: cur, want, refit_all };
+        EnumWindows(Some(fit_maximized), &wf as *const WorkFit as isize);
+    }
+}
+
+/// Restores the primary work area after Explorer overwrites it. If the screen size changed, re-places the bar;
+/// otherwise only re-asserts SPI_SETWORKAREA without re-sending ABM_SETPOS to Explorer (which can make Explorer
+/// carve out its hidden taskbar edge again).
+unsafe fn fix_work_area_drift(hwnd: HWND) {
+    let (cx, cy) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+    if BAR_SCREEN.get() != (cx, cy) {
+        place(hwnd);
+        return;
+    }
+    let (left, top, right, bottom) = BAR_WORK.get();
+    if left >= 0 {
+        set_work_area(RECT { left, top, right, bottom });
     }
 }
 
@@ -1194,25 +1231,60 @@ fn drift_gate((start, n): (u64, u32), now: u64) -> ((u64, u32), bool) {
 }
 
 unsafe fn may_fix_drift() -> bool {
-    thread_local! { static GATE: Cell<(u64, u32)> = const { Cell::new((0, 0)) }; }
-    let (next, ok) = drift_gate(GATE.get(), now_ms());
-    GATE.set(next);
+    let (next, ok) = drift_gate(DRIFT_GATE.get(), now_ms());
+    DRIFT_GATE.set(next);
     ok
 }
 
-/// A window that was already maximized keeps its old height when the work area shrinks: trim it (size only, no restore).
+fn reset_drift_gate() {
+    DRIFT_GATE.set((0, 0));
+}
+
+/// Resize-border overhang of a maximized window: framed windows extend past the work area by SM_C{X,Y}FRAME + SM_CXPADDEDBORDER,
+/// while frameless or custom-inset windows sit flush inside it.
+fn frame_overhang(style: u32, r: RECT, old: RECT, sys_fx: i32, sys_fy: i32) -> (i32, i32) {
+    if style & WS_THICKFRAME == 0 {
+        return (0, 0);
+    }
+    if r.left >= old.left && r.top >= old.top && r.right <= old.right && r.bottom <= old.bottom {
+        return (0, 0);
+    }
+    (sys_fx, sys_fy)
+}
+
+/// Target rectangle for an already-maximized window when the work area moves from `old` to `want`: trims edges that
+/// now overhang `want`, and expands edges that `want` released (or all four edges right after a display change).
+fn maximized_rect(r: RECT, old: RECT, want: RECT, fx: i32, fy: i32, refit_all: bool) -> RECT {
+    let (wl, wt, wr, wb) = (want.left - fx, want.top - fy, want.right + fx, want.bottom + fy);
+    RECT {
+        left: if r.left < wl || (r.left > wl && (want.left < old.left || refit_all)) { wl } else { r.left },
+        top: if r.top < wt || (r.top > wt && (want.top < old.top || refit_all)) { wt } else { r.top },
+        right: if r.right > wr || (r.right < wr && (want.right > old.right || refit_all)) { wr } else { r.right },
+        bottom: if r.bottom > wb || (r.bottom < wb && (want.bottom > old.bottom || refit_all)) { wb } else { r.bottom },
+    }
+}
+
+/// A window that was already maximized keeps its old bounds when the work area shrinks or grows back (e.g. after
+/// Explorer briefly reserves its hidden taskbar edge on a display resolution switch): resize it without restoring.
 unsafe extern "system" fn fit_maximized(h: HWND, lp: isize) -> i32 {
-    let want = &*(lp as *const RECT);
+    let wf = &*(lp as *const WorkFit);
     // the work area belongs to one monitor: a window maximized on another one would be cut to a sliver
-    if IsWindowVisible(h) == 0 || IsZoomed(h) == 0 || MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) != MonitorFromRect(want, MONITOR_DEFAULTTONEAREST) {
+    if IsWindowVisible(h) == 0 || IsZoomed(h) == 0 || IsHungAppWindow(h) != 0 || MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) != wf.mon {
         return 1;
     }
     let mut r: RECT = zeroed();
-    GetWindowRect(h, &mut r);
-    let f =GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER); // a maximized window overhangs by its border
-    let n = RECT { left: r.left.max(want.left - f), top: r.top.max(want.top - f), right: r.right.min(want.right + f), bottom: r.bottom.min(want.bottom + f) };
+    if GetWindowRect(h, &mut r) == 0 {
+        return 1;
+    }
+    let style = GetWindowLongW(h, GWL_STYLE) as u32;
+    if covers_monitor(r, wf.screen, style & WS_CAPTION == WS_CAPTION, true) {
+        return 1; // borderless fullscreen window with WS_MAXIMIZE set: leave it alone
+    }
+    let pad = GetSystemMetrics(SM_CXPADDEDBORDER);
+    let (fx, fy) = frame_overhang(style, r, wf.old, GetSystemMetrics(SM_CXFRAME) + pad, GetSystemMetrics(SM_CYFRAME) + pad);
+    let n = maximized_rect(r, wf.old, wf.want, fx, fy, wf.refit_all);
     if (n.left, n.top, n.right, n.bottom) != (r.left, r.top, r.right, r.bottom) && n.right > n.left && n.bottom > n.top {
-        SetWindowPos(h, null_mut(), n.left, n.top, n.right - n.left, n.bottom - n.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(h, null_mut(), n.left, n.top, n.right - n.left, n.bottom - n.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
     }
     fit_normal(h);
     1
@@ -4678,6 +4750,7 @@ unsafe fn appbar_new(hwnd: HWND) {
     ab.hWnd = hwnd;
     ab.uCallbackMessage = CALLBACK;
     SHAppBarMessage(ABM_NEW, &mut ab);
+    LAST_APPBAR.set((u32::MAX, 0, 0, 0, 0));
     EXP_TRAY.set(tray()[0]);
 }
 
@@ -4801,7 +4874,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_TIMER => {
             hide_taskbar_if_shown();
-            if work_area_drifted() && may_fix_drift() { place(hwnd); }
+            if work_area_drifted() && may_fix_drift() { fix_work_area_drift(hwnd); }
             refresh_status();
             if widgets::poll() {
                 // a mod's widget text changed (a file date check, once a second); this tick may run on another window.
@@ -4908,13 +4981,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         CALLBACK => {
             if wp == ABN_FULLSCREENAPP as usize {
                 fs_update(hwnd);
-            } else if wp == ABN_POSCHANGED as usize && may_fix_drift() {
+            } else if wp == ABN_POSCHANGED as usize && work_area_drifted() && may_fix_drift() {
                 place(hwnd);
             }
         }
-        WM_DISPLAYCHANGE => place(hwnd),
+        WM_DISPLAYCHANGE => {
+            reset_drift_gate();
+            DISPLAY_AT.set(now_ms());
+            place(hwnd);
+        }
         WM_SETTINGCHANGE if wp == SPI_SETWORKAREA as usize => {
-            if work_area_drifted() && may_fix_drift() { place(hwnd); }
+            if work_area_drifted() && may_fix_drift() { fix_work_area_drift(hwnd); }
         }
         WM_DESTROY => {
             lang::stop();
@@ -5285,6 +5362,42 @@ mod tests {
         let ok: Vec<bool> = (0..5).map(|i| { let (n, ok) = super::drift_gate(g, 1000 + i); g = n; ok }).collect();
         assert_eq!(ok, [true, true, true, false, false]);
         assert!(super::drift_gate(g, 70_000).1);
+    }
+
+    #[test]
+    fn maximized_rect_expands_when_work_area_reclaims_hidden_taskbar_strip() {
+        use windows_sys::Win32::Foundation::RECT;
+        let eq = |a: RECT, b: RECT| (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom);
+        // Explorer temporarily carved 48 px off the right edge, then topbar restored 1920x1032
+        let old = RECT { left: 0, top: 0, right: 1872, bottom: 1032 };
+        let want = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+        let cur = RECT { left: -8, top: -8, right: 1880, bottom: 1040 };
+        assert!(eq(super::maximized_rect(cur, old, want, 8, 8, false), RECT { left: -8, top: -8, right: 1928, bottom: 1040 }));
+
+        // Window still stuck at a lower fullscreen resolution (1280x1024 -> 1920x1080) expands on display change
+        let old_res = RECT { left: -8, top: -8, right: 1240, bottom: 1032 };
+        assert!(eq(super::maximized_rect(old_res, old, want, 8, 8, true), RECT { left: -8, top: -8, right: 1928, bottom: 1040 }));
+
+        // Shrinking the bottom edge still trims without stretching an unrelated narrower right edge
+        let full = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let narrow = RECT { left: -8, top: -8, right: 1000, bottom: 1088 };
+        assert!(eq(super::maximized_rect(narrow, full, want, 8, 8, false), RECT { left: -8, top: -8, right: 1000, bottom: 1040 }));
+
+        // Moving the bar from left to bottom expands left and trims bottom
+        let left_bar = RECT { left: 60, top: 0, right: 1920, bottom: 1080 };
+        let was_left = RECT { left: 52, top: -8, right: 1928, bottom: 1088 };
+        assert!(eq(super::maximized_rect(was_left, left_bar, want, 8, 8, false), RECT { left: -8, top: -8, right: 1928, bottom: 1040 }));
+    }
+
+    #[test]
+    fn frame_overhang_respects_borderless_and_custom_inset_windows() {
+        use windows_sys::Win32::Foundation::RECT;
+        let old = RECT { left: 0, top: 0, right: 1872, bottom: 1032 };
+        let framed = RECT { left: -8, top: -8, right: 1880, bottom: 1040 };
+        let flush = RECT { left: 0, top: 0, right: 1872, bottom: 1032 };
+        assert_eq!(super::frame_overhang(super::WS_THICKFRAME, framed, old, 8, 8), (8, 8));
+        assert_eq!(super::frame_overhang(0, framed, old, 8, 8), (0, 0));
+        assert_eq!(super::frame_overhang(super::WS_THICKFRAME, flush, old, 8, 8), (0, 0));
     }
 
     #[test]
