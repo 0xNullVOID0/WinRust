@@ -164,7 +164,6 @@ unsafe fn fit_content_w() -> Option<i32> {
         return None;
     }
     let size = i18n::style::bar_size() as usize % 3;
-    let icon_max = sc(44 + [-6, 0, 8][size]);
     let label_max = sc(160 + [-12, 0, 20][size]);
     let start_left = i18n::style::start_left();
     let gap = sc(4);
@@ -258,7 +257,7 @@ const LANG_READY: u32 = WM_APP + 21; // a lang worker has a new label
 const TILE_WINDOWS: u32 = WM_APP + 19; // posted by the keyboard hook: Ctrl+Alt+T
 const VOLKEY: u32 = WM_APP + 14; // posted by the keyboard hook: a volume key (wp 0 up, 1 down, 2 mute)
 const WIN_V: u32 = WM_APP + 18; // posted by the keyboard hook: Win+V with no explorer (our clipboard history, #171)
-const WIN_EMOJI: u32 = WM_APP + 22; // posted by the keyboard hook: Win+. / Win+; with no explorer (#581)
+const WIN_EMOJI: u32 = WM_APP + 23; // not 22: that is START_CHANGED // posted by the keyboard hook: Win+. / Win+; with no explorer (#581)
 const SNIP: u32 = WM_APP + 13; // posted by the keyboard hook: PrtSc / Win+Shift+S with no explorer to handle them
 static EXPLORER_UP: AtomicBool = AtomicBool::new(true); // explorer's taskbar exists (it handles PrtSc itself then); refreshed by the bar
 static SHELL_EXPLORER: AtomicBool = AtomicBool::new(true); // Explorer is the shell, even without a taskbar of its own
