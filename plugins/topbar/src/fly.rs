@@ -3089,6 +3089,12 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_RBUTTONUP => {
             match (k, act_at(k, x, y)) {
                 (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
+                (Kind::Start, Some((_, Act::Power(1)))) => {
+                    let mut at = POINT { x, y };
+                    ClientToScreen(hw, &mut at);
+                    crate::sleep_menu(if vert() { at.y } else { at.x });
+                    return 0;
+                }
                 (Kind::Start, Some((_, Act::Power(2)))) => {
                     let mut at = POINT { x, y };
                     ClientToScreen(hw, &mut at);

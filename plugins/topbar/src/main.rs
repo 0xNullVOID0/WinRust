@@ -2441,6 +2441,15 @@ pub(crate) unsafe fn restart_menu(x: i32) {
     });
 }
 
+/// Right-click on Start's Sleep button: Hibernate, when Windows has it switched on (#509; also in Win+X).
+pub(crate) unsafe fn sleep_menu(x: i32) {
+    if !winrust_common::power::can_hibernate() {
+        return;
+    }
+    let items = vec![fly::MItem::new(t!("Гибернация", "Hibernate", ja: "休止状態", pt: "Hibernar", zh: "休眠", es: "Hibernar", de: "Ruhezustand", fr: "Mettre en veille prolongée", tr: "Hazırda beklet", tw: "休眠"))];
+    fly::menu(x, None, items, |_| { let _ = Command::new("shutdown").arg("/h").creation_flags(NO_WINDOW).spawn(); });
+}
+
 /// "Close the bar" (#302): under rs-shell the bar came straight back, and without Explorer there was no taskbar to go back to.
 pub(crate) fn close_bar() {
     thread::spawn(|| unsafe {
