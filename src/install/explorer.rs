@@ -367,10 +367,16 @@ pub(crate) fn rx_install() -> Result<(), String> {
     let has_snapshot = AUTO_RESTART_SHELL.load(trim_read)?.is_some();
     let setup_pending = trim_read(RX_SETUP_PENDING)? == Some(1);
     let first_setup = setup_pending || (!rx_dir().join("rust-explorer.exe").is_file() && !has_snapshot);
-    with_payload(&["rust-explorer.exe", "rs-shell.exe"], |d| {
+    let mut stopped = false;
+    let r = with_payload(&["rust-explorer.exe", "rs-shell.exe"], |d| {
+        // an antivirus may delete a freshly unpacked exe: find out before the running copies are stopped
+        for n in ["rust-explorer.exe", "rs-shell.exe"] {
+            staged(&d.join(n))?;
+        }
         for n in ["rs-shell.exe", "rust-explorer.exe"] {
             let _ = run("taskkill", &["/f", "/im", n]); // an update: a running exe cannot be overwritten
         }
+        stopped = true;
         fs::create_dir_all(rx_dir()).map_err(|e| e.to_string())?;
         if first_setup && !setup_pending {
             run("reg", &["add", RX_STATE, "/f"])?;
@@ -441,7 +447,13 @@ pub(crate) fn rx_install() -> Result<(), String> {
             let _ = Command::new("explorer.exe").arg(&lnk).spawn();
         }
         Ok(())
-    })
+    });
+    // An update that failed after the overlay was stopped (the antivirus took the new rs-shell.exe, a registry write was
+    // denied): start the installed one again instead of leaving the session without its desktop until the next sign-in.
+    if r.is_err() && stopped && !first_setup && rx_dir().join("rs-shell.exe").is_file() && run("schtasks", &["/run", "/tn", "rs-overlay"]).is_err() {
+        let _ = Command::new("explorer.exe").arg(rx_lnk()).spawn();
+    }
+    r
 }
 
 pub(crate) fn rx_uninstall() -> Result<(), String> {

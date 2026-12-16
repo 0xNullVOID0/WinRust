@@ -29,6 +29,10 @@ name = "update-swap"
 path = "src/update/swap.rs"
 
 [[test]]
+name = "install-put"
+path = "src/install/put.rs"
+
+[[test]]
 name = "explorer-folder-backups"
 path = "src/install/explorer/folder_backup.rs"
 
