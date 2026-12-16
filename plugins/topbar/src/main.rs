@@ -2027,6 +2027,14 @@ unsafe fn hide_stub(w: HWND) {
     }
 }
 
+/// Whether this status tick should broadcast TaskbarCreated so apps re-register their tray icons. A tray that already
+/// has some icons is not complete: at logon the system's own icons arrive at once while the apps started before the bar
+/// kept theirs in Explorer's hidden tray, so the ask must not stop at the first icon (#552).
+fn announce_due(tick: u32, icons: usize) -> bool {
+    let ask = if tick < 60 { tick % 4 == 2 } else { tick % 60 == 2 };
+    ask && (icons == 0 || tick < 60)
+}
+
 fn refresh() {
     refresh_windows();
     refresh_status();
@@ -2064,10 +2072,10 @@ fn refresh_status() {
         if !up && n % 4 == 1 && opt(Opt::NoToasts) == 0 {
             notif::poll(); // Explorer shows the pop-ups itself when it is there (#223)
         }
-        // no icons yet (apps started before us, or explorer restarted): ask them to register again. Every 4 s for the first
-        // minute, then once a minute: a PC with no tray apps at all should not wake every window in the session forever
-        let ask = if n < 60 { n % 4 == 2 } else { n % 60 == 2 };
-        if ask && TAPPS.with_borrow(|t| t.is_empty()) {
+        // icons may still be missing (apps started before us, or explorer restarted): ask them to register again. Every
+        // 4 s for the first minute, then once a minute: a PC with no tray apps at all should not wake every window in the
+        // session forever
+        if announce_due(n, TAPPS.with_borrow(|t| t.len())) {
             announce();
         }
         if n % 3 == 0 {
@@ -5510,5 +5518,20 @@ mod fullscreen_hold_tests {
         assert!(keeps_fullscreen(false, true, true)); // the desktop spans every screen
         assert!(keeps_fullscreen(true, false, true));
         assert!(!keeps_fullscreen(false, false, true)); // another window brought up over it
+    }
+}
+
+#[cfg(test)]
+mod announce_tests {
+    use super::announce_due;
+
+    #[test]
+    fn keeps_asking_while_the_tray_is_still_filling() {
+        assert!(announce_due(2, 0)); // no icons at all
+        assert!(announce_due(6, 1)); // one system icon arrived, apps may still be missing (#552)
+        assert!(announce_due(58, 3));
+        assert!(!announce_due(7, 1)); // not on every tick
+        assert!(!announce_due(62, 3)); // after the first minute only an empty tray is worth waking every window
+        assert!(announce_due(62, 0));
     }
 }
