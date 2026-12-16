@@ -206,7 +206,7 @@ pub(crate) fn updater_sync() {
     if PLUGINS.iter().any(|p| (p.installed)()) {
         soft(t!("автообновление не включено", "automatic updates were not enabled", ja: "自動更新は有効になりませんでした", pt: "as atualizações automáticas não foram ativadas", zh: "未启用自动更新", es: "no se activaron las actualizaciones automáticas", de: "automatische Updates wurden nicht aktiviert", fr: "les mises à jour automatiques n’étaient pas activées", tr: "otomatik güncellemeler etkinleştirilmedi", tw: "未啟用自動更新"), enable());
     } else {
-        let _ = run("schtasks", &["/delete", "/tn", TASK, "/f"]);
+        let _ = crate::task::delete(TASK);
         let _ = run("reg", &["delete", ARP, "/f"]);
         let _ = fs::remove_dir_all(home()); // fails harmlessly if this very copy is running
     }
@@ -226,7 +226,7 @@ pub(crate) fn set_autoupdate(on: bool) -> Result<String, String> {
         log(&format!("autoupdate: {msg}"));
         Ok(msg)
     } else {
-        let _ = run("schtasks", &["/change", "/tn", TASK, "/disable"]);
+        let _ = crate::task::set_enabled(TASK, false);
         let msg = t!("автообновление отключено", "automatic updates disabled", ja: "自動更新を無効にしました", pt: "atualizações automáticas desativadas", zh: "已禁用自动更新").to_string();
         log(&format!("autoupdate: {msg}"));
         Ok(msg)
@@ -247,16 +247,9 @@ fn enable() -> Result<(), String> {
         soft(t!("нет записи в «Установленных приложениях»", "no entry in Installed apps", ja: "インストール済みアプリに登録されませんでした", pt: "sem entrada em Aplicativos instalados", zh: "未添加到“已安装的应用”", es: "no hay entrada en Aplicaciones instaladas", de: "kein Eintrag unter „Installierte Apps“", fr: "aucune entrée dans les applications installées", tr: "Yüklü uygulamalar listesinde kayıt yok", tw: "「已安裝的應用程式」中沒有項目"), run("reg", &["add", ARP, "/v", name, "/t", kind, "/d", data, "/f"]));
     }
     if !autoupdate_enabled() {
-        let _ = run("schtasks", &["/change", "/tn", TASK, "/disable"]);
+        let _ = crate::task::set_enabled(TASK, false);
         return Ok(());
     }
     // SYSTEM: writes Program Files without asking. At boot (after 5 min: the network is up) and daily at a random time.
-    let task = format!(
-        "$a=New-ScheduledTaskAction -Execute '{}' -Argument autoupdate; \
-         $t=@((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Daily -At 12:00 -RandomDelay (New-TimeSpan -Hours 4))); $t[0].Delay='PT5M'; \
-         Register-ScheduledTask -TaskName {TASK} -Force -Action $a -Trigger $t -Principal (New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest) \
-         -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable -RunOnlyIfNetworkAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 30)) | Out-Null",
-        self_exe().display()
-    );
-    run("powershell", &["-NoProfile", "-Command", &task])
+    crate::task::Task { name: TASK, exe: &self_exe(), args: "autoupdate", user: None, highest: true, when: crate::task::When::BootAndDaily }.register()
 }
