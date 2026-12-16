@@ -466,9 +466,19 @@ pub(crate) fn windows_promoted() -> Option<Vec<String>> {
         .collect();
     (!shown.is_empty()).then_some(shown)
 }
-/// Bar slots of the tray: the chevron plus the icons kept on the bar.
+/// True when the chevron has something to show: at least one tray icon lives only in its flyout.
+pub(crate) fn chevron_shown() -> bool {
+    !over_idx().is_empty()
+}
+
+/// Bar slots of the tray: the icons kept on the bar, plus the chevron when it is shown.
 pub(crate) fn tray_count() -> usize {
-    bar_idx().len() + 1
+    bar_idx().len() + usize::from(chevron_shown())
+}
+
+/// Bar slot of tray icon `k` (0-based among the icons kept on the bar): the chevron takes slot 0 when it is shown.
+pub(crate) fn tray_slot(k: usize, chevron: bool) -> usize {
+    k + usize::from(chevron)
 }
 
 /// Indices into TAPPS of the icons only the flyout shows (everything not kept on the bar).
@@ -501,6 +511,13 @@ pub(crate) fn toggle_shown(key: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_chevron_takes_a_slot_only_when_it_has_icons_to_show() {
+        assert_eq!(tray_slot(0, true), 1); // chevron first, icon after it
+        assert_eq!(tray_slot(0, false), 0); // nothing hidden: the first kept icon starts at the edge
+        assert_eq!(tray_slot(2, false), 2);
+    }
 
     #[test]
     fn flip_shown_adds_and_removes() {
