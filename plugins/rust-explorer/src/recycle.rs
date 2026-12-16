@@ -379,7 +379,8 @@ pub fn run() {
         let inst = GetModuleHandleW(ptr::null());
         let cls = w("RxBin");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: cls.as_ptr(), hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW), hIcon: LoadIconW(inst, 1 as _), hbrBackground: CreateSolidBrush(ui::pal().bg), ..std::mem::zeroed() });
-        let h = CreateWindowExW(0, cls.as_ptr(), w(title()).as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, ui::sc(1040), ui::sc(640), ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
+        let p = winrust_common::place::centered(ui::sc(1040), ui::sc(640));
+        let h = CreateWindowExW(0, cls.as_ptr(), w(title()).as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, p.x, p.y, p.w, p.h, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
         ui::dark_title(h);
         ShowWindow(h, SW_SHOWNORMAL);
         let mut msg: MSG = std::mem::zeroed();

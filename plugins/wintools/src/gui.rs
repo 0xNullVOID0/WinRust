@@ -84,7 +84,8 @@ pub fn window(class: &str, title: &str, width: i32, height: i32, proc: Proc, sty
             ..std::mem::zeroed()
         };
         RegisterClassW(&wc);
-        let h = CreateWindowExW(ex, class.as_ptr(), w(title).as_ptr(), style, CW_USEDEFAULT, CW_USEDEFAULT, px(width), px(height), null_mut(), null_mut(), wc.hInstance, null());
+        let p = winrust_common::place::centered(px(width), px(height));
+        let h = CreateWindowExW(ex, class.as_ptr(), w(title).as_ptr(), style, p.x, p.y, p.w, p.h, null_mut(), null_mut(), wc.hInstance, null());
         assert!(!h.is_null(), "window was not created");
         h
     }
