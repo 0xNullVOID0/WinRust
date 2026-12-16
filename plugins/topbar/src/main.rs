@@ -426,11 +426,45 @@ unsafe fn bar_top() -> i32 {
 
 const FCELL: i32 = 38;
 
+fn fly_hint(empty: bool) -> &'static str {
+    if empty {
+        t!("Больше значков нет", "No more icons", ja: "これ以上アイコンはありません", pt: "Não há mais ícones", zh: "没有更多图标", es: "No hay más iconos", de: "Keine weiteren Symbole", fr: "Plus d’icônes", tr: "Başka simge yok", tw: "沒有更多圖示")
+    } else {
+        t!("Средняя кнопка или Ctrl+клик: на панель", "Middle click or Ctrl+click: move to the bar", ja: "中クリックまたは Ctrl+クリック: バーに移動", pt: "Clique do meio ou Ctrl+clique: mover para a barra", zh: "中键或 Ctrl+单击：移到任务栏", es: "Clic central o Ctrl+clic: mover a la barra", fr: "Clic du milieu ou Ctrl+clic : déplacer vers la barre")
+    }
+}
+
+fn fly_cols(count: usize) -> usize {
+    count.clamp(1, 6)
+}
+
+/// (columns, window width, window height) for `count` hidden icons and a measured footer hint width `hint_w`.
+/// Wide enough to show the footer hint without clipping it to "Mid..." / "No ...", and omits the empty icon row when
+/// no icons are hidden (#615).
+fn fly_dimensions(count: usize, hint_w: i32, cell: i32, pad: i32, footer_h: i32, text_pad: i32) -> (usize, i32, i32) {
+    let cols = fly_cols(count);
+    let min_w = hint_w + 2 * text_pad;
+    if count == 0 {
+        return (cols, min_w.max(cell + 2 * pad), footer_h + pad);
+    }
+    let rows = count.div_ceil(cols) as i32;
+    let w = (cell * cols as i32 + 2 * pad).max(min_w);
+    let h = cell * rows + 2 * pad + footer_h;
+    (cols, w, h)
+}
+
 /// (columns, window width, window height) for the current number of icons.
 fn fly_size() -> (usize, i32, i32) {
-    let n = over_idx().len().max(1);
-    let cols = n.min(6);
-    (cols, sc(FCELL) * cols as i32 + sc(16), sc(FCELL) * n.div_ceil(cols) as i32 + sc(16) + sc(26))
+    let count = over_idx().len();
+    let hint_w = unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        let f = tip_font();
+        let w = text_size(dc, f, fly_hint(count == 0)).0;
+        DeleteObject(f);
+        DeleteDC(dc);
+        w
+    };
+    fly_dimensions(count, hint_w, sc(FCELL), sc(8), sc(26), sc(10))
 }
 
 /// Screen position of the tray overflow for its current size.
@@ -502,11 +536,30 @@ unsafe fn tray_foreground_changed(window: HWND, pid: u32) {
     }
 }
 
+/// Deduplicates tray menu entries by process key (`toggle_shown` acts on the exe key), keeping first-seen order and
+/// preferring a non-empty tooltip if a later icon for the same process provides one (#615).
+fn dedup_tray_entries<I>(entries: I) -> Vec<(String, String)>
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (key, tip) in entries {
+        if let Some(existing) = out.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(&key)) {
+            if existing.1.is_empty() && !tip.is_empty() {
+                existing.1 = tip;
+            }
+        } else {
+            out.push((key, tip));
+        }
+    }
+    out
+}
+
 /// Right-click on the chevron: checked list of which tray icons stay on the bar (touchpad-friendly: two-finger tap).
 unsafe fn choose_shown() {
     let shown = SHOWN.with_borrow(|s| s.clone()).unwrap_or_default();
     let all: Vec<(String, String)> = TAPPS.with_borrow(|t| {
-        t.iter().filter(|x| !x.hidden).map(|x| (x.key.clone(), x.tip.lines().next().unwrap_or("").trim().to_string())).collect()
+        dedup_tray_entries(t.iter().filter(|x| !x.hidden).map(|x| (x.key.clone(), x.tip.lines().next().unwrap_or("").trim().to_string())))
     });
     let items = all.iter().map(|(key, tip)| fly::MItem::new(if tip.is_empty() { key.clone() } else { tip.clone() }).on(shown.contains(key))).collect();
     let head = (
@@ -539,13 +592,13 @@ unsafe fn tf_progress(n: i32) -> f32 {
 unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let cell_at = |lp: LPARAM| -> i32 {
         let (x, y) = ((lp & 0xffff) as i16 as i32 - sc(8), ((lp >> 16) & 0xffff) as i16 as i32 - sc(8));
-        let (cols, _, _) = fly_size();
-        let n = over_idx().len() as i32;
+        let n = over_idx().len();
+        let cols = fly_cols(n);
         if x < 0 || y < 0 || x >= sc(FCELL) * cols as i32 {
             return -1;
         }
         let i = (y / sc(FCELL)) * cols as i32 + x / sc(FCELL);
-        if i < n { i } else { -1 }
+        if i < n as i32 { i } else { -1 }
     };
     match msg {
         WM_PAINT => {
@@ -558,13 +611,13 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             let screen_bmp = SelectObject(dc, bmp);
             fill(dc, r, pal().line, sc(12));
             fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, sc(12));
-            let (cols, _, _) = fly_size();
+            let over = over_idx();
+            let cols = fly_cols(over.len());
             let f = tip_font();
             let of = SelectObject(dc, f);
             SetBkMode(dc, TRANSPARENT as i32);
             SetTextColor(dc, pal().dim);
             let mut tip = String::new();
-            let over = over_idx();
             TAPPS.with_borrow(|t| {
                 for (n, ti) in over.iter().map(|&i| &t[i]).enumerate() {
                     let (x, y) = (sc(8) + (n % cols) as i32 * sc(FCELL), sc(8) + (n / cols) as i32 * sc(FCELL));
@@ -581,13 +634,13 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 }
             });
             if tip.is_empty() {
-                tip = if over.is_empty() {
-                    t!("Больше значков нет", "No more icons", ja: "これ以上アイコンはありません", pt: "Não há mais ícones", zh: "没有更多图标", es: "No hay más iconos", de: "Keine weiteren Symbole", fr: "Plus d’icônes", tr: "Başka simge yok", tw: "沒有更多圖示").into()
-                } else {
-                    t!("Средняя кнопка или Ctrl+клик: на панель", "Middle click or Ctrl+click: move to the bar", ja: "中クリックまたは Ctrl+クリック: バーに移動", pt: "Clique do meio ou Ctrl+clique: mover para a barra", zh: "中键或 Ctrl+单击：移到任务栏", es: "Clic central o Ctrl+clic: mover a la barra", fr: "Clic du milieu ou Ctrl+clic : déplacer vers la barre").into()
-                };
+                tip = fly_hint(over.is_empty()).into();
             }
-            let mut tr = RECT { left: sc(10), top: r.bottom - sc(26), right: r.right - sc(10), bottom: r.bottom - sc(4) };
+            let mut tr = if over.is_empty() {
+                RECT { left: sc(10), top: sc(4), right: r.right - sc(10), bottom: r.bottom - sc(4) }
+            } else {
+                RECT { left: sc(10), top: r.bottom - sc(26), right: r.right - sc(10), bottom: r.bottom - sc(4) }
+            };
             DrawTextW(dc, wide(&tip).as_ptr(), -1, &mut tr, DT_LEFT | DT_NOPREFIX | DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
             SelectObject(dc, of);
             DeleteObject(f);
@@ -5349,6 +5402,35 @@ mod tests {
         assert!(!app_style(WS_EX_TOOLWINDOW), "a plain tool window");
         assert!(!app_style(WS_EX_TOOLWINDOW | WS_EX_APPWINDOW | NOACTIVATE), "a full-screen layer that cannot be activated");
         assert!(app_style(NOACTIVATE), "no-activate alone is not a tool window: it keeps its button");
+    }
+
+    #[test]
+    fn flyout_fits_its_hint_and_collapses_empty_row() {
+        // 0 icons: compact single-line height (no blank 38 px icon row above "No more icons") and wide enough for the hint
+        let (cols, w, h) = super::fly_dimensions(0, 96, 38, 8, 26, 10);
+        assert_eq!((cols, w, h), (1, 116, 34));
+
+        // 1 icon: wide enough for "Middle click or Ctrl+click: move to the bar" instead of clipping to "Mid..."
+        let (cols, w, h) = super::fly_dimensions(1, 220, 38, 8, 26, 10);
+        assert_eq!((cols, w, h), (1, 240, 80));
+
+        // 7 icons: 6 columns x 2 rows; grid width (6 * 38 + 16 = 244) wins when wider than the hint
+        let (cols, w, h) = super::fly_dimensions(7, 200, 38, 8, 26, 10);
+        assert_eq!((cols, w, h), (6, 244, 118));
+    }
+
+    #[test]
+    fn tray_menu_entries_deduplicate_by_process_key() {
+        let got = super::dedup_tray_entries([
+            ("openmausbot.exe".into(), String::new()),
+            ("discord.exe".into(), "Discord".into()),
+            ("OpenMausBot.exe".into(), "OpenMausBot".into()),
+            ("discord.exe".into(), "Discord Helper".into()),
+        ]);
+        assert_eq!(got, vec![
+            ("openmausbot.exe".into(), "OpenMausBot".into()),
+            ("discord.exe".into(), "Discord".into()),
+        ]);
     }
 
     #[test]
