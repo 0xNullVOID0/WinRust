@@ -35,6 +35,7 @@ mod lang;
 mod settings;
 mod second; // a bar on every other monitor
 mod workarea; // the strip a monitor's bar reserves: pure geometry, testable on the host
+mod pinmatch; // which pin a window belongs to: pure, testable on the host
 mod notif; // notifications under the calendar
 mod rem; // reminders of the calendar
 mod island; // the Dynamic Island: a collapsible pill / notch at the top of the screen
@@ -1998,6 +1999,9 @@ fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
     let manager = PINS.with_borrow(|p| p.iter().position(|p| p.file_manager));
     let mut loose: Vec<HWND> = Vec::new();
     let mut anchors: Vec<(DragButton, DragButton)> = Vec::new();
+    // AUMID-less pins already standing for a window's AppUserModelID: a browser's web apps must not all collapse into
+    // the first pin (#508)
+    let mut claimed: Vec<(usize, String)> = Vec::new();
     let explorer = file_explorer_exe();
     let explorer_pinned = !active && PINS.with_borrow(|p| p.iter().any(|p| p.target == explorer));
     for w in ordered {
@@ -2007,15 +2011,16 @@ fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
             continue;
         }
         let exe = as_pinned_exe(&exe, &explorer, explorer_pinned);
-        // pins of one exe (two browser profiles, #132) tell their windows apart by AppUserModelID; a pin or window without one
-        // takes any window of its exe
+        // pins of one exe (two browser profiles, #132) tell their windows apart by AppUserModelID; a pin without one
+        // stands for a single web app, never for all of them (#508)
         let pin = PINS.with_borrow(|p| {
             let mine: Vec<usize> = (0..p.len()).filter(|&i| !p[i].file_manager && !p[i].target.is_empty() && p[i].target == exe).collect();
             let id = unsafe { win_meta(w).0 };
             if mine.is_empty() {
                 return (0..p.len()).find(|&i| !p[i].file_manager && pin_of_other_exe(&p[i].target, &p[i].args, &p[i].aumid, &exe, &id));
             }
-            mine.iter().copied().find(|&i| !id.is_empty() && p[i].aumid == id).or_else(|| mine.iter().copied().find(|&i| id.is_empty() || p[i].aumid.is_empty()))
+            let keys: Vec<pinmatch::PinKey> = mine.iter().map(|&i| (i, p[i].aumid.as_str())).collect();
+            pinmatch::pick_pin(&keys, &mut claimed, &id)
         });
         match pin {
             Some(i) if !split || btns[1 + i].wins.is_empty() => {
