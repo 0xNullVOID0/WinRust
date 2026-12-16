@@ -1181,8 +1181,9 @@ unsafe fn work_area_drifted() -> bool {
     let want = BAR_WORK.get();
     if want.0 < 0 { return false; }
     let mut current: RECT = zeroed();
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut current as *mut _ as *mut _, 0) != 0
-        && (current.left, current.top, current.right, current.bottom) != want
+    let primary = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut current as *mut _ as *mut _, 0) != 0
+        && (current.left, current.top, current.right, current.bottom) != want;
+    primary || second::drifted()
 }
 
 /// Explorer can insist on its own work area and answer every correction with another change: maximized windows then

@@ -81,10 +81,29 @@ pub(crate) unsafe fn sync() {
         apply_opacity(w);
         let b = bar_rect(m, height(), at_top());
         SetWindowPos(w, HWND_TOPMOST, b[0], b[1], b[2] - b[0], b[3] - b[1], SWP_NOACTIVATE);
-        set_work_area(rect(work(m, if i18n::style::autohide() { 0 } else { height() }, at_top())));
+        set_work_area(rect(wanted_work(m)));
         InvalidateRect(w, null(), 0);
     }
     update(BAR.load(Relaxed) as HWND);
+}
+
+/// The work area a bar's monitor should have.
+fn wanted_work(m: [i32; 4]) -> [i32; 4] {
+    work(m, if i18n::style::autohide() { 0 } else { height() }, at_top())
+}
+
+/// Explorer can give a secondary monitor its whole screen back (its own hidden taskbar there, a display change) after
+/// sync() reserved the bar's strip: maximized windows then slide under the bar. SPI_GETWORKAREA only sees the primary
+/// monitor, so each bar's monitor is checked here.
+pub(crate) unsafe fn drifted() -> bool {
+    bars().iter().any(|&(_, m)| {
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(MonitorFromRect(&rect(m), MONITOR_DEFAULTTONEAREST), &mut mi) != 0 && {
+            let c = mi.rcWork;
+            [c.left, c.top, c.right, c.bottom] != wanted_work(m)
+        }
+    })
 }
 
 /// Hidden under a fullscreen window of its monitor, and with auto-hide while the pointer is away.
