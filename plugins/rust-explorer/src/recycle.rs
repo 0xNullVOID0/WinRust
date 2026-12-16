@@ -144,8 +144,8 @@ fn remove_all(p: &Path) -> io::Result<()> {
     if m.is_dir() && !m.file_type().is_symlink() {
         for e in fs::read_dir(p)? { remove_all(&e?.path())?; }
         fs::remove_dir(p)
-    } else if m.is_dir() {
-        fs::remove_dir(p)
+    } else if std::os::windows::fs::FileTypeExt::is_symlink_dir(&m.file_type()) {
+        fs::remove_dir(p) // a junction or folder link: only the link goes (is_dir() is false for it)
     } else {
         fs::remove_file(p)
     }
@@ -656,6 +656,21 @@ mod tests {
         b.extend((p.len() as u32).to_le_bytes());
         b.extend(p.iter().flat_map(|c| c.to_le_bytes()));
         b
+    }
+
+    #[test]
+    fn a_folder_with_a_junction_is_deleted_and_the_target_stays() {
+        let d = std::env::temp_dir().join(format!("rx-bin-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("item")).unwrap();
+        std::fs::create_dir_all(d.join("target")).unwrap();
+        std::fs::write(d.join("target/keep.txt"), "x").unwrap();
+        let ok = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(d.join("item").join("link")).arg(d.join("target")).output().unwrap().status.success();
+        assert!(ok, "mklink /J");
+        super::remove_all(&d.join("item")).unwrap();
+        assert!(!d.join("item").exists());
+        assert!(d.join("target/keep.txt").is_file(), "the junction's target is not the bin's to delete");
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

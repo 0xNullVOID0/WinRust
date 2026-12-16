@@ -96,6 +96,15 @@ fn spawn(h: isize, what: String, f: impl FnOnce(&Progress) -> Result<(), String>
 /// A file or folder to create: (source, path relative to the destination, size; None = folder).
 type Entry = (PathBuf, PathBuf, Option<u64>);
 
+fn is_folder_link(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| std::os::windows::fs::FileTypeExt::is_symlink_dir(&m.file_type()))
+}
+
+/// The first junction or folder link directly inside `dir` (walk skips them: following could loop or copy a whole drive).
+fn folder_link_in(dir: &Path) -> Option<PathBuf> {
+    fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| is_folder_link(p))
+}
+
 /// Everything under `src`, folders before their contents. Links and junctions to folders are not followed (no loops).
 fn walk(src: &Path, rel: PathBuf, out: &mut Vec<Entry>) -> std::io::Result<()> {
     let md = fs::symlink_metadata(src)?;
@@ -265,6 +274,9 @@ fn copy_now(from: &[PathBuf], to: &Path, then_delete: bool, p: &Progress) -> Res
         return Err(format!("{} file(s) were not copied:\n{}{more}{kept}", errors.len(), errors[..errors.len().min(5)].join("\n")));
     }
     if then_delete {
+        if let Some(l) = entries.iter().filter(|e| e.2.is_none()).find_map(|e| folder_link_in(&e.0)).or_else(|| from.iter().find(|s| is_folder_link(s)).cloned()) {
+            return Err(format!("Copied, but folder links are not moved: {}\nNothing was deleted from the source.", l.display()));
+        }
         for src in from {
             let r = if fs::symlink_metadata(src).is_ok_and(|m| m.is_dir()) { fs::remove_dir_all(src) } else { fs::remove_file(src) };
             r.map_err(|e| format!("Copied, but {} could not be removed: {e}", src.display()))?;
@@ -446,6 +458,20 @@ mod tests {
         copy_now(&[d.join("src")], &d.join("dst"), true, &Progress::new(String::new())).unwrap();
         assert!(d.join("dst/src (2)/a/two.bin").is_file() && !d.join("src").exists());
         assert!(!can_fast_copy(&[d.join("dst")], &d.join("dst/src")), "into itself");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_move_with_a_folder_link_keeps_the_source() {
+        let d = tmp("movelink");
+        tree(&d);
+        fs::create_dir_all(d.join("dst")).unwrap();
+        fs::create_dir_all(d.join("elsewhere")).unwrap();
+        let ok = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(d.join("src").join("a").join("link")).arg(d.join("elsewhere")).output().unwrap().status.success();
+        assert!(ok, "mklink /J");
+        assert!(copy_now(&[d.join("src")], &d.join("dst"), true, &Progress::new(String::new())).is_err());
+        assert!(d.join("src/one.txt").is_file() && d.join("dst/src/one.txt").is_file());
+        let _ = fs::remove_dir(d.join("src/a/link"));
         let _ = fs::remove_dir_all(&d);
     }
 
