@@ -403,7 +403,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 let er = EDIT_RECT.get();
                 let frame = rc(er.left - sc(5), er.top - sc(3), er.right + sc(5), er.bottom + sc(3));
                 fill(dc, frame, pal().line, sc(5));
-                fill(dc, rc(frame.left + 1, frame.top + 1, frame.right - 1, frame.bottom - 1), pill(), sc(4));
+                fill(dc, rc(frame.left + 1, frame.top + 1, frame.right - 1, frame.bottom - 1), self::pill(), sc(4));
                 fill(dc, rc(frame.left + 1, frame.bottom - sc(2), frame.right - 1, frame.bottom), pal().accent, sc(2));
             } else {
                 text(dc, &shown, rc(x[0] + sc(16) + iw + sc(12), r.top, x[1] - sc(8), r.bottom), pal().text, DT_LEFT);
