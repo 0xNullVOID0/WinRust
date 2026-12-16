@@ -48,20 +48,24 @@ fn own_icon(guid: &[u8; 16]) -> bool {
 pub(crate) const TRAY_DATA: usize = 964;
 
 /// Any process may send this (the bar lets WM_COPYDATA through UIPI), so a short payload is dropped here as well as by the
-/// caller: with panic = "abort" one bad slice would end the bar (#423).
-pub(crate) unsafe fn tray_msg(d: &[u8]) {
+/// caller: with panic = "abort" one bad slice would end the bar (#423). Returns true when what the bar draws changed
+/// (an icon added, removed or replaced, or its visibility), so the caller repaints at once: apps flash their tray icon
+/// by toggling NIM_MODIFY, which a one-second tick cannot show (#545).
+pub(crate) unsafe fn tray_msg(d: &[u8]) -> bool {
     if d.len() < TRAY_DATA {
-        return;
+        return false;
     }
     let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
     let (op, flags, uid) = (u(4), u(20), u(16));
     let h = u(12) as i32 as isize as HWND;
     let guid: [u8; 16] = if flags & 0x20 != 0 { d[944..960].try_into().unwrap() } else { [0; 16] };
+    let mut changed = false;
     TAPPS.with_borrow_mut(|t| {
         let pos = t.iter().position(|x| x.hwnd == h && x.uid == uid && x.guid == guid);
         match (op, pos) {
             (2, Some(i)) => {
                 DestroyIcon(t.remove(i).icon);
+                changed = true;
             }
             (4, Some(i)) => t[i].ver = u(808),
             (0 | 1, _) => {
@@ -75,6 +79,7 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
                             return; // the system's own icons are drawn by the bar itself
                         }
                         t.push(TIcon { hwnd: h, uid, guid, icon: null_mut(), cb: 0, ver: 0, hidden: false, tip: String::new(), key: n.to_string() });
+                        changed = true;
                         t.len() - 1
                     }
                 };
@@ -89,19 +94,29 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
                             DestroyIcon(x.icon);
                         }
                         x.icon = ic;
+                        changed = true;
                     }
                 }
                 if flags & 4 != 0 {
                     let w: Vec<u16> = d[32..288].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
-                    x.tip = String::from_utf16_lossy(&w);
+                    let tip = String::from_utf16_lossy(&w);
+                    if x.tip != tip {
+                        x.tip = tip;
+                        changed = true;
+                    }
                 }
                 if flags & 8 != 0 && u(292) & 1 != 0 {
-                    x.hidden = u(288) & 1 != 0; // NIS_HIDDEN
+                    let hidden = u(288) & 1 != 0; // NIS_HIDDEN
+                    if x.hidden != hidden {
+                        x.hidden = hidden;
+                        changed = true;
+                    }
                 }
             }
             _ => {}
         }
     });
+    changed
 }
 
 /// WM_COPYDATA (dwData 0) from SHAppBarMessage: dwMessage at 0x28, then the handle to shell32's shared copy of the caller's
@@ -280,8 +295,12 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
     if msg == WM_COPYDATA {
         let c = &*(lp as *const Cds);
         if c.dw == 1 && c.cb as usize >= TRAY_DATA && !c.p.is_null() {
-            tray_msg(std::slice::from_raw_parts(c.p, c.cb as usize));
+            let changed = tray_msg(std::slice::from_raw_parts(c.p, c.cb as usize));
             second::invalidate(); // the icons kept on the other monitors' bars
+            if changed {
+                let bar = BAR.load(Relaxed) as HWND;
+                if !bar.is_null() { super::repaint_if_changed(bar, false); }
+            }
             return 1;
         }
         if c.dw == 3 && c.cb >= 40 && !c.p.is_null() {
@@ -431,13 +450,44 @@ mod tests {
     }
 
     #[test]
+    fn an_icon_update_is_reported_so_the_bar_can_repaint() {
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{LoadIconW, IDI_APPLICATION};
+            let mut d = vec![0u8; TRAY_DATA];
+            d[16..20].copy_from_slice(&7u32.to_le_bytes());
+            let message = |op: u8, flags: u8, icon: isize| {
+                let mut m = d.clone();
+                m[4] = op;
+                m[20] = flags;
+                m[28..32].copy_from_slice(&(icon as i32).to_le_bytes());
+                m
+            };
+            TAPPS.set(vec![TIcon { hwnd: null_mut(), uid: 7, guid: [0; 16], icon: null_mut(), cb: 0, ver: 0,
+                hidden: false, tip: String::new(), key: "fixture".into() }]);
+            assert!(!tray_msg(&message(1, 1, 0)), "a callback-only modify changes nothing drawn");
+            let icon = LoadIconW(null_mut(), IDI_APPLICATION) as isize;
+            assert!(tray_msg(&message(1, 2, icon)), "a new icon must reach the bar at once");
+            assert!(!TAPPS.with_borrow(|t| t[0].icon).is_null());
+            let mut hidden = message(1, 9, 0);
+            hidden[288..292].copy_from_slice(&1u32.to_le_bytes()); // NIS_HIDDEN
+            hidden[292..296].copy_from_slice(&1u32.to_le_bytes()); // NIF_STATE
+            assert!(tray_msg(&hidden), "showing or hiding an icon must reach the bar at once");
+            assert!(TAPPS.with_borrow(|t| t[0].hidden));
+            assert!(tray_msg(&message(2, 0, 0)), "removing an icon must reach the bar at once");
+            assert!(TAPPS.with_borrow(|t| t.is_empty()));
+            assert!(!tray_msg(&message(1, 2, icon)), "modify of an icon we never saw");
+            TAPPS.set(Vec::new());
+        }
+    }
+
+    #[test]
     fn a_short_tray_message_is_dropped_not_a_crash() {
         // NIM_ADD with the icon flag set, cut short anywhere: nothing is read past the end, nothing is added
         let mut d = vec![0u8; TRAY_DATA];
         d[4] = 0; // NIM_ADD
         d[20] = 0x20; // NIF_GUID: the guid at 944..960 is read
         for n in [0, 4, 20, 300, 812, 950, TRAY_DATA - 1] {
-            unsafe { tray_msg(&d[..n]) };
+            assert!(!unsafe { tray_msg(&d[..n]) });
         }
         assert!(TAPPS.with_borrow(|t| t.is_empty()));
     }
