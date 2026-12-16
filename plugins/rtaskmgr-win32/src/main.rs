@@ -16,6 +16,7 @@ mod startup;
 mod store;
 mod suspect;
 mod sys;
+mod typeahead;
 mod ui;
 
 use app::*;

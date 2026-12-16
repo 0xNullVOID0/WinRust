@@ -1,5 +1,5 @@
 //! Окно приложения: состояние интерфейса, раскладка, события, меню и действия.
-use crate::{data::*, draw::*, model::*, startup, store, sys, ui::*};
+use crate::{data::*, draw::*, model::*, startup, store, sys, typeahead, ui::*};
 use native_windows_gui as nwg;
 use std::{
     cell::{Cell, RefCell},
@@ -773,6 +773,15 @@ impl App {
         };
         if ctrl && vk == 'F' as u32 && self.ui.borrow().page_has_search() {
             unsafe { SetFocus(self.search.handle.hwnd().unwrap_or(hwnd)) };
+            return;
+        }
+        // type-ahead: a letter typed over the list narrows the search, as in the Windows Task Manager (#563)
+        if !ctrl && self.ui.borrow().page_has_search()
+            && let Some(ch) = typeahead::key_char(vk, unsafe { GetKeyState(VK_SHIFT) } < 0)
+            && let Some(text) = typeahead::typed(&self.search.text(), ch)
+        {
+            self.search.set_text(&text);
+            self.on_search_changed();
             return;
         }
         if !self.ui.borrow().has_table() || n == 0 {
