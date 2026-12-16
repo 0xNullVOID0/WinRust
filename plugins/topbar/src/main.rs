@@ -4823,6 +4823,45 @@ struct ShellHookInfo {
     rc: RECT,
 }
 
+const APPCOMMAND_BROWSER_SEARCH: u32 = 5;
+const APPCOMMAND_VOLUME_MUTE: u32 = 8;
+const APPCOMMAND_VOLUME_DOWN: u32 = 9;
+const APPCOMMAND_VOLUME_UP: u32 = 10;
+const APPCOMMAND_MEDIA_NEXTTRACK: u32 = 11;
+const APPCOMMAND_MEDIA_PREVIOUSTRACK: u32 = 12;
+const APPCOMMAND_MEDIA_STOP: u32 = 13;
+const APPCOMMAND_MEDIA_PLAY_PAUSE: u32 = 14;
+const APPCOMMAND_LAUNCH_MAIL: u32 = 15;
+const APPCOMMAND_LAUNCH_APP1: u32 = 17;
+const APPCOMMAND_LAUNCH_APP2: u32 = 18;
+const APPCOMMAND_MEDIA_PLAY: u32 = 46;
+const APPCOMMAND_MEDIA_PAUSE: u32 = 47;
+
+/// Extracts the `APPCOMMAND_*` code from a `WM_APPCOMMAND` / `HSHELL_APPCOMMAND` `lParam`.
+fn appcommand_of(lp: LPARAM) -> u32 {
+    (((lp as usize >> 16) & 0xFFFF) & !(FAPPCOMMAND_MASK as usize)) as u32
+}
+
+/// Dispatches shell-level media and launch `APPCOMMAND_*` keys when Explorer is not running (#572).
+unsafe fn handle_appcommand(hwnd: HWND, cmd: u32) -> bool {
+    match cmd {
+        APPCOMMAND_VOLUME_UP => { PostMessageW(hwnd, VOLKEY, 0, 0); true }
+        APPCOMMAND_VOLUME_DOWN => { PostMessageW(hwnd, VOLKEY, 1, 0); true }
+        APPCOMMAND_VOLUME_MUTE => { PostMessageW(hwnd, VOLKEY, 2, 0); true }
+        APPCOMMAND_MEDIA_PREVIOUSTRACK => { quick::media(0); true }
+        APPCOMMAND_MEDIA_PLAY_PAUSE => { quick::media(1); true }
+        APPCOMMAND_MEDIA_NEXTTRACK => { quick::media(2); true }
+        APPCOMMAND_MEDIA_STOP => { quick::media(3); true }
+        APPCOMMAND_MEDIA_PLAY => { quick::media(4); true }
+        APPCOMMAND_MEDIA_PAUSE => { quick::media(5); true }
+        APPCOMMAND_LAUNCH_APP2 => { open(&wide("calc.exe")); true }
+        APPCOMMAND_LAUNCH_APP1 => { open(&wide(winrust_common::THIS_PC)); true }
+        APPCOMMAND_LAUNCH_MAIL => { open(&wide("mailto:")); true }
+        APPCOMMAND_BROWSER_SEARCH => open_launcher(),
+        _ => false,
+    }
+}
+
 /// HSHELL_GETMINRECT: a window is minimizing / restoring and asks where its taskbar button is: the shrink animation
 /// flies there instead of to the bottom left corner of the screen.
 unsafe fn min_rect(info: *mut ShellHookInfo, bar: HWND) {
@@ -4891,6 +4930,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         if wp == 5 && lp != 0 {
             min_rect(lp as *mut ShellHookInfo, hwnd); // HSHELL_GETMINRECT
             return 1;
+        }
+        // Without Explorer, nobody handles shell-level APPCOMMANDs (media keys, Calculator, Mail, etc., #572).
+        if wp == HSHELL_APPCOMMAND as usize && !EXPLORER_UP.load(Relaxed) {
+            return handle_appcommand(hwnd, appcommand_of(lp)) as isize;
         }
         let w = lp as HWND;
         match wp {
@@ -5240,6 +5283,7 @@ fn main() {
         SetPropW(HOST.get(), wide("TaskbandHWND").as_ptr(), HOST.get());
         ChangeWindowMessageFilterEx(HOST.get(), SET_OVERLAY, MSGFLT_ALLOW, null_mut());
         ChangeWindowMessageFilterEx(HOST.get(), SH_MSG.get(), MSGFLT_ALLOW, null_mut());
+        ChangeWindowMessageFilterEx(hwnd, SH_MSG.get(), MSGFLT_ALLOW, null_mut());
         ChangeWindowMessageFilterEx(hwnd, CALLBACK, MSGFLT_ALLOW, null_mut());
         ChangeWindowMessageFilterEx(hwnd, TB_MSG.get(), MSGFLT_ALLOW, null_mut()); // explorer restarted (it runs unelevated)
         // files dragged from a normal-rights app onto the (elevated) bar: Start button = add to Start, elsewhere = pin
@@ -5318,6 +5362,22 @@ fn main() {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
+    }
+}
+
+#[cfg(test)]
+mod appcommand_tests {
+    use super::*;
+
+    #[test]
+    fn decodes_appcommand_from_lparam_with_flags() {
+        assert_eq!(appcommand_of((APPCOMMAND_MEDIA_PLAY_PAUSE as isize) << 16), APPCOMMAND_MEDIA_PLAY_PAUSE);
+        assert_eq!(appcommand_of((APPCOMMAND_LAUNCH_APP2 as isize) << 16), APPCOMMAND_LAUNCH_APP2);
+        // FAPPCOMMAND_MOUSE (0x8000) sets bit 31, which sign-extends on 64-bit LPARAM.
+        let neg_lp = ((0x8000u32 | APPCOMMAND_MEDIA_NEXTTRACK) << 16) as i32 as LPARAM;
+        assert_eq!(appcommand_of(neg_lp), APPCOMMAND_MEDIA_NEXTTRACK);
+        let oem_lp = (((0x1000u32 | APPCOMMAND_MEDIA_PREVIOUSTRACK) << 16) | 0x0004) as i32 as LPARAM;
+        assert_eq!(appcommand_of(oem_lp), APPCOMMAND_MEDIA_PREVIOUSTRACK);
     }
 }
 
