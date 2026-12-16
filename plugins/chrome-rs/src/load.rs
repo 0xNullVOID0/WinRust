@@ -621,7 +621,7 @@ mod tests {
                 let (resp_head, resp_body) = if first.contains("/login") {
                     ("HTTP/1.1 302 Found\r\nLocation: /home\r\nSet-Cookie: sid=abc; Path=/; HttpOnly".to_string(), String::new())
                 } else if first.contains("/home") {
-                    ("HTTP/1.1 200 OK\r\nContent-Type: text/html".to_string(), if head.to_ascii_lowercase().contains("cookie: sid=abc") { "welcome".into() } else { "anon".into() })
+                    ("HTTP/1.1 200 OK\r\nContent-Type: text/html".to_string(), if head.to_ascii_lowercase().lines().any(|l| l.starts_with("cookie:") && l.contains("sid=abc")) { "welcome".into() } else { "anon".into() })
                 } else {
                     let ct = head.to_ascii_lowercase().lines().find_map(|l| l.strip_prefix("content-type: ").map(String::from)).unwrap_or_default();
                     ("HTTP/1.1 200 OK\r\nContent-Type: text/plain".to_string(), format!("{} {} {}", first.split(' ').next().unwrap_or(""), ct, body))
