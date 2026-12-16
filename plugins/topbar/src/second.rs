@@ -372,9 +372,7 @@ unsafe fn paint(hwnd: HWND) {
             if labeled {
                 let isz = icon_px().min(labeled_icon_cap()).min((bot - top - sc(8)).max(sc(12)));
                 let ix = x + sc(8);
-                if !ic.is_null() {
-                    DrawIconEx(dc, ix, mid - isz / 2 - sc(1), ic, isz, isz, 0, null_mut(), DI_NORMAL);
-                }
+                task_icon(dc, ic, ix, mid - isz / 2 - sc(1), isz, att, &b.wins);
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
                 let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
                 text(dc, &b.title, RECT { left: ix + isz + sc(6), top, right: x + bw - sc(8), bottom: bot - sc(2) }, tc, DT_LEFT);
@@ -383,9 +381,7 @@ unsafe fn paint(hwnd: HWND) {
                 fill(dc, RECT { left: x + (bw - pw) / 2, top: bot - sc(4), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, col, sc(3));
             } else {
                 let isz = icon_px().min(bw - sc(6));
-                if !ic.is_null() {
-                    DrawIconEx(dc, x + (bw - isz) / 2, mid - isz / 2 - sc(2), ic, isz, isz, 0, null_mut(), DI_NORMAL);
-                }
+                task_icon(dc, ic, x + (bw - isz) / 2, mid - isz / 2 - sc(2), isz, att, &b.wins);
                 if !away && !b.wins.is_empty() {
                     let pw = if act { sc(18) } else { sc(6) };
                     fill(dc, RECT { left: x + (bw - pw) / 2, top: bot - sc(4), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, if act || att { pal().accent } else { pal().dim }, sc(3));

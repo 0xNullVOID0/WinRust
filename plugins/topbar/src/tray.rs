@@ -291,6 +291,10 @@ fn taskband(skip: &mut Vec<HWND>, code: WPARAM, w: HWND, alive: impl Fn(HWND) ->
 }
 
 pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == SET_OVERLAY {
+        set_overlay(wp as HWND, lp as HICON);
+        return 0;
+    }
     if msg != 0 && msg == SH_MSG.get() {
         // ITaskbarList on the task band we named in TaskbandHWND. Tauri's skipTaskbar works this way, and Tauri sends it again
         // when the bar announces itself (TaskbarCreated), so a restarted bar learns it too.

@@ -364,6 +364,7 @@ thread_local! {
     static TB_MSG: Cell<u32> = const { Cell::new(0) }; // "TaskbarCreated"
     static SH_MSG: Cell<u32> = const { Cell::new(0) }; // "SHELLHOOK": window events for the shell (we are the shell hook window without explorer)
     static EXP_TRAY: Cell<HWND> = const { Cell::new(null_mut()) }; // explorer's taskbar we registered with
+    static OVERLAYS: RefCell<Vec<(HWND, HICON)>> = const { RefCell::new(Vec::new()) };
     static FLASH: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) }; // windows asking for attention (FlashWindowEx) until activated (#129)
     static APP_FG: Cell<HWND> = const { Cell::new(null_mut()) }; // last foreground window that is not ours: the language button acts on it
     static LANG_TRY: Cell<(u32, usize, usize)> = const { Cell::new((0, 0, 0)) }; // (thread, layout before, layout asked for) of the last switch, checked by timer 7
@@ -2023,6 +2024,11 @@ pub(crate) fn refresh_buttons() {
     }
     let mut wins: Vec<HWND> = Vec::new();
     unsafe { EnumWindows(Some(collect), &mut wins as *mut _ as LPARAM) };
+    OVERLAYS.with_borrow_mut(|icons| icons.retain(|&(w, icon)| unsafe {
+        if IsWindow(w) != 0 { return true; }
+        DestroyIcon(icon);
+        false
+    }));
     BTNS.set(build_buttons(wins));
 }
 
@@ -3332,6 +3338,56 @@ unsafe fn clock_texts_of(locale: u32) -> (String, String) {
     (String::from_utf16_lossy(&a[..n]), String::from_utf16_lossy(&b[..m]))
 }
 
+// ITaskbarList3::SetOverlayIcon on the Windows task band. Keep a copy; callers own the original.
+const SET_OVERLAY: u32 = WM_USER + 79;
+
+unsafe fn set_overlay(w: HWND, icon: HICON) {
+    if IsWindow(w) == 0 { return; }
+    let copy = if icon.is_null() { null_mut() } else { CopyIcon(icon) };
+    if !icon.is_null() && copy.is_null() { return; }
+    OVERLAYS.with_borrow_mut(|icons| {
+        if let Some(i) = icons.iter().position(|&(h, _)| h == w) {
+            DestroyIcon(icons.remove(i).1);
+        }
+        if !copy.is_null() {
+            if icons.len() >= 512 { DestroyIcon(icons.remove(0).1); }
+            icons.push((w, copy));
+        }
+    });
+    let bar = BAR.load(Relaxed) as HWND;
+    if !bar.is_null() { InvalidateRect(bar, null(), 0); }
+    second::invalidate();
+}
+
+fn overlay_for(wins: &[HWND]) -> HICON {
+    OVERLAYS.with_borrow(|icons| icons.iter().rev().find(|(w, _)| wins.contains(w)).map_or(null_mut(), |&(_, icon)| icon))
+}
+
+/// Anchor the attention marker to the icon so it follows hover, press and DPI scaling.
+unsafe fn task_icon(dc: HDC, icon: HICON, x: i32, y: i32, size: i32, attention: bool, wins: &[HWND]) {
+    if size <= 0 {
+        return;
+    }
+    if !icon.is_null() {
+        DrawIconEx(dc, x, y, icon, size, size, 0, null_mut(), DI_NORMAL);
+    }
+    let badge = overlay_for(wins);
+    if !badge.is_null() {
+        let d = (size * 3 / 5).max(1);
+        DrawIconEx(dc, x + size - d, y + size - d, badge, d, d, 0, null_mut(), DI_NORMAL);
+    } else if attention && size >= 6 {
+        let d = ((size * 2 + 2) / 5).max(5);
+        let rim = (d / 8).max(1);
+        // Let the dot overlap the corner slightly, within the button's side padding.
+        let shift = ((d + 2) / 4).min(sc(3));
+        let right = x + size + shift;
+        let top = (y - shift).max(0);
+        let r = RECT { left: right - d, top, right, bottom: top + d };
+        fill(dc, r, pal().bg, d);
+        fill(dc, RECT { left: r.left + rim, top: r.top + rim, right: r.right - rim, bottom: r.bottom - rim }, BAD, d - 2 * rim);
+    }
+}
+
 /// The side bar: the same layout as the bottom one, run along the height (top to bottom: gear, search, Start, pins and windows,
 /// tray, system, clock), icons only.
 unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
@@ -3379,9 +3435,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             // no pop-in: an icon is always drawn at the size it was loaded at (the 260 ms zoom read as "the icons
             // changed size when the app opened")
             let isz = (icon_px().min(l.bw - sc(6)) as f32 * (1.0 - 0.10 * tp)) as i32;
-            if !ic.is_null() {
-                DrawIconEx(dc, cx - isz / 2, mid - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
-            }
+            task_icon(dc, ic, cx - isz / 2, mid - isz / 2, isz, att, &b.wins);
             if !b.wins.is_empty() {
                 // the running-app pill stands on the edge facing the screen's border
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
@@ -3699,9 +3753,7 @@ unsafe fn paint(hwnd: HWND) {
             if labeled {
                 let isz = (icon_px().min(labeled_icon_cap()).min((bot - top - sc(8)).max(sc(12))) as f32 * (1.0 - 0.10 * tp)) as i32;
                 let ix = x + sc(8);
-                if !ic.is_null() {
-                    DrawIconEx(dc, ix, mid - isz / 2 - sc(1) - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
-                }
+                task_icon(dc, ic, ix, mid - isz / 2 - sc(1) - (sc(1) as f32 * th) as i32, isz, att, &b.wins);
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
                 let tc = if act || att { pal().text } else if min { mix(pal().dim, pal().text, 0.3) } else { mix(pal().text, pal().dim, 0.15) };
                 text(dc, &b.title, RECT { left: ix + isz + sc(6), top, right: x + bw - sc(8), bottom: bot - sc(2) }, tc, DT_LEFT);
@@ -3712,9 +3764,7 @@ unsafe fn paint(hwnd: HWND) {
             } else {
                 // squeezes a little on click, lifts a pixel on hover; the size itself never changes
                 let isz = (icon_px().min(bw - sc(6)).min(bot - top - sc(4)) as f32 * (1.0 - 0.10 * tp)) as i32;
-                if !ic.is_null() {
-                    DrawIconEx(dc, x + (bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
-                }
+                task_icon(dc, ic, x + (bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, isz, att, &b.wins);
                 if !b.wins.is_empty() {
                     let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
                     let pw = sc(6) + (sc(12) as f32 * ta) as i32; // the running-app pill stretches when its window is active
@@ -5162,6 +5212,7 @@ fn main() {
         // ITaskbarList::HrInit reads the task band from this property of the first Shell_TrayWnd, which is ours: without it
         // HrInit failed (E_NOTIMPL) for every app while the bar ran. DeleteTab / AddTab then come here (tray_proc).
         SetPropW(HOST.get(), wide("TaskbandHWND").as_ptr(), HOST.get());
+        ChangeWindowMessageFilterEx(HOST.get(), SET_OVERLAY, MSGFLT_ALLOW, null_mut());
         ChangeWindowMessageFilterEx(HOST.get(), SH_MSG.get(), MSGFLT_ALLOW, null_mut());
         ChangeWindowMessageFilterEx(hwnd, CALLBACK, MSGFLT_ALLOW, null_mut());
         ChangeWindowMessageFilterEx(hwnd, TB_MSG.get(), MSGFLT_ALLOW, null_mut()); // explorer restarted (it runs unelevated)
@@ -5264,6 +5315,62 @@ mod pin_match_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn grouped_overlay_keeps_a_copy_and_falls_back_when_cleared() {
+        use super::*;
+        unsafe {
+            let a = GetDesktopWindow();
+            let b = GetShellWindow();
+            let icon = LoadIconW(null_mut(), IDI_APPLICATION);
+            assert!(!icon.is_null());
+            set_overlay(a, icon);
+            let first = overlay_for(&[a]);
+            assert!(!first.is_null() && first != icon);
+            if !b.is_null() && b != a {
+                set_overlay(b, icon);
+                assert_ne!(overlay_for(&[a, b]), first);
+                set_overlay(b, null_mut());
+                assert_eq!(overlay_for(&[a, b]), first);
+            }
+            set_overlay(a, null_mut());
+            assert!(overlay_for(&[a]).is_null());
+        }
+    }
+
+    #[test]
+    fn attention_marker_only_paints_the_upper_right_of_an_alerting_icon() {
+        use super::*;
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            let screen = GetDC(null_mut());
+            let bmp = CreateCompatibleBitmap(screen, 96, 96);
+            ReleaseDC(null_mut(), screen);
+            let old = SelectObject(dc, bmp);
+            let original_scale = SCALE.get();
+            for (size, scale, shift) in [(16, 1.0, 2), (24, 1.0, 3), (32, 1.0, 3), (48, 1.5, 4), (64, 1.0, 3), (64, 2.0, 6)] {
+                SCALE.set(scale);
+                PatBlt(dc, 0, 0, 96, 96, BLACKNESS);
+                let x = 8 + size - size / 5 + shift;
+                let y = 8 + size / 5 - shift;
+                task_icon(dc, null_mut(), 8, 8, size, false, &[]);
+                assert_eq!(GetPixel(dc, x, y), 0);
+                task_icon(dc, null_mut(), 8, 8, size, true, &[]);
+                assert_eq!(GetPixel(dc, x, y), BAD);
+                assert_eq!(GetPixel(dc, 8 + size / 2, 8 + size / 2), 0);
+                // At 64px and 100% scale the three pixels outside the icon are the rim.
+                let edge = if size == 64 && scale == 1.0 { pal().bg } else { BAD };
+                assert_eq!(GetPixel(dc, 8 + size, y), edge);
+                assert_eq!(GetPixel(dc, x, 7), edge);
+                assert_eq!(GetPixel(dc, 8 + size + shift, y), 0);
+                assert_eq!(GetPixel(dc, x, 7 - shift), 0);
+            }
+            SCALE.set(original_scale);
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+        }
+    }
+
     #[test]
     fn switcher_close_preserves_selection_until_the_window_closes() {
         use super::*;
