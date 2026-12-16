@@ -1863,11 +1863,17 @@ pub fn toggle(k: Kind) {
 // ---------- actions ----------
 
 unsafe fn slide(a: Act, x: i32, rect: RECT) {
-    let f = ((x - rect.left - sc(8)) as f32 / (rect.right - rect.left - sc(16)) as f32).clamp(0.0, 1.0);
+    let (left, len) = (rect.left + sc(8), rect.right - rect.left - sc(16));
+    let f = ((x - left) as f32 / len as f32).clamp(0.0, 1.0);
     if a == Act::VolSlide {
         set_volume((f * 100.0).round() as i32);
     } else {
-        BRIGHT.set(((f * 100.0) as i32).max(1));
+        // the screen follows the drag, not only the release: write each level the pointer passes (#558)
+        let (v, write) = crate::slider::brightness_at(BRIGHT.get(), x, left, len);
+        BRIGHT.set(v);
+        if let Some(v) = write {
+            set_brightness(v);
+        }
     }
 }
 
