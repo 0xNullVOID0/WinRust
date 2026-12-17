@@ -9,6 +9,7 @@
 // Alt+Enter properties, F5 refresh, Ctrl+H hidden files, click a column header to sort, right click on empty space = folder menu,
 // middle click on a folder = open it in a new tab. Like Explorer: Ctrl+wheel steps the thumbnail size (below the smallest:
 // details), Ctrl+Shift+1..4 / 6 pick a thumbnail size / details (on the desktop: Ctrl+wheel and Ctrl+Shift+2..4 set the icon size).
+// F3 search, Alt+D address bar, Shift+drag moves.
 // shortcuts: std::fs listing (not FindFirstFileEx large fetch), icons are extension-based (exe/lnk/ico/url/scr
 // per file) and synchronous (thumbnails: one background thread, 96px, no disk cache), internal copy/cut clipboard, silent rename errors,
 // search blocks the UI while it waits for the service (no async), the service pipe is admin-only so run as admin,
@@ -115,7 +116,7 @@ static SORT_COL: AtomicUsize = AtomicUsize::new(0); // 0 name, 1 size, 2 modifie
 static SORT_ASC: AtomicBool = AtomicBool::new(true);
 static SHOW_HIDDEN: AtomicBool = AtomicBool::new(false); // Ctrl+H
 static NAV: AtomicBool = AtomicBool::new(false); // loading from the back / forward trail: do not record it again
-const WM_NAV: u32 = WM_APP + 3; // wp: 1 back, 2 forward, 3 properties, 4 up (sent from the message loop for Alt+key)
+const WM_NAV: u32 = WM_APP + 3; // wp: 1 back, 2 forward, 3 properties, 4 up, 5 address bar (sent from the message loop for Alt+key)
 const WM_DESKCHANGED: u32 = WM_APP + 9; // something appeared or vanished on the desktop
 const WM_DIRSIZE: u32 = WM_APP + 7; // folder-size worker -> UI: wp = Box<(era, folder name, bytes)> (#147)
 const WM_SELECT: u32 = WM_APP + 8; // wp = Box<String>: the row to select once the window is up (started with /select)
@@ -890,9 +891,9 @@ mod sh {
     #[implement(IDropTarget)]
     struct DropT { main: isize, own: isize, dragged: std::cell::RefCell<Vec<PathBuf>>, lit: std::cell::Cell<isize>, helper: Option<IDropTargetHelper> }
 
-    /// Same drive moves, another drive copies, Ctrl forces a copy, like Explorer.
+    /// Same drive moves, another drive copies, Ctrl forces a copy, Shift a move, like Explorer.
     fn copies(k: MODIFIERKEYS_FLAGS, from: Option<&PathBuf>, to: &std::path::Path) -> bool {
-        k.0 & 8 != 0 || from.and_then(|p| p.components().next()) != to.components().next() // 8 = MK_CONTROL
+        k.0 & 8 != 0 || (k.0 & 4 == 0 && from.and_then(|p| p.components().next()) != to.components().next()) // 8 = MK_CONTROL, 4 = MK_SHIFT
     }
 
     /// What a drop onto `to` really has to do: nothing for a folder onto itself, or a move into the folder it is in.
@@ -1123,6 +1124,17 @@ mod sh {
             let list = || vec![p(r"C:\a"), p(r"C:\a\x.txt"), p(r"C:\b\y.txt")];
             assert_eq!(super::to_do(list(), &to, false), [p(r"C:\b\y.txt")]);
             assert_eq!(super::to_do(list(), &to, true), [p(r"C:\a\x.txt"), p(r"C:\b\y.txt")]); // Ctrl: a copy next to it
+        }
+
+        #[test]
+        fn ctrl_copies_and_shift_moves_like_explorer() {
+            let (c, d) = (PathBuf::from(r"C:\a\x.txt"), PathBuf::from(r"D:\b"));
+            let copies = |keys, to: &PathBuf| super::copies(super::MODIFIERKEYS_FLAGS(keys), Some(&c), to);
+            assert!(copies(0, &d)); // another drive copies
+            assert!(!copies(0, &PathBuf::from(r"C:\b"))); // the same drive moves
+            assert!(copies(8, &PathBuf::from(r"C:\b"))); // Ctrl
+            assert!(!copies(4, &d)); // Shift
+            assert!(copies(12, &d)); // Ctrl wins over Shift
         }
 
         #[test]
@@ -1814,6 +1826,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         if let Some(drive) = drive_at(put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize)) { properties(&drive); }
                     }
                     3 => { let (_, dir, sel) = selected(); properties(&sel.first().cloned().unwrap_or(dir)); }
+                    5 => address_focus(),
                     _ => if let Some(p) = up_target(&cur_dir()) { load(h, p) },
                 }
                 0
@@ -2036,9 +2049,9 @@ fn main() {
                 let root = GetAncestor(msg.hwnd, GA_ROOT);
                 if msg.hwnd == list || msg.hwnd == root { keyboard_menu(root, list); continue; }
             }
-            // Alt+Left / Right / Up / Enter arrive as WM_SYSKEYDOWN at the list, which never reports them: handle them here
+            // Alt+Left / Right / Up / Enter / D arrive as WM_SYSKEYDOWN at the list, which never reports them: handle them here
             if msg.message == WM_SYSKEYDOWN && !desk() {
-                let act = match msg.wParam { 0x25 => 1, 0x27 => 2, 0x0D => 3, 0x26 => 4, _ => 0 };
+                let act = match msg.wParam { 0x25 => 1, 0x27 => 2, 0x0D => 3, 0x26 => 4, 0x44 => 5, _ => 0 };
                 if act != 0 { PostMessageW(GetAncestor(msg.hwnd, GA_ROOT), WM_NAV, act, 0); continue; }
             }
             TranslateMessage(&msg);

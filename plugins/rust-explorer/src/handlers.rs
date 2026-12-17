@@ -304,7 +304,7 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                 let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
                 let shift = GetKeyState(0x10) < 0; // VK_SHIFT
                 let alt = GetKeyState(VK_MENU as i32) < 0;
-                if desk() && matches!(vk, 0x08 | 0x46 | 0x4D | 0x54 | 0x57 | 0x09 | 0x4C | 0x73) { return 0; } // browsing keys make no sense on the desktop
+                if desk() && matches!(vk, 0x08 | 0x46 | 0x4D | 0x54 | 0x57 | 0x09 | 0x4C | 0x72 | 0x73) { return 0; } // browsing keys make no sense on the desktop
                 let (list, dir, paths) = selected();
                 // Enter / Space / Left / Right on a date heading folds or unfolds its group
                 let focus_hdr = ST.with_borrow(|st| {
@@ -326,14 +326,8 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                         if i >= 0 { put(list, LVM_EDITLABELW, i as usize, 0); }
                         return 0; // a reload would close the box
                     }
-                    0x46 if ctrl => { search_focus(); return 0; } // Ctrl+F: address bar in search mode
-                    0x73 | 0x4C if vk == 0x73 || ctrl => { // F4 / Ctrl+L: address bar
-                        let edit = ST.with_borrow(|st| st.edit);
-                        ShowWindow(edit, SW_SHOW);
-                        SetFocus(edit);
-                        put(edit, EM_SETSEL, 0, -1);
-                        return 0;
-                    }
+                    0x46 | 0x72 if vk == 0x72 || ctrl => { search_focus(); return 0; } // Ctrl+F / F3: address bar in search mode
+                    0x73 | 0x4C if vk == 0x73 || ctrl => { address_focus(); return 0; } // F4 / Ctrl+L: address bar
                     0x5D if !desk() => keyboard_menu(h, list), // the context-menu key (#670)
                     0x43 if ctrl && shift && !alt && !paths.is_empty() => {
                         // Ctrl+Shift+C: Copy as path, matching Windows Explorer's quoted CRLF format (#610, #615)

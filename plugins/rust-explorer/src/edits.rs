@@ -3,6 +3,16 @@
 
 use super::*;
 
+/// F4 / Ctrl+L / Alt+D: the address box, its text selected.
+pub(super) fn address_focus() {
+    let edit = ST.with_borrow(|st| st.edit);
+    unsafe {
+        ShowWindow(edit, SW_SHOW);
+        SetFocus(edit);
+    }
+    put(edit, EM_SETSEL, 0, -1);
+}
+
 /// Address box in search mode: empty, a grey hint says what typing does (a "?" in front still works, for those used to it).
 pub(super) fn search_focus() {
     let edit = ST.with_borrow(|st| st.edit);
