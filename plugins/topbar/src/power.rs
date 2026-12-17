@@ -67,15 +67,13 @@ pub(crate) unsafe fn sleep_menu(x: i32) {
 /// "Close the bar" (#302): under rs-shell the bar came straight back, and without Explorer there was no taskbar to go back to.
 pub(crate) fn close_bar() {
     thread::spawn(|| unsafe {
-        use winrust_common::{launch, proc, settings};
+        use winrust_common::{proc, settings};
         let with = |exe: &str, arg: &str| proc::pids(exe).into_iter().filter(|&p| proc::cmdline(p).is_some_and(|c| c.contains(arg))).collect::<Vec<_>>();
         with("rs-shell.exe", "--overlay").into_iter().for_each(proc::kill); // it restarts a missing bar
         if find_other("Shell_TrayWnd").is_null() {
             with("rust-explorer.exe", "--desktop").into_iter().for_each(proc::kill); // Explorer does not become the shell next to it
             settings::mark_autostart_done();
-            if !(proc::elevated() && launch::program(r"C:\Windows\explorer.exe")) {
-                let _ = proc::start_shell_explorer();
-            }
+            let _ = proc::start_shell_explorer();
             for _ in 0..100 {
                 if !find_other("Shell_TrayWnd").is_null() {
                     break;

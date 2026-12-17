@@ -9,7 +9,8 @@
 // Safety: only documented Win32/WinRT calls (the one undocumented piece is the default-device switch of the sound panel, see audio.rs);
 // written are the HKCU values in `pages()`, the proxy values, the display mode and layout, the audio volume/mute/default device,
 // Wi-Fi profiles through the WLAN API (a password typed here goes only into the profile Windows stores), the night-light setting;
-// started: a program's own uninstaller after a second click, and this exe again for the night-light filter. No shell, no strings run as commands.
+// started: a program's own uninstaller after a second click, this exe again for the night-light filter, and on the Security page
+// Defender's MpCmdRun.exe and wevtutil.exe with fixed arguments (plus the folder picked for a scan). No shell, no strings run as commands.
 // Display: resolution, refresh rate, scale (undocumented DisplayConfig type -4, the one Windows' Settings uses), orientation, HDR.
 // Several displays: pick the display the rows act on, extend/duplicate/one screen only (confirmed like a resolution), make main.
 // shortcut: night light is a colour filter of our own (a gamma ramp kept by a helper process), not Windows' schedule-driven one (an undocumented per-build blob).
@@ -30,6 +31,7 @@ mod wifi;
 mod wu;
 mod labels;
 mod rows;
+mod security;
 mod draw;
 mod input;
 mod prompts;
@@ -139,6 +141,13 @@ enum Cmd {
     PickUpdate(String),
     Wallpaper,
     DefaultApps,
+    /// Defender's command line tool with these arguments.
+    Defender(&'static [&'static str]),
+    Protection,
+    /// Asks for a folder and scans it.
+    ScanFolder,
+    /// Takes this file out of quarantine.
+    Restore(String),
 }
 
 const CONFIRM_SECS: u32 = 15;
@@ -211,13 +220,14 @@ enum Prompt {
 thread_local! { static APP: RefCell<App> = RefCell::new(App::default()) }
 
 /// Words that select each page, in the order of `pages()`.
-const PAGE_KEYS: [&[&str]; 10] = [&["display"], &["sound"], &["power", "battery", "storage"], &["network", "wifi", "ethernet"], &["bluetooth", "airplane"], &["apps"], &["update"], &["personal", "color", "theme"], &["contextmenu", "rightclick"], &["about"]];
+const PAGE_KEYS: [&[&str]; 11] = [&["display"], &["sound"], &["power", "battery", "storage"], &["network", "wifi", "ethernet"], &["bluetooth", "airplane"], &["apps"], &["update"], &["personal", "color", "theme"], &["contextmenu", "rightclick"], &["security", "defender"], &["about"]];
 
 const NET_PAGE: usize = 3;
 const BT_PAGE: usize = 4;
 const APPS_PAGE: usize = 5;
 const WU_PAGE: usize = 6;
 const MENU_PAGE: usize = 8;
+const SECURITY_PAGE: usize = 9;
 
 thread_local! { static EXPANDED: RefCell<Option<String>> = const { RefCell::new(None) } } // the adapter whose details show
 thread_local! { static RADIO: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) } }
@@ -243,7 +253,7 @@ struct Theme {
 use winrust_common::style::rgb;
 
 /// Icon and tile colour of each page, in the order of `pages()` (the coloured squares of macOS' System Settings).
-const ICONS: [(&str, u32); 10] = [
+const ICONS: [(&str, u32); 11] = [
     ("\u{E7F4}", rgb(10, 132, 255)),
     ("\u{E767}", rgb(255, 55, 95)),
     ("\u{E7E8}", rgb(48, 209, 88)),
@@ -253,6 +263,7 @@ const ICONS: [(&str, u32); 10] = [
     ("\u{E895}", rgb(52, 199, 89)),
     ("\u{E771}", rgb(191, 90, 242)),
     ("\u{E8FD}", rgb(255, 159, 10)),
+    ("\u{E83D}", rgb(48, 176, 199)),
     ("\u{E946}", rgb(142, 142, 147)),
 ];
 
@@ -579,7 +590,8 @@ mod tests {
         assert_eq!(os_name("Windows 10 Pro", 26100), "Windows 11 Pro");
         assert_eq!(os_name("Windows 10 Pro", 19045), "Windows 10 Pro");
         assert_eq!(gb(16 << 30), "16.0 GB");
-        assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (9, 0, 0, 0));
+        assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (10, 0, 0, 0));
+        assert_eq!(page_for("ms-settings:windowsdefender"), SECURITY_PAGE);
         assert_eq!((page_for("ms-settings:sound"), page_for("ms-settings:personalization-colors")), (1, 7));
         assert_eq!((page_for("bluetooth"), page_for("apps"), page_for("update"), page_for("network")), (BT_PAGE, APPS_PAGE, WU_PAGE, NET_PAGE));
         assert_eq!((page_for("ms-settings:powersleep"), page_for("ms-settings:storagesense")), (2, 2));

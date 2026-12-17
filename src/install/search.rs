@@ -78,5 +78,9 @@ pub(crate) fn uninstall() -> Result<(), String> {
     // run the unpacked copy: an exe cannot delete itself, so the installed one would leave its folder behind
     let files = with_payload(&["rs.exe"], |src| run(src.join("rs.exe").to_str().unwrap(), &["--uninstall"]));
     let _ = fs::remove_dir_all(prog_dir());
+    // what the text search remembered about the user's files (the registry backups next to it stay)
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let _ = fs::remove_file(std::path::Path::new(&local).join(r"rs-search\content.bin"));
+    }
     files
 }

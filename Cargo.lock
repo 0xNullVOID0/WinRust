@@ -3824,6 +3824,7 @@ dependencies = [
 name = "winrust-common"
 version = "0.1.0"
 dependencies = [
+ "miniz_oxide",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
