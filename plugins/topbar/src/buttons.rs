@@ -294,8 +294,7 @@ pub(super) fn refresh_status() {
         if gone {
             fly_refresh(); // the open overflow flyout kept drawing the dead icon until the pointer moved over it (#737)
         }
-        // explorer re-raises its own Shell_TrayWnd now and then; ours must stay in front so apps keep finding it first
-        SetWindowPos(HOST.get(), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        sync_host(); // kept in front of explorer's Shell_TrayWnd, over the bar
     }
 }
 

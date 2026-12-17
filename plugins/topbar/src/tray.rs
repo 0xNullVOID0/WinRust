@@ -3,6 +3,42 @@ use super::*;
 
 thread_local! {
     pub(super) static SH_MSG: Cell<u32> = const { Cell::new(0) }; // "SHELLHOOK": window events for the shell (we are the shell hook window without explorer)
+    static NOTIFY: Cell<HWND> = const { Cell::new(null_mut()) }; // the host's "TrayNotifyWnd" child, as in Explorer's taskbar
+}
+
+/// The tray part of the bar in its client coordinates: from the first tray icon to the end of the clock (`span`, along the
+/// bar), across the whole bar, like Explorer's TrayNotifyWnd.
+fn notify_rect(span: (i32, i32), client: RECT, vertical: bool) -> RECT {
+    if vertical {
+        RECT { left: client.left, top: span.0, right: client.right, bottom: span.1 }
+    } else {
+        RECT { left: span.0, top: client.top, right: span.1, bottom: client.bottom }
+    }
+}
+
+/// Apps that place their tray menu by the taskbar window itself (the rectangle of "Shell_TrayWnd" or of its "TrayNotifyWnd"
+/// child) found a hidden 0×0 window in the screen's corner and opened the menu at the top left (Logitech G Hub, #804). The
+/// host stays hidden but takes the bar's rectangle, and a TrayNotifyWnd child the tray's. Once a second, with the re-raise.
+pub(crate) unsafe fn sync_host() {
+    let (host, bar) = (HOST.get(), BAR.load(Relaxed) as HWND);
+    let (mut r, mut c) = (RECT::default(), RECT::default());
+    if GetWindowRect(bar, &mut r) == 0 || GetClientRect(bar, &mut c) == 0 {
+        SetWindowPos(host, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        return;
+    }
+    // explorer re-raises its own Shell_TrayWnd now and then; ours must stay in front so apps keep finding it first
+    SetWindowPos(host, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+    if NOTIFY.get().is_null() {
+        let (hi, class) = (GetModuleHandleW(null()), wide("TrayNotifyWnd"));
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: hi, lpszClassName: class.as_ptr(), ..zeroed() });
+        NOTIFY.set(CreateWindowExW(0, class.as_ptr(), null(), WS_CHILD, 0, 0, 0, 0, host, null_mut(), hi, null()));
+        if NOTIFY.get().is_null() {
+            return;
+        }
+    }
+    let l = layout(if vert() { c.bottom } else { c.right });
+    let n = notify_rect((l.apps.0, l.clock.1), c, vert());
+    SetWindowPos(NOTIFY.get(), null_mut(), n.left, n.top, n.right - n.left, n.bottom - n.top, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 /// First top-level window of the class that is not our own tray host (explorer's real taskbar).
@@ -479,6 +515,16 @@ mod tests {
         assert_eq!(tray_slot(0, true), 1); // chevron first, icon after it
         assert_eq!(tray_slot(0, false), 0); // nothing hidden: the first kept icon starts at the edge
         assert_eq!(tray_slot(2, false), 2);
+    }
+
+    #[test]
+    fn the_notify_window_spans_the_tray_to_the_clock_across_the_bar() {
+        let bar = RECT { left: 0, top: 0, right: 1920, bottom: 48 };
+        let n = notify_rect((1500, 1900), bar, false);
+        assert_eq!((n.left, n.top, n.right, n.bottom), (1500, 0, 1900, 48));
+        let side = RECT { left: 0, top: 0, right: 56, bottom: 1080 }; // a bar on the left or right edge runs downwards
+        let n = notify_rect((700, 1060), side, true);
+        assert_eq!((n.left, n.top, n.right, n.bottom), (0, 700, 56, 1060));
     }
 
     #[test]
