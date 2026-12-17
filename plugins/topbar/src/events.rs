@@ -23,6 +23,11 @@ pub(super) unsafe fn app_window() -> HWND {
 
 /// Repaints (GDI+, the costly part) only when something shown changed; `tick`: every 10th tick anyway as a safety net.
 pub(super) unsafe fn repaint_if_changed(hwnd: HWND, tick: bool) {
+    if tick && mac_dock() {
+        mac::tick(hwnd);
+    } else if tick {
+        mac::corner_hide();
+    }
     let (last, quiet) = SIG.get();
     let s = view_sig();
     if s != last || (tick && quiet >= 10) {
@@ -56,6 +61,7 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
             if w == GetForegroundWindow() { tray_foreground_changed(w, pid); }
             if pid == windows_sys::Win32::System::Threading::GetCurrentProcessId() { return; }
             island::wake(); // back on top of the newly active app at once
+            shelf::update(); // the dot under the app in front
             fs_update(bar); // EVENT_SYSTEM_FOREGROUND: the active button and fullscreen may change
             true
         }
@@ -73,7 +79,7 @@ pub(super) unsafe fn view_sig() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     BTNS.with_borrow(|b| b.iter().for_each(|b| (b.pin, b.icon as usize, &b.title, b.wins.iter().map(|&w| (w as usize, IsIconic(w))).collect::<Vec<_>>()).hash(&mut h)));
-    (uncombine(), GetForegroundWindow() as usize, BAT.get(), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts()).hash(&mut h);
+    (uncombine(), GetForegroundWindow() as usize, BAT.get(), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts(), i18n::style::glass_cfg(), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
     PINS.with_borrow(|pins| pins.iter().for_each(|p| (p.icon as usize, p.file_manager).hash(&mut h)));
     TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.icon as usize, x.hidden, &x.tip).hash(&mut h)));
     h.finish()

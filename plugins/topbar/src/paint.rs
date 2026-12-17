@@ -17,6 +17,10 @@ pub(super) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
     if w <= 0.0 || h <= 0.0 {
         return;
     }
+    // on a frame of glass: straight into its pixels (`rad` is the corner's diameter)
+    if liquid::fill(dc, r.left as f32, r.top as f32, w, h, rad.max(0) as f32 / 2.0, c, 1.0) {
+        return;
+    }
     let mut g: *mut GpGraphics = null_mut();
     if rad <= 0 || GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
         let b = CreateSolidBrush(c);
@@ -337,6 +341,11 @@ pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     bmp = CreateCompatibleBitmap(wdc, cr.right, h);
     SelectObject(dc, bmp); // the DC's first bitmap is the stock 1x1 one: nothing to give back
     BG.set((dc, bmp, key));
+    if style().glass() {
+        // clear glass: DWM shows its blur where the bar is black, and draws the rim
+        fill(dc, cr, 0, 0);
+        return dc;
+    }
     // frosted-glass look: a hairline on top, a faint light catch under it, then the panel colour fading in
     let lit = mix(pal().bg, pal().text, 0.045);
     if vert() {
@@ -370,7 +379,9 @@ pub(super) fn bar_fonts_key(scale: f32, ui: &str, icon: &str, icon_size: u8) -> 
 pub(super) unsafe fn bar_fonts() -> [HFONT; 4] {
     let icon_size = i18n::style::icon_size();
     let pct = match opt(Opt::FontPct) { 0 => 100, p => p as i32 }; // text only (#240)
-    let key = bar_fonts_key(SCALE.get(), ui_face(), winrust_common::style::icon_face(), icon_size) ^ pct as u64;
+    // the Oxid dock sizes its text and its symbols from its own height; the other styles: fixed text, symbols by the setting
+    let (kt, kg) = if mac_dock() { mac::side() } else { (1.0, icon_size as f32 / 100.0) };
+    let key = bar_fonts_key(SCALE.get(), ui_face(), winrust_common::style::icon_face(), icon_size) ^ pct as u64 ^ key_of((kt.to_bits(), kg.to_bits()));
     let (fonts, k) = FONTS.get();
     if k == key {
         return fonts;
@@ -379,9 +390,9 @@ pub(super) unsafe fn bar_fonts() -> [HFONT; 4] {
         DeleteObject(f);
     });
     let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
-    let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
-    let icon_px = (16.0 * icon_size as f32 / 100.0).round() as i32;
-    let fonts = [font(&face, 13 * pct / 100, 400), font(&face, 12 * pct / 100, 400), font(&gface, icon_px, 400), font(&face, 13 * pct / 100, 600)];
+    let font = |f: &[u16], px: f32, wt: i32| CreateFontW(-((px * SCALE.get()).round() as i32).max(1), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
+    let (txt, small) = ((13 * pct / 100) as f32 * kt, (12 * pct / 100) as f32 * kt);
+    let fonts = [font(&face, txt, 400), font(&face, small, 400), font(&gface, (16.0 * kg).round(), 400), font(&face, txt, 600)];
     FONTS.set((fonts, key));
     fonts
 }
@@ -465,6 +476,7 @@ pub(crate) fn bar_alpha() -> u8 {
 }
 
 pub(super) unsafe fn paint(hwnd: HWND) {
+    let _t = liquid::Span::new("bar-frame");
     let mut ps: PAINTSTRUCT = zeroed();
     let wdc = BeginPaint(hwnd, &mut ps);
     let mut cr: RECT = zeroed();
@@ -473,11 +485,22 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     BUSY.set(false);
     let alpha = bar_alpha();
     let dc = CreateCompatibleDC(wdc);
-    let (bmp, bits) = back_buffer(wdc, cr.right, h, alpha < 255);
+    // glass: a DIB whose alpha the mask of solid shapes fills in before it is shown (mac.rs)
+    let (bmp, bits) = if style().glass() { mac::dib(wdc, cr.right, h) } else { back_buffer(wdc, cr.right, h, alpha < 255) };
     let old = SelectObject(dc, bmp);
-    // the background (gradient, facets, hairlines) is the same every frame: drawn once per size / style, then copied
-    BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
-    let bg = background(bits, cr.right, h);
+    let _frame = style().glass().then(|| liquid::frame(dc, bits, cr.right, h));
+    let bg = if style().glass() {
+        let _b = liquid::Span::new("  bar-base");
+        // the glass is made for where the bar stands, also while it slides in or out
+        liquid::home(mac_dock().then(|| (bar_x_w().0, bar_top())));
+        liquid::base(hwnd, bits, cr.right, h, mac::radius(h), liquid::Mat::Bar, true);
+        liquid::home(None);
+        Vec::new()
+    } else {
+        // the background (gradient, facets, hairlines) is the same every frame: drawn once per size / style, then copied
+        BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
+        background(bits, cr.right, h)
+    };
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);
@@ -486,6 +509,15 @@ pub(super) unsafe fn paint(hwnd: HWND) {
 
     if vert() {
         paint_vert(dc, cr, [f_txt, f_small, f_glyph, f_bold]);
+        break 'horiz;
+    }
+    if mac_dock() {
+        {
+            let _c = liquid::Span::new("  bar-content");
+            mac::paint(dc, cr, [f_txt, f_small, f_glyph, f_bold]);
+        }
+        let _w = liquid::Span::new("  bar-follow");
+        mac::follow_width(hwnd);
         break 'horiz;
     }
     let l = layout(cr.right);
@@ -651,7 +683,11 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
     }
 
-    present(hwnd, wdc, dc, bits, &bg, cr, alpha);
+    if style().glass() {
+        liquid::present(hwnd, dc, bits, cr.right, h);
+    } else {
+        present(hwnd, wdc, dc, bits, &bg, cr, alpha);
+    }
     SelectObject(dc, of);
     SelectObject(dc, old);
     DeleteObject(bmp);

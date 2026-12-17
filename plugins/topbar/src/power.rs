@@ -101,6 +101,9 @@ pub(super) unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, 
 
 /// The buttons that share the row with Start and the apps, without the hidden ones (#277).
 pub(super) fn lead_keys() -> &'static [i32] {
+    if mac_dock() {
+        return &[];
+    }
     if opt(Opt::SearchPill) != 0 && opt(Opt::NoSearch) == 0 && !vert() {
         // the wide search field takes four slots (#228)
         return if opt(Opt::NoTaskView) == 0 { &[SEARCH, SEARCH, SEARCH, SEARCH, TASKVIEW] } else { &[SEARCH; 4] };

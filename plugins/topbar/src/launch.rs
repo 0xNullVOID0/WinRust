@@ -50,11 +50,16 @@ pub(super) unsafe fn start_menu() {
     let bar = BAR.load(Relaxed) as HWND;
     let (mut items, mut targets, mut letters) = (Vec::new(), Vec::new(), Vec::new());
     let hibernate = winrust_common::power::can_hibernate();
+    let update = crate::mac() && crate::mac::update_waits(); // a Windows update waits for the restart (the macOS style)
     for ((i, (ru, en, ja, pt, zh, to)), k) in WINX_TOOLS.iter().chain(WINX_POWER.iter()).enumerate().zip(WINX_KEYS) {
         if *to == "!hibernate" && !hibernate {
             continue; // switched off in Windows: the item would do nothing (#458)
         }
-        let it = fly::MItem::new(winrust_common::tables::extra(en, t!(*ru, *en, ja: *ja, pt: *pt, zh: *zh)));
+        let it = match *to {
+            "!restart" if update => fly::MItem::new(t!("Обновить и перезагрузить", "Update and restart")),
+            "!shutdown" if update => fly::MItem::new(t!("Обновить и выключить", "Update and shut down")),
+            _ => fly::MItem::new(winrust_common::tables::extra(en, t!(*ru, *en, ja: *ja, pt: *pt, zh: *zh))),
+        };
         items.push(if i == WINX_TOOLS.len() { it.sep() } else { it });
         targets.push(*to);
         letters.push(k);
@@ -74,6 +79,8 @@ pub(super) unsafe fn start_menu() {
             "!lock" => quiet(Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"])),
             "!sleep" => fly::sleep_now(),
             "!hibernate" => quiet(Command::new("shutdown").arg("/h")),
+            "!restart" if update && crate::mac::power_with_update(true) => {}
+            "!shutdown" if update && crate::mac::power_with_update(false) => {}
             "!restart" => quiet(Command::new("shutdown").args(["/r", "/t", "0"])),
             "!shutdown" => quiet(Command::new("shutdown").args(["/s", "/t", "0"])),
             _ => open(&wide(to)),

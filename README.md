@@ -45,7 +45,7 @@
 </tr>
 <tr>
 <td width="33%" valign="top">↩️ <b>Reversible</b><br>Every value is saved before it is changed and put back on uninstall. One button removes everything.</td>
-<td width="33%" valign="top">🎨 <b>Yours</b><br>Eight styles (Ruby, Terminal, Floating dock, Windows 98 and more), any colour, the bar on any edge, 12 languages.</td>
+<td width="33%" valign="top">🎨 <b>Yours</b><br>More than ten styles, including the Liquid Glass Oxid dock (BETA), any colour, the bar on any edge, 12 languages.</td>
 <td width="33%" valign="top">💬 <b>Together</b><br>Help, ideas and setups in English and Russian on <a href="https://discord.gg/5H4r7kBsxP">Discord</a>.</td>
 </tr>
 </table>
@@ -139,6 +139,7 @@ The gear at the left end of the bar opens **Bar settings**; a style picked on it
 | **Ruby** | Deep garnet with a bright ruby accent: a smooth top-to-bottom gradient with a soft gloss, behind the bar and its panels |
 | **Windows 98** (BETA) | Classic grey with a navy accent, square corners, Tahoma. Colours, corners and font only: no 3D bevels yet |
 | **Windows 7** (BETA) | Aero-like glass blue with white text |
+| **Oxid** (BETA; by [@bloodyhill](https://github.com/bloodyhill)) | Liquid Glass dock and panels rendered on the GPU; the glass can be turned off |
 
 The settings window also sets the bar position (bottom, top, left or right: a side bar shows icons only and the panels open next to it), icon size, and auto-hide. Ctrl+Alt+T tiles the open windows.
 

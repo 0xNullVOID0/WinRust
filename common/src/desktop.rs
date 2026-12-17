@@ -7,21 +7,39 @@ use windows_sys::{
     Win32::{Foundation::{HWND, LPARAM}, Graphics::Dwm::DwmGetWindowAttribute, UI::WindowsAndMessaging::*},
 };
 
-static HIDDEN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+/// The windows the last press minimized, and the ones that stayed open through it (a window that refuses to minimize).
+static HIDDEN: Mutex<(Vec<isize>, Vec<isize>)> = Mutex::new((Vec::new(), Vec::new()));
 
-/// Anything open on screen means "minimize": after a window was brought back by hand the old list must not turn the next
-/// press into a silent "restore".
+/// The next press brings the windows back if nothing changed since: they are all still minimized and no window was
+/// opened meanwhile. Anything else on screen means "minimize": after a window was brought back by hand the old list
+/// must not turn the next press into a silent "restore". A window that stays open however often it is minimized (a
+/// background app's helper window) does not count as "something opened": it kept every press from restoring.
 pub fn toggle() {
-    let mut hid = HIDDEN.lock().unwrap();
+    toggle_report();
+}
+
+/// `toggle`, and what it did: (windows minimized, windows brought back).
+pub fn toggle_report() -> (usize, usize) {
+    let mut st = HIDDEN.lock().unwrap();
     unsafe {
-        let mut v: Vec<isize> = vec![];
-        EnumWindows(Some(collect), &mut v as *mut _ as LPARAM);
-        if !v.is_empty() {
-            v.iter().for_each(|&h| { ShowWindow(h as HWND, SW_MINIMIZE); });
-            *hid = v;
+        let open = || {
+            let mut v: Vec<isize> = vec![];
+            EnumWindows(Some(collect), &mut v as *mut _ as LPARAM);
+            v
+        };
+        let v = open();
+        let untouched = !st.0.is_empty() && st.0.iter().all(|&h| IsWindow(h as HWND) == 0 || IsIconic(h as HWND) != 0) && v.iter().all(|h| st.1.contains(h));
+        if untouched || v.is_empty() {
+            // back in the order they lay in: the lowest first, so the one that was in front ends in front
+            st.0.iter().rev().for_each(|&h| { if IsWindow(h as HWND) != 0 { ShowWindow(h as HWND, SW_RESTORE); } });
+            let n = st.0.len();
+            *st = (Vec::new(), Vec::new());
+            (0, n)
         } else {
-            hid.iter().for_each(|&h| { if IsWindow(h as HWND) != 0 { ShowWindow(h as HWND, SW_RESTORE); } });
-            hid.clear();
+            v.iter().for_each(|&h| { ShowWindow(h as HWND, SW_MINIMIZE); });
+            let stayed = open();
+            *st = (v.into_iter().filter(|h| !stayed.contains(h)).collect(), stayed);
+            (st.0.len(), 0)
         }
     }
 }

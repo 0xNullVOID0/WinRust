@@ -51,6 +51,16 @@ pub(super) fn lcd_io(code: u32, input: Option<[u8; 3]>) -> Option<[u8; 3]> {
     }
 }
 
+/// The screen's brightness as the panel's driver gives it, None when there is no such panel (a desktop monitor).
+/// Never WMI: the island asks twice a second.
+pub(crate) fn brightness_fast() -> Option<i32> {
+    let ac = unsafe {
+        let mut s: windows_sys::Win32::System::Power::SYSTEM_POWER_STATUS = zeroed();
+        windows_sys::Win32::System::Power::GetSystemPowerStatus(&mut s) != 0 && s.ACLineStatus == 1
+    };
+    lcd_io(0x23_0498, None).map(|b| if ac { b[1] } else { b[2] } as i32).filter(|v| *v <= 100)
+}
+
 pub(super) fn read_brightness() -> i32 {
     let ac = unsafe {
         let mut s: windows_sys::Win32::System::Power::SYSTEM_POWER_STATUS = zeroed();

@@ -117,6 +117,7 @@ pub(crate) fn style_name(s: i18n::style::Style) -> &'static str {
         Win7 => "Windows 7",
         Win11Light => t!("Windows 11 (светлая)", "Windows 11 Light", ja: "Windows 11 ライト", pt: "Windows 11 claro", zh: "Windows 11 浅色"),
         Win11Dark => t!("Windows 11 (тёмная)", "Windows 11 Dark", ja: "Windows 11 ダーク", pt: "Windows 11 escuro", zh: "Windows 11 深色"),
+        Mac => "Oxid",
     }
 }
 
@@ -154,6 +155,10 @@ pub(crate) unsafe fn relook(moved: bool) {
 
 /// Bar transparency. Below 100 % only the background fades: the bar is then drawn with per-pixel alpha (see `present`).
 pub(crate) unsafe fn apply_opacity(hwnd: HWND) {
+    // a window of Liquid Glass shows its frames with UpdateLayeredWindow itself (liquid.rs)
+    if !GetPropW(hwnd, crate::wide("liquid").as_ptr()).is_null() {
+        return;
+    }
     layer(hwnd, i18n::style::bar_opacity() < 100);
 }
 
@@ -330,7 +335,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     relook(false);
                 }),
             ];
-            if st::autohide() && st::style() != Style::Dock {
+            if st::autohide() && !matches!(st::style(), Style::Dock | Style::Mac) {
                 rows.push(toggle(t!("Floating bar", "Floating bar", ja: "フローティングバー", pt: "Barra flutuante", zh: "悬浮任务栏", fr: "Barre flottante"), st::floating(), || {
                     st::set_floating(!st::floating());
                     relook(true);
@@ -412,7 +417,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             toggle(t!("Панель каждого монитора: только его окна", "Each bar shows only its monitor's windows", ja: "各モニターのバーはそのモニターのウィンドウだけ", pt: "Cada barra mostra só as janelas do seu monitor", zh: "每个任务栏只显示本显示器的窗口", es: "Cada barra muestra solo las ventanas de su monitor", de: "Jede Leiste zeigt nur die Fenster ihres Monitors", fr: "Chaque barre affiche uniquement les fenêtres de son écran", tr: "Her çubuk yalnızca kendi ekranının pencerelerini gösterir", tw: "每個工作列僅顯示該顯示器的視窗", ko: "각 모니터의 작업 표시줄에 해당 모니터의 창만 표시"), crate::opt(Opt::OwnMonitor) != 0, || flip(Opt::OwnMonitor)),
             toggle(t!("Alt+Tab показывает окна только своего монитора", "Alt+Tab shows only the windows of its monitor", ja: "Alt+Tab はそのモニターのウィンドウだけを表示", pt: "Alt+Tab mostra só as janelas do próprio monitor", zh: "Alt+Tab 只显示本显示器上的窗口", es: "Alt+Tab muestra solo las ventanas de su monitor", de: "Alt+Tab zeigt nur die Fenster des eigenen Monitors", fr: "Alt+Tab affiche uniquement les fenêtres de l’écran concerné", tr: "Alt+Tab yalnızca bulunduğu ekranın pencerelerini gösterir", tw: "Alt+Tab 僅顯示目前顯示器的視窗", ko: "Alt+Tab에 현재 모니터의 창만 표시"), st::alttab_per_monitor(), || st::set_alttab_per_monitor(!st::alttab_per_monitor())),
             toggle(t!("Клик по кнопке с несколькими окнами показывает превью", "Clicking a button with several windows shows previews", ja: "複数ウィンドウのボタンをクリックするとプレビュー", pt: "Clicar num botão com várias janelas mostra miniaturas", zh: "点击多窗口按钮时显示预览", es: "Hacer clic en un botón con varias ventanas muestra vistas previas", de: "Ein Klick auf eine Schaltfläche mit mehreren Fenstern zeigt Vorschauen", fr: "Cliquer sur un bouton associé à plusieurs fenêtres affiche leurs aperçus", tr: "Birden çok penceresi olan düğmeye tıklayınca önizlemeleri göster", tw: "按一下包含多個視窗的按鈕時顯示預覽", ko: "여러 창이 있는 단추를 클릭하면 미리 보기 표시"), crate::opt(Opt::ClickPreview) != 0, || flip(Opt::ClickPreview)),
-            toggle(t!("PrtSc снимает выбранную область", "PrtSc captures a region", ja: "PrtSc で範囲を切り取る", pt: "PrtSc captura uma região", zh: "PrtSc 截取所选区域", es: "ImprPant captura una región", de: "PrtSc erfasst einen Bereich", fr: "PrtSc capture une zone", tr: "PrtSc bir bölgeyi yakalar", tw: "按 PrtSc 擷取選取區域", ko: "PrtSc 키로 선택 영역 캡처"), crate::opt(Opt::PrtScRegion) != 0, || flip(Opt::PrtScRegion)),
+            toggle(t!("PrtSc снимает выбранную область", "PrtSc captures a region", ja: "PrtSc で範囲を切り取る", pt: "PrtSc captura uma região", zh: "PrtSc 截取所选区域", es: "ImprPant captura una región", de: "PrtSc erfasst einen Bereich", fr: "PrtSc capture une zone", tr: "PrtSc bir bölgeyi yakalar", tw: "按 PrtSc 擷取選取區域", ko: "PrtSc 키로 선택 영역 캡처"), crate::prtsc_region(), || crate::set_opt(Opt::PrtScRegion, if crate::prtsc_region() { 2 } else { 1 })).hint(t!("Кнопка острова тоже", "Island button too", ja: "アイランドのボタンも", pt: "Botão da ilha também", zh: "岛按钮也适用", es: "También el botón de la isla", de: "Auch die Insel-Schaltfläche", fr: "Aussi le bouton de l’île", tr: "Ada düğmesi de", tw: "島嶼按鈕也適用", ko: "아일랜드 버튼도")),
             toggle(t!("Перехватывать Win+Shift+S / PrtSc", "Intercept Win+Shift+S / PrtSc", ja: "Win+Shift+S / PrtSc を横取り", zh: "接管 Win+Shift+S / PrtSc"), crate::opt(Opt::NoSnip) == 0, || flip(Opt::NoSnip)),
             toggle(t!("«Завершить процесс» в меню значка", "End process in the app menu", ja: "アプリのメニューに「プロセスを終了」", pt: "Finalizar processo no menu do app", zh: "应用菜单中显示“结束进程”", es: "Finalizar proceso en el menú de la app", fr: "Terminer le processus dans le menu de l’application", ko: "앱 메뉴에 '프로세스 종료' 표시"), crate::opt(Opt::NoKill) == 0, || flip(Opt::NoKill)),
             toggle(t!("Крупные карточки Alt+Tab", "Large Alt+Tab cards", ja: "Alt+Tab のカードを大きく", pt: "Cartões grandes no Alt+Tab", zh: "Alt+Tab 大卡片", es: "Tarjetas de Alt+Tab grandes", de: "Große Alt+Tab-Karten", fr: "Grandes vignettes Alt+Tab", tr: "Büyük Alt+Tab kartları", tw: "大型 Alt+Tab 卡片", ko: "Alt+Tab 미리 보기 크게 표시"), crate::opt(Opt::BigAltTab) != 0, || flip(Opt::BigAltTab)),
@@ -422,6 +427,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
         ],
         5 => {
             let shapes = [(0u32, t!("Остров (парит)", "Island (floating)", ja: "アイランド (浮遊)", pt: "Ilha (flutuante)", zh: "岛（悬浮）").to_string()), (1, t!("Вырез (у края)", "Notch (on the edge)", ja: "ノッチ (端に接する)", pt: "Entalhe (na borda)", zh: "刘海（贴边）").to_string())];
+            let rests = [(0u32, t!("Тонкая черта", "A tiny line").to_string()), (1, t!("Ничего", "Nothing").to_string()), (2, t!("Часы", "The clock").to_string())];
             vec![
                 head(t!("Остров", "Island", ja: "アイランド", pt: "Ilha", zh: "岛")),
                 toggle(t!("Показывать вверху экрана", "Show at the top of the screen", ja: "画面上部に表示", pt: "Mostrar no topo da tela", zh: "在屏幕顶部显示"), crate::opt(Opt::Island) != 0, || {
@@ -432,15 +438,15 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     crate::set_opt(Opt::IslandNotch, v);
                     island::update();
                 }),
-                toggle(t!("Сворачивать в тонкую линию, когда ничего не происходит", "Fold into a thin line when nothing is going on", ja: "何もないときは細い線にたたむ", pt: "Recolher numa linha fina quando nada acontece", zh: "空闲时收起成细线"), crate::opt(Opt::IslandSlim) != 0, || {
-                    flip(Opt::IslandSlim);
+                choice(t!("В покое", "At rest"), &rests, crate::opt(Opt::IslandRest), |v| {
+                    crate::set_opt(Opt::IslandRest, v);
                     island::update();
                 }),
-                toggle(t!("Не сворачивать при воспроизведении", "Stay expanded during playback", ja: "再生中は展開したままにする", pt: "Manter expandida durante a reprodução", zh: "播放时保持展开"), crate::opt(Opt::IslandKeepOpen) != 0, || {
-                    flip(Opt::IslandKeepOpen);
+                toggle(t!("Показывать на миг: громкость, яркость, Caps Lock, устройство звука, зарядку, новую песню", "Show for a moment: volume, brightness, Caps Lock, sound output, charger, new track"), crate::opt(Opt::IslandQuiet) == 0, || {
+                    flip(Opt::IslandQuiet);
                     island::update();
                 }),
-                Row::new(t!("Наведение раскрывает, клик закрепляет, правый клик открывает меню", "Hover to expand, click to pin, right-click for options", ja: "ホバーで展開、クリックで固定、右クリックでメニュー", pt: "Passe para expandir, clique para fixar, botão direito para opções", zh: "悬停展开，单击固定，右键打开菜单"), Kind::Head, |_| {}),
+                Row::new(t!("Задержите указатель у верхнего края экрана, чтобы раскрыть; клик удерживает его на десять секунд, правый клик закрывает; над полноэкранным приложением его нет", "Rest the pointer on the top edge of the screen to open it; a click keeps it open for ten seconds, a right click closes it; it stays away over a full-screen app"), Kind::Head, |_| {}),
             ]
         }
         6 => {
@@ -521,15 +527,6 @@ fn max_scroll(n: usize, h: i32) -> i32 {
 fn keep_visible(now: i32, i: usize, h: i32) -> i32 {
     let (t, b) = (ROW * i as i32, TOP + ROW * (i as i32 + 1) + 12);
     now.min(t).max(b - h)
-}
-
-/// Opens the window, or brings the open one to the front.
-pub(crate) unsafe fn island_settings() {
-    bar_settings();
-    let h = WIN.get();
-    if !h.is_null() {
-        goto(h, 5);
-    }
 }
 
 pub(crate) unsafe fn bar_settings() {
@@ -954,5 +951,10 @@ mod tests {
         for s in 0..sections().len() {
             assert!(unsafe { rows(s) }.iter().any(Row::live), "section {s} has nothing to change");
         }
+    }
+
+    #[test]
+    fn oxid_uses_its_official_name_in_the_theme_picker() {
+        assert_eq!(style_name(i18n::style::Style::Mac), "Oxid");
     }
 }

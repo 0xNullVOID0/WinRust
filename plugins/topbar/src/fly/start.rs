@@ -23,20 +23,239 @@ pub fn touch_keyboard() {
     let _ = std::process::Command::new(exe).spawn();
 }
 
-/// The app list starts under the store banner, or in its place (#352).
-pub(super) fn list_y() -> i32 { if crate::opt(crate::Opt::NoStore) != 0 { 66 } else { 128 } }
+/// The app list starts under the store banner, or in its place (#352); in the macOS style under the favourites and
+/// the list's caption.
+pub(super) fn list_y() -> i32 { fav_y() + fav_h() + cap_h() }
+/// Where the favourites row would start: under the store banner, or in its place.
+pub(super) fn fav_y() -> i32 { if store_on() { 128 } else { 66 } }
+/// The mod store's row: WinRust's styles show it unless it is switched off, the macOS style only when asked to.
+pub(super) fn store_on() -> bool {
+    if crate::mac() { i18n::style::glass_cfg().store } else { crate::opt(crate::Opt::NoStore) == 0 }
+}
+/// Height of Start's favourites row in the macOS style (0 when it is off, a search is typed, or nothing qualifies).
+pub(super) fn fav_h() -> i32 { if fav_on() { fav_full() } else { 0 } }
+/// That height with nothing typed, whatever is typed now: Start keeps its size while a search is typed.
+fn fav_full() -> i32 { if fav_show() { FAV_H + FAV_ROW * (fav_rows() - 1) } else { 0 } }
+
+// The macOS style's Start: narrower, rows a little lower, the list led by the recent apps under a caption, and a
+// column of places and tools at its right while nothing is typed.
+/// Start's width in logical px.
+pub(super) fn start_w() -> i32 { if crate::mac() { 500 } else { 560 } }
+/// One row of the list.
+pub(super) fn row_h() -> i32 { if crate::mac() { 36 } else { 40 } }
+/// Start's height below its app list.
+pub(super) fn foot() -> i32 { if crate::mac() { 72 } else { START_FOOT } }
+/// The caption over the list ("Recent", "All apps").
+pub(super) fn cap_h() -> i32 { if crate::mac() && QUERY.with_borrow(|q| q.is_empty()) { CAP_H } else { 0 } }
+const CAP_H: i32 = 26;
+/// Rows of the list the macOS style is as tall as, with nothing typed.
+const MAC_ROWS: i32 = 8;
+pub(super) const SIDE_W: i32 = 152; // the column of links, from its first pixel to Start's right edge
+pub(super) const LINK_H: i32 = 30;
+pub(super) const LINK_PAD: i32 = 8; // above the first link and under the last
+
+/// The links at the right of Start, as places in `START_LINKS`: the ones switched on, as many as Start is tall for.
+pub(super) fn links() -> Vec<usize> {
+    let mut v = i18n::style::start_links(i18n::style::glass_cfg().links);
+    v.truncate(((start_h() - fav_y() - fav_full() - foot() - LINK_PAD) / LINK_H).max(0) as usize);
+    v
+}
+/// The column is there in the macOS style while nothing is typed (results take the whole width) and Start is a list.
+pub(super) fn links_on() -> bool {
+    crate::mac() && i18n::style::glass_cfg().links != 0 && QUERY.with_borrow(|q| q.is_empty()) && !grid()
+}
+/// Where the app list ends at the right.
+fn list_right(w: i32) -> i32 { if links_on() { w - SIDE_W - 8 } else { w - 12 } }
+
+/// Opens a link of the column.
+pub(super) unsafe fn link_go(i: usize) {
+    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath}};
+    let Some(&(_, _, _, to)) = i18n::style::START_LINKS.get(i) else { return };
+    match to {
+        "!term" => {
+            let wt = std::env::var_os("LOCALAPPDATA").map(|b| PathBuf::from(b).join(r"Microsoft\WindowsApps\wt.exe")).filter(|p| p.is_file());
+            open(&wide(if wt.is_some() { "wt.exe" } else { "powershell.exe" }));
+        }
+        "!run" => crate::run_box(),
+        _ => match to.strip_prefix("folder:") {
+            // the user's own folder, wherever it was moved to: as a path, so the file manager in use opens it
+            Some(name) => {
+                let id = match name { "Downloads" => FOLDERID_Downloads, "Documents" => FOLDERID_Documents, "Pictures" => FOLDERID_Pictures, "Music" => FOLDERID_Music, _ => FOLDERID_Videos };
+                if let Ok(p) = SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None) {
+                    let path = p.to_string().unwrap_or_default();
+                    CoTaskMemFree(Some(p.0 as *const _));
+                    open(&wide(&path));
+                }
+            }
+            None => open(&wide(to)),
+        },
+    }
+}
+
+/// Where the recent apps are in Start's list: `n` rows from row `at` on, the first `new` of them newly installed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Seg {
+    pub(super) at: usize,
+    pub(super) n: usize,
+    pub(super) new: usize,
+}
+
+/// Which apps open Start's list: the ones installed in the last two weeks and not opened yet, newest first, then the
+/// last used. The new ones take at most half of `n` (rounded up), and more when too few were used to fill the rest.
+/// Of the shortcuts one installer made in a run (a suite of twenty tools, each within two minutes of the one before)
+/// two stand for all.
+/// `apps`: (index, installed, last used, launches), times in unix seconds, 0 = unknown. Returns the indices and how
+/// many of them are new.
+pub(super) fn pick_recent(apps: &[(usize, u64, u64, u32)], now: u64, n: usize) -> (Vec<usize>, usize) {
+    const FRESH: u64 = 14 * 24 * 3600;
+    let mut new: Vec<_> = apps.iter().filter(|a| a.1 > 0 && now.saturating_sub(a.1) < FRESH && a.2 == 0 && a.3 == 0).collect();
+    new.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let (mut last, mut same) = (u64::MAX, 0);
+    new.retain(|a| {
+        if last.saturating_sub(a.1) > 120 {
+            same = 0;
+        }
+        (last, same) = (a.1, same + 1);
+        same <= 2
+    });
+    let mut used: Vec<_> = apps.iter().filter(|a| a.2 > 0 || a.3 > 0).collect();
+    used.sort_by(|a, b| b.2.cmp(&a.2).then(b.3.cmp(&a.3)).then(a.0.cmp(&b.0)));
+    new.truncate(n.div_ceil(2).max(n.saturating_sub(used.len())));
+    used.truncate(n - new.len());
+    (new.iter().chain(&used).map(|a| a.0).collect(), new.len())
+}
+
+/// When each Start entry was installed, unix seconds, by its path: a shortcut by the day it was made, a store app by
+/// the day its data folder was. Read by load_apps.
+static BORN: Mutex<Option<std::collections::HashMap<String, u64>>> = Mutex::new(None);
+
+fn born_of(path: &str) -> u64 {
+    let file = if let Some(id) = path.strip_prefix(r"shell:AppsFolder\") {
+        let (Some((family, _)), Some(base)) = (id.split_once('!'), std::env::var_os("LOCALAPPDATA")) else { return 0 };
+        PathBuf::from(base).join("Packages").join(family)
+    } else if path.to_lowercase().ends_with(".lnk") {
+        PathBuf::from(path)
+    } else {
+        return 0;
+    };
+    std::fs::metadata(file).and_then(|m| m.created()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
+}
+/// Rows of favourites: one, and more when more apps are pinned than a row holds.
+fn fav_rows() -> i32 { favorites().len().div_ceil(FAV_N).clamp(1, FAV_ROWS) as i32 }
+pub(super) const FAV_H: i32 = 104; // the first row, with the room for the hairline under the tiles
+pub(super) const FAV_ROW: i32 = 96; // every further row
+pub(super) const FAV_N: usize = 6; // tiles in a row
+const FAV_ROWS: usize = 4;
+pub(super) fn fav_on() -> bool {
+    QUERY.with_borrow(|q| q.is_empty()) && fav_show()
+}
+/// The favourites are part of this Start, whether a search hides them right now or not.
+fn fav_show() -> bool {
+    crate::mac() && i18n::style::glass_cfg().favorites && !favorites().is_empty()
+}
+/// Start's quick access in the macOS style: the apps pinned to Start, then the ones opened most. As many rows of
+/// six as the settings ask for (two unless changed); more pins than those hold open further rows, up to four
+/// (indices into APPS; folders are left out).
+pub(super) fn favorites() -> Vec<usize> {
+    // asked for on every layout and every pointer move: worked out a few times a second at most
+    thread_local! { static LAST: RefCell<(u64, usize, Vec<usize>)> = const { RefCell::new((0, 0, Vec::new())) }; }
+    let n = APPS.lock().unwrap().len();
+    let now = unsafe { now_ms() };
+    if let Some(v) = LAST.with_borrow(|l| (now.saturating_sub(l.0) < 400 && l.1 == n).then(|| l.2.clone())) {
+        return v;
+    }
+    let v = favorites_now();
+    LAST.set((now, n, v.clone()));
+    v
+}
+
+/// What a pinned file is called: a program by the name it goes by (its Start menu name, else what the file says of
+/// itself), anything else by its file name.
+fn pin_name(p: &str) -> String {
+    let stem = std::path::Path::new(p).file_stem().unwrap_or_default().to_string_lossy().to_string();
+    let plain: String = stem.chars().take(1).flat_map(char::to_uppercase).chain(stem.chars().skip(1)).collect();
+    if !p.to_lowercase().ends_with(".exe") {
+        return plain;
+    }
+    let exe = p.to_lowercase();
+    let known = unsafe { crate::mac::real_name(&exe, null_mut(), "") };
+    let known = if known.is_empty() { unsafe { crate::mac::app_name(&exe) } } else { known };
+    // a file that only says its own name as it is spelled on disk ("chatgpt") reads better with a capital
+    if known.is_empty() || known == stem { plain } else { known }
+}
+
+/// A pin that still leads somewhere: a store app, or a file that is there. A shortcut pinned from the dock is gone
+/// once it is unpinned there, and its tile would be a name without an icon that opens nothing.
+pub(super) fn pin_alive(p: &str) -> bool {
+    p.starts_with("shell:") || std::path::Path::new(p).exists()
+}
+
+fn favorites_now() -> Vec<usize> {
+    let pinned: Vec<String> = PINNED.lock().unwrap().iter().filter(|p| pin_alive(p)).cloned().collect();
+    // names first: looking one up reads the Start menu's name table, which is not to be held together with APPS
+    let named: Vec<(Vec<u16>, String)> = pinned.iter().map(|p| (wide(p), pin_name(p))).collect();
+    let mut apps = APPS.lock().unwrap();
+    // A pin is a Start menu shortcut or any program pinned from the dock ("Add to Start"), which the app list does
+    // not hold: those join it here, as they do in the list below. Left out, they never became tiles.
+    let mut v: Vec<usize> = named
+        .into_iter()
+        .map(|(w, name)| {
+            apps.iter().position(|a| a.path == w).unwrap_or_else(|| {
+                apps.push(AppEntry::new(name, w, false));
+                apps.len() - 1
+            })
+        })
+        .collect();
+    let stem = |a: &AppEntry| {
+        if a.is_store { a.lower.clone() } else { std::path::Path::new(&a.path_str).file_stem().unwrap_or_default().to_string_lossy().to_lowercase() }
+    };
+    let mut used: Vec<(u32, usize)> = apps
+        .iter()
+        .enumerate()
+        .filter(|(i, a)| i18n::style::glass_cfg().mostused && !a.is_group && !v.contains(i))
+        .map(|(i, a)| (crate::uses(&stem(a)), i))
+        .filter(|(n, _)| *n > 0)
+        .collect();
+    used.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let pins = v.len();
+    v.extend(used.into_iter().map(|(_, i)| i));
+    // one tile per app: a pin and a Start menu shortcut of the same name are the same app here
+    let mut seen: Vec<String> = vec![];
+    let (mut at, mut kept_pins) = (0, 0usize);
+    v.retain(|&i| {
+        let pin = at < pins;
+        at += 1;
+        let n = apps[i].lower.clone();
+        let keep = !seen.contains(&n) && { seen.push(n); true };
+        kept_pins += (keep && pin) as usize;
+        keep
+    });
+    // the rows the settings ask for, more when the pins need them; the most opened apps fill up what the pins leave.
+    // Never so many that the list under them has no room for three apps.
+    let room = (unsafe { pop_room() } as f32 / SCALE.get()) as i32;
+    let fit = ((room - fav_y() - FAV_H - CAP_H - row_h() * 3 - foot()) / FAV_ROW + 1).max(1) as usize;
+    let want = (i18n::style::glass_cfg().rows as usize).max(kept_pins.div_ceil(FAV_N));
+    v.truncate(want.clamp(1, FAV_ROWS.min(fit)) * FAV_N);
+    v
+}
 
 /// Start's height in logical px: 640, less when that does not fit next to the bar. On 1600x1200 at 175 % (or a bigger
 /// scale) the panel began above the top of the screen and the search field was gone (#474). Never under three rows.
 pub(super) fn start_h() -> i32 {
     let room = (unsafe { pop_room() } as f32 / SCALE.get()) as i32;
-    room.min(640).max(list_y() + 40 * 3 + START_FOOT)
+    if crate::mac() {
+        // as tall as its favourites and eight rows under their caption need (ten links fit beside those); the same
+        // while a search is typed
+        let top = fav_y() + fav_full();
+        return room.min(top + CAP_H + MAC_ROWS * row_h() + foot()).max(top + CAP_H + row_h() * 3 + foot());
+    }
+    room.min(640 + fav_h()).max(list_y() + 40 * 3 + START_FOOT)
 }
 
 /// App rows that fit in Start; in the grid, the tiles that fit.
 pub(super) fn start_rows() -> usize {
     if grid() {
-        return GRID_COLS * ((start_h() - list_y() - START_FOOT) / GRID_H).max(1) as usize;
+        return GRID_COLS * ((start_h() - list_y() - foot()) / GRID_H).max(1) as usize;
     }
     rows_in(start_h(), list_y())
 }
@@ -57,7 +276,7 @@ pub(super) fn app_rect(w: i32, i: usize) -> RECT {
         let (c, row, cw) = ((i % GRID_COLS) as i32, (i / GRID_COLS) as i32, (w - 24) / GRID_COLS as i32);
         return r(12 + c * cw, list_y() + row * GRID_H, 12 + (c + 1) * cw, list_y() + (row + 1) * GRID_H);
     }
-    r(12, list_y() + 40 * i as i32, w - 12, list_y() + 40 * (i as i32 + 1))
+    r(12, list_y() + row_h() * i as i32, list_right(w), list_y() + row_h() * (i as i32 + 1))
 }
 
 /// The furthest Start can scroll: whole rows of tiles in the grid.
@@ -67,7 +286,7 @@ pub(super) fn scroll_max() -> usize {
 }
 
 pub(super) fn rows_in(h: i32, top: i32) -> usize {
-    ((h - top - START_FOOT) / 40).clamp(0, ROWS as i32) as usize
+    ((h - top - foot()) / row_h()).clamp(0, ROWS as i32) as usize
 }
 
 // Search results include folders and documents. The last four bytes may start inside a UTF-8 character.
@@ -100,9 +319,29 @@ pub fn load_apps() {
             walk(&PathBuf::from(b).join(sub), 0, &mut v);
         }
     }
+    // what each app is called, for the dock: a shortcut's name by the exe it starts (one without arguments first, then
+    // the shorter name), a store app's by its app id
+    let folder = apps_folder();
+    {
+        let mut guard = LNK_SEEN.lock().unwrap();
+        let seen = guard.get_or_insert_with(Default::default);
+        let mut exes = std::collections::HashMap::<String, (bool, String)>::new();
+        for AppEntry { name, path, .. } in &v {
+            let (target, args) = seen.entry(path.clone()).or_insert_with(|| unsafe { (lnk_target(path), !lnk_args(path).is_empty()) }).clone();
+            if !target.ends_with(".exe") {
+                continue;
+            }
+            let better = exes.get(&target).is_none_or(|old| (args, name.len()) < (old.0, old.1.len()));
+            if better {
+                exes.insert(target, (args, name.clone()));
+            }
+        }
+        let ids = folder.iter().map(|(name, id)| (id.to_lowercase(), name.clone())).collect();
+        *APP_NAMES.lock().unwrap() = Some((exes.into_iter().map(|(k, v)| (k, v.1)).collect(), ids));
+    }
     // Store apps (Settings, Calculator, Terminal, Photos...) have no .lnk: the shell's Apps folder lists them
     let have: HashSet<String> = v.iter().map(|a| a.lower.clone()).collect();
-    for (name, id) in apps_folder() {
+    for (name, id) in folder {
         let ok = id.contains('!') || has_exe_suffix(&id) || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
         if ok {
             let entry = AppEntry::new(name, wide(&format!(r"shell:AppsFolder\{id}")), false);
@@ -138,6 +377,8 @@ pub fn load_apps() {
     // scrolling caught blank rows).
     let px = icon_px().max(16);
     let warm: Vec<Vec<u16>> = v.iter().filter(|a| !a.is_group).map(|a| a.path.clone()).collect();
+    let born = v.iter().filter(|a| !a.is_group).map(|a| (a.path_str.clone(), born_of(&a.path_str))).filter(|b| b.1 > 0).collect();
+    *BORN.lock().unwrap() = Some(born);
     *APPS.lock().unwrap() = v;
     APPS_GEN.fetch_add(1, Release);
     LAST_APPS_LOAD.store(unsafe { now_ms() }, Relaxed);
@@ -378,11 +619,34 @@ pub(super) fn find_loose_exes(hw: HWND) {
 }
 
 pub(super) fn filtered() -> Vec<usize> {
-    let key = (QUERY_GEN.get(), APPS_GEN.load(Acquire), PINNED_GEN.get(), OPEN_GROUP_GEN.get());
-    if let Some(cached) = FILTER_CACHE.with_borrow(|c| c.as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone())) {
+    let (all, seg) = filtered_all();
+    if !(crate::mac() && i18n::style::glass_cfg().favorites) || !QUERY.with_borrow(|q| q.is_empty()) {
+        SEG.set(seg);
+        return all;
+    }
+    // the macOS style shows the favourites as tiles over the list: the list does not repeat them
+    let fav = favorites();
+    let a = APPS.lock().unwrap();
+    let names: Vec<&str> = fav.iter().filter_map(|&i| a.get(i).map(|x| x.lower.as_str())).collect();
+    let keep: Vec<bool> = all.iter().map(|&i| a.get(i).is_none_or(|x| !names.contains(&x.lower.as_str()))).collect();
+    // the recent apps move up by the rows that went from before them, and lose the ones that went from among them
+    let kept = |from: usize, to: usize| keep[from.min(keep.len())..to.min(keep.len())].iter().filter(|k| **k).count();
+    SEG.set(Seg { at: kept(0, seg.at), n: kept(seg.at, seg.at + seg.n), new: kept(seg.at, seg.at + seg.new) });
+    all.into_iter().zip(keep).filter(|k| k.1).map(|k| k.0).collect()
+}
+
+/// The list as WinRust shows it: what matches the typed text, or the pinned apps and then the rest.
+fn filtered_all() -> (Vec<usize>, Seg) {
+    let cfg = i18n::style::glass_cfg();
+    let recent = if crate::mac() { cfg.recent as usize } else { 0 };
+    let key = (QUERY_GEN.get(), APPS_GEN.load(Acquire), PINNED_GEN.get(), OPEN_GROUP_GEN.get(), crate::RECENT_GEN.load(Relaxed) << 8 | (recent as u64) << 1 | cfg.favorites as u64);
+    if let Some(cached) = FILTER_CACHE.with_borrow(|c| c.as_ref().filter(|(k, ..)| *k == key).map(|(_, v, seg)| (v.clone(), *seg))) {
         return cached;
     }
     let q = QUERY.with_borrow(|q| q.to_lowercase());
+    // the tiles over the list are not recent apps a second time (asked for before APPS is held: it takes it too)
+    let tiles = if recent > 0 && q.is_empty() && cfg.favorites { favorites() } else { vec![] };
+    let mut seg = Seg { at: 0, n: 0, new: 0 };
     let mut apps = APPS.lock().unwrap();
     let res: Vec<usize> = if q.is_empty() {
         let pinned = PINNED.lock().unwrap();
@@ -390,17 +654,35 @@ pub(super) fn filtered() -> Vec<usize> {
         // rest, so one pinned app does not hide all the others (#273)
         let v: Vec<usize> = pinned
             .iter()
+            .filter(|p| !crate::mac() || pin_alive(p))
             .map(|p| {
                 let w = wide(p);
                 apps.iter().position(|a| a.path == w).unwrap_or_else(|| {
-                    let stem = std::path::Path::new(p).file_stem().unwrap_or_default().to_string_lossy().to_string();
-                    let name: String = stem.chars().take(1).flat_map(char::to_uppercase).chain(stem.chars().skip(1)).collect();
-                    apps.push(AppEntry::new(name, w, false));
+                    apps.push(AppEntry::new(pin_name(p), w, false));
                     apps.len() - 1
                 })
             })
             .collect();
         let paths: Vec<String> = apps.iter().map(|a| a.path_str.clone()).collect();
+        let mut v = v;
+        if recent > 0 {
+            // the macOS style: the recent apps lead the list, after what is pinned
+            let taken: Vec<&str> = v.iter().chain(&tiles).filter_map(|&i| apps.get(i).map(|a| a.lower.as_str())).collect();
+            let born = BORN.lock().unwrap();
+            let known: Vec<(usize, u64, u64, u32)> = apps
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| !a.is_group && !taken.contains(&a.lower.as_str()))
+                .map(|(i, a)| {
+                    let name = if a.is_store { a.lower.clone() } else { std::path::Path::new(&a.path_str).file_stem().unwrap_or_default().to_string_lossy().to_lowercase() };
+                    (i, born.as_ref().and_then(|b| b.get(&a.path_str)).copied().unwrap_or(0), crate::last_used(&name), crate::uses(&name))
+                })
+                .collect();
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let (first, new) = pick_recent(&known, now, recent);
+            seg = Seg { at: v.len(), n: first.len(), new };
+            v.extend(first);
+        }
         grouped(&paths, v, &OPEN_GROUP.lock().unwrap())
     } else {
         // typed in the wrong layout: those matches come after the direct ones
@@ -432,6 +714,6 @@ pub(super) fn filtered() -> Vec<usize> {
         v.sort_unstable(); // best match, then most launched, then alphabetical (the list is sorted by name)
         v.into_iter().map(|x| x.2).collect()
     };
-    FILTER_CACHE.set(Some((key, res.clone())));
-    res
+    FILTER_CACHE.set(Some((key, res.clone(), seg)));
+    (res, seg)
 }

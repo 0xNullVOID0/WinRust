@@ -92,6 +92,17 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
     if n >= 0 {
         let k = &*(l as *const KBDLLHOOKSTRUCT);
         let down0 = w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize;
+        // the island shows Caps Lock and the volume the moment the key goes down (the keys do their work as ever)
+        if k.vkCode == VK_CAPITAL as u32 {
+            static HELD: AtomicBool = AtomicBool::new(false); // a held key repeats, but switches only once
+            if !down0 {
+                HELD.store(false, Relaxed);
+            } else if !HELD.swap(true, Relaxed) {
+                island::keys(1);
+            }
+        } else if down0 && [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE].iter().any(|&vk| k.vkCode == vk as u32) {
+            island::keys(0);
+        }
         // without explorer nobody handles the volume keys, and Surface's power + volume-up arrives as an injected Win+PrtSc
         // (the injected events are skipped below, so these two are taken before that check)
         if !EXPLORER_UP.load(Relaxed) {

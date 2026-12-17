@@ -18,17 +18,26 @@ pub(super) fn vert() -> bool {
     matches!(i18n::style::side(), i18n::style::Side::Left | i18n::style::Side::Right)
 }
 
-/// Whether the bottom-edge bar uses the floating layout (always for Dock; otherwise only when autohide and the option are on).
+/// Whether the bottom-edge bar uses the floating layout (always for Dock and the macOS style; otherwise only when autohide and the option are on).
 pub(super) fn floats(s: Style, side: i18n::style::Side, autohide: bool, enabled: bool) -> bool {
-    side == i18n::style::Side::Bottom && (s == Style::Dock || (autohide && enabled))
+    side == i18n::style::Side::Bottom && (matches!(s, Style::Dock | Style::Mac) || (autohide && enabled))
 }
 
 pub(super) fn floating_bar() -> bool {
-    style() != Style::Dock && floats(style(), i18n::style::side(), i18n::style::autohide(), i18n::style::floating())
+    !matches!(style(), Style::Dock | Style::Mac) && floats(style(), i18n::style::side(), i18n::style::autohide(), i18n::style::floating())
 }
 
+/// The floating dock (a pill in the middle of the bottom edge); the macOS style is a dock too.
 pub(super) fn dock() -> bool {
     floats(style(), i18n::style::side(), i18n::style::autohide(), i18n::style::floating())
+}
+/// The macOS style.
+pub(super) fn mac() -> bool {
+    style() == Style::Mac
+}
+/// The macOS dock: a glass shelf as wide as its icons, magnifying under the pointer.
+pub(super) fn mac_dock() -> bool {
+    mac() && dock()
 }
 
 /// Screen x of a side bar's current left edge, slid away by the show/hide animation.
@@ -53,13 +62,16 @@ pub(super) unsafe fn axis_len() -> i32 {
 
 /// Gap under the floating dock.
 pub(super) fn dock_gap() -> i32 {
-    if dock() { sc(8) } else { 0 }
+    if mac_dock() { sc(4) } else if dock() { sc(8) } else { 0 }
 }
 
 /// Screen x and width of the bar: the whole screen, the dock, or a centered bar sized to its contents.
 pub(super) unsafe fn bar_x_w() -> (i32, i32) {
     let cx = GetSystemMetrics(SM_CXSCREEN);
-    if dock() {
+    if mac_dock() {
+        let w = mac::width();
+        ((cx - w) / 2, w)
+    } else if dock() {
         let default_w = (cx * 3 / 5).max(sc(720));
         let w = fit::dock_width(cx, default_w, fit_content_w(), sc(720), sc(240));
         (fit::centered_x(cx, w), w)
@@ -126,10 +138,16 @@ pub(super) fn sc(v: i32) -> i32 {
 
 /// Taskbar symbols use the chosen size; slots and hit targets stay unchanged.
 pub(super) fn icon_sc(v: i32) -> i32 {
+    if mac_dock() {
+        return ((v as f32 * mac::side().1 * SCALE.get()).round() as i32).max(1); // the Oxid dock: by its height
+    }
     sc((v as f32 * i18n::style::icon_size() as f32 / 100.0).round() as i32).max(1)
 }
 
 pub(super) fn bar_h() -> i32 {
+    if mac_dock() {
+        return mac::bar_height();
+    }
     let d = [-6, 0, 8][i18n::style::bar_size() as usize % 3]; // small / normal / large
     if vert() { sc(60 + d) } else { sc(BAR_H + d) }
 }
@@ -142,6 +160,9 @@ pub(super) fn lang_slot() -> i32 {
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
 /// volume icon and the clock (and a click on empty space opened the battery panel).
 pub(super) fn sys_w() -> i32 {
+    if mac_dock() {
+        return unsafe { mac::status().0.w }; // the Oxid dock lays the group out by its symbols' ink
+    }
     sc(lang_slot() + SYS_WIFI + SYS_VOL + SYS_END + if BAT.get().0 >= 0 { SYS_BAT } else { 0 })
 }
 
@@ -158,8 +179,13 @@ pub(super) unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
 /// same air on both sides, so a narrow clock ("9:05") and a wide date sit the same in it.
 pub(super) fn clock_w() -> i32 {
     unsafe {
-        let [_, f_small, _, f_bold] = bar_fonts();
+        let [f_txt, f_small, _, f_bold] = bar_fonts();
         let dc = CreateCompatibleDC(null_mut());
+        if mac_dock() {
+            let w = text_size(dc, f_txt, &mac::clock_line()).0 + 2 * sc(10);
+            DeleteDC(dc);
+            return w;
+        }
         let (tm, dt) = clock_texts();
         let w = clock_cell_w(text_size(dc, f_bold, &tm).0, text_size(dc, f_small, &dt).0);
         DeleteDC(dc);

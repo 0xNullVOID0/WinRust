@@ -11,34 +11,7 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
     let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
     let (vol, muted) = VOL.get();
         let rs = rects(k);
-        let q = WIFI.get();
-        let ssid = NETS.with_borrow(|n| n.iter().find(|n| n.connected).map(|n| n.ssid.clone()));
-        let wsub = match (q >= 0, ssid) {
-            (true, Some(s)) => s,
-            (true, None) => t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線").into(),
-            _ if NETS.with_borrow(|n| n.is_empty()) => t!("Выключен", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉").into(),
-            _ => t!("Не подключено", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接", es: "No conectado", de: "Nicht verbunden", fr: "Non connecté", tr: "Bağlı değil", tw: "未連線").into(),
-        };
-        let QuickState { access: acc, saver: eco, night_light: night } = QUICK_CACHE.get();
-        let (bt, air) = (crate::quick::bluetooth(), crate::quick::airplane());
-        let onoff = |b: Option<bool>| match b {
-            Some(true) => t!("Вкл.", "On", ja: "オン", pt: "Ligado", zh: "开", es: "Activado", de: "Ein", fr: "Activé", tr: "Açık", tw: "開啟").to_string(),
-            Some(false) => t!("Выкл.", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉").to_string(),
-            None => t!("Нет", "None", ja: "なし", pt: "Nenhum", zh: "无", es: "Ninguno", de: "Keine", fr: "Aucun", tr: "Yok", tw: "無").to_string(),
-        };
-        let hot = crate::quick::hotspot();
-        let states = [q >= 0, bt == Some(true), air == Some(true), acc, eco, false, hot == Some(true), night == Some(true), false];
-        let tiles = [
-            ("\u{E701}", "Wi‑Fi".to_string(), wsub),
-            ("\u{E702}", t!("Bluetooth", "Bluetooth", ja: "Bluetooth", pt: "Bluetooth", zh: "蓝牙", tw: "藍牙").to_string(), onoff(bt)),
-            ("\u{E709}", t!("Авиарежим", "Airplane mode", ja: "機内モード", pt: "Modo avião", zh: "飞行模式", es: "Modo avión", de: "Flugzeugmodus", fr: "Mode avion", tr: "Uçak modu", tw: "飛航模式").to_string(), onoff(air)),
-            ("\u{E776}", t!("Спец. возможности", "Accessibility", ja: "アクセシビリティ", pt: "Acessibilidade", zh: "辅助功能", es: "Accesibilidad", de: "Barrierefreiheit", fr: "Accessibilité", tr: "Erişilebilirlik", tw: "協助工具").to_string(), onoff(Some(acc))),
-            ("\u{E945}", t!("Экономия энергии", "Energy saver", ja: "省エネ", pt: "Economia de energia", zh: "节能模式", es: "Modo ahorro", de: "Energiesparmodus", fr: "Économiseur d’énergie", tr: "Enerji tasarrufu", tw: "省電模式").to_string(), onoff(Some(eco))),
-            ("\u{E7F0}", t!("Субтитры", "Live captions", ja: "ライブ キャプション", pt: "Legendas ao vivo", zh: "实时字幕", es: "Subtítulos", de: "Live-Untertitel", fr: "Sous-titres en direct", tr: "Canlı altyazılar", tw: "即時字幕").to_string(), String::new()),
-            ("\u{E704}", t!("Точка доступа", "Mobile hotspot", ja: "モバイル ホットスポット", pt: "Hotspot móvel", zh: "移动热点", es: "Zona Wi-Fi", de: "Mobiler Hotspot", fr: "Point d’accès mobile", tr: "Mobil erişim noktası", tw: "行動熱點").to_string(), onoff(hot)),
-            ("\u{E708}", t!("Ночной свет", "Night light", ja: "夜間モード", pt: "Luz noturna", zh: "夜间模式", es: "Luz nocturna", de: "Nachtlicht", fr: "Éclairage nocturne", tr: "Gece ışığı", tw: "夜間光線", ko: "야간 모드").to_string(), onoff(night)),
-            ("\u{E7F4}", t!("Проецировать", "Project", ja: "表示", pt: "Projetar", zh: "投影", es: "Proyectar", de: "Projizieren", fr: "Projeter", tr: "Yansıt", tw: "投影").to_string(), String::new()),
-        ];
+        let (q, states, tiles) = tile_faces();
         let drawn = tiles_drawn();
         let lifted = TILE_GRAB.get().filter(|&g| dragging(g)).map(|g| g.0 as usize);
         // the dragged tile last, so it passes over the others
@@ -492,13 +465,26 @@ pub(super) unsafe fn paint_wifi(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
         }
 }
 
-pub(super) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_title: HFONT, f_gs: HFONT) {
+pub(super) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_title: HFONT, f_semi: HFONT, f_gs: HFONT) {
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
     let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
         // header: the app's icon on an accent-tinted tile, its name, and what is open
         MHEAD.with_borrow(|hd| {
-            if let Some((ic, glyph, title, sub)) = hd {
+            if let Some((ic, glyph, title, sub)) = hd.as_ref().filter(|_| crate::mac()) {
+                // the app's icon on the glass, its name and what is open; a hairline under them
+                if !ic.is_null() {
+                    crate::mac::draw_icon(dc, *ic, sc(14) as f32, sc(9) as f32, sc(32) as f32, 0.0);
+                } else {
+                    SelectObject(dc, f_glyph);
+                    text(dc, glyph, r(14, 9, 46, 41), pal().accent, DT_CENTER);
+                }
+                SelectObject(dc, f_semi);
+                text(dc, title, r(56, 8, w - 14, 27), pal().text, DT_LEFT);
+                SelectObject(dc, f_small);
+                text(dc, sub, r(56, 26, w - 14, 43), pal().dim, DT_LEFT);
+                fill(dc, r(12, mhead_h() + 4, w - 12, mhead_h() + 5), crate::mac::hair(), 0);
+            } else if let Some((ic, glyph, title, sub)) = hd {
                 let tile = r(14, 12, 48, 46);
                 fill(dc, tile, mix(pal().bg, pal().accent, 0.16), sc(10));
                 if !ic.is_null() {
@@ -511,12 +497,15 @@ pub(super) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
                 text(dc, title, r(60, 10, w - 14, 32), pal().text, DT_LEFT);
                 SelectObject(dc, f_small);
                 text(dc, sub, r(60, 30, w - 14, 48), pal().dim, DT_LEFT);
-                fill(dc, r(12, MHEAD_H + 4, w - 12, MHEAD_H + 5), pal().line, 0);
+                fill(dc, r(12, mhead_h() + 4, w - 12, mhead_h() + 5), pal().line, 0);
             }
         });
         let rs = rects(k);
+        if crate::mac() {
+            mac_menu_rows(dc, &rs, &hot, [f_txt, f_small, f_gs]);
+        }
         MITEMS.with_borrow(|items| {
-            for (rc, a) in rs.iter() {
+            for (rc, a) in rs.iter().filter(|_| !crate::mac()) {
                 let Act::Menu(i) = *a else { continue };
                 let it = &items[i as usize];
                 if it.sep {
@@ -673,7 +662,7 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                     let armed = CONFIRM.get() == p as i32;
                     glow(dc, rc.top * 4096 + rc.left + 1_000_000, armed || hot(*a), *rc, pal().bg, if armed { BAD } else { pal().hover }, sc(8));
                     SelectObject(dc, f_glyph);
-                    text(dc, ["\u{E72E}", "\u{E708}", "\u{E777}", "\u{E7E8}"][p as usize], *rc, pal().text, DT_CENTER);
+                    text(dc, power_face(p).0, *rc, pal().text, DT_CENTER);
                 }
                 _ => {}
             }
@@ -693,5 +682,5 @@ pub(super) unsafe fn paint_start(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
             _ if !note.is_empty() => note,
             _ => std::env::var("USERNAME").unwrap_or_default(),
         } };
-        text(dc, &hint, r(24, h - 52, w - 200, h - 12), pal().dim, DT_LEFT);
+        text(dc, &hint, r(24, h - 52, w - 16 - 44 * power_order().len() as i32 - 8, h - 12), pal().dim, DT_LEFT);
 }

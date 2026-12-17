@@ -9,6 +9,7 @@ WinRust is stronger because of the time, ideas, code, testing, and feedback shar
 | [@AeNzs](https://github.com/AeNzs) | #463, #465 |
 | [@anasssssssss1](https://github.com/anasssssssss1) | #19 phones and portable devices in rust-explorer, Eject from the left pane |
 | [@BaramoK](https://github.com/BaramoK) | #459 |
+| [@bloodyhill](https://github.com/bloodyhill) | Original creator of Oxid, the Liquid Glass dock and settings app |
 | [@chengzhi-c](https://github.com/chengzhi-c) | #366 |
 | [@cute-johnny](https://github.com/cute-johnny) | #181 the Start button in the far left corner |
 | [@ErrrChill](https://github.com/ErrrChill) | #203 Chrome "Show in folder" opens at once, #242 Store apps open after Explorer exits |
