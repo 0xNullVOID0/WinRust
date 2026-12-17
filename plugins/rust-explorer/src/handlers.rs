@@ -358,9 +358,9 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                     }
                     if let Some((at, for_name, typed)) = RETRY.with_borrow_mut(|r| r.take()) {
                         if idx == Some(at) && orig.as_deref() == Some(for_name.as_str()) {
-                            // a refused rename reopening (#683): the typed text back in, selected to fix; posted so it lands after begin_rename's own selection
-                            SetWindowTextW(e, w(&typed).as_ptr());
-                            PostMessageW(e, EM_SETSEL, 0, -1);
+                            // a refused rename reopening (#683): the typed text back in, selected to fix; posted so it lands after begin_rename's own label and selection
+                            let full = Box::into_raw(Box::new((w(&typed), usize::MAX))); // usize::MAX: select it all
+                            PostMessageW(e, WM_LABEL_FULL, 0, full as isize);
                         }
                     }
                 }

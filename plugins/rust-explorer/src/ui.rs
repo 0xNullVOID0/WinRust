@@ -352,10 +352,6 @@ pub(crate) unsafe fn select_rename_stem(edit: HWND, is_dir: bool, name: &str) {
 
 /// Aligns and styles the native SysListView32 rename EDIT control to match list_draw's custom row layout.
 pub unsafe fn begin_rename(list: HWND, edit: HWND, item: usize, is_dir: bool, name: &str) {
-<<<<<<< HEAD
-    select_rename_stem(edit, is_dir, name);
-=======
->>>>>>> pr/742
     let (drives, thumbs) = ST.with(|c| c.try_borrow().map_or((false, true), |s| (this_pc(&s.dir) && !searching(), s.thumbs)));
     if thumbs && !drives {
         // the thumbnail view hands the list a shortened label: once the list has filled the box, put the whole name back
