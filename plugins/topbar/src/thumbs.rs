@@ -304,6 +304,11 @@ unsafe fn layout(pv: HWND, wins: Vec<HWND>, cx: i32) {
     InvalidateRect(pv, null(), 0);
 }
 
+/// The app button whose previews are open (NONE: none are).
+pub(crate) fn preview_of() -> i32 {
+    PV_BTN.get()
+}
+
 pub(crate) unsafe fn hide_preview() {
     let pv = PVWND.get();
     if pv.is_null() || IsWindowVisible(pv) == 0 {

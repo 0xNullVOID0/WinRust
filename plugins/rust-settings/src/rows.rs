@@ -276,6 +276,7 @@ pub(super) fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<V
         APPS_PAGE => Some(apps_rows(apps.get_or_insert_with(ext::programs))),
         WU_PAGE => Some(wu_rows()),
         MENU_PAGE => Some(menu_rows()),
+        SECURITY_PAGE => Some(security::rows()),
         _ => None,
     }
 }
@@ -309,6 +310,7 @@ pub(super) fn pages() -> Vec<Page> {
             ],
         },
         Page { title: t!("Меню правой кнопки", "Right-click menu", ja: "右クリック メニュー", pt: "Menu do botão direito", zh: "右键菜单", es: "Menú contextual", de: "Kontextmenü", fr: "Menu contextuel", tr: "Sağ tık menüsü", tw: "右鍵選單", ko: "마우스 오른쪽 버튼 메뉴").into(), rows: menu_rows() },
+        Page { title: t!("Безопасность", "Security", ja: "セキュリティ", pt: "Segurança", zh: "安全", es: "Seguridad", de: "Sicherheit", fr: "Sécurité", tr: "Güvenlik", tw: "安全性", ko: "보안").into(), rows: security::rows() },
         Page {
             title: t!("О системе", "About", ja: "バージョン情報", pt: "Sobre", zh: "关于", es: "Acerca de", de: "Info", fr: "À propos", tr: "Hakkında", tw: "關於", ko: "정보").into(),
             rows: vec![

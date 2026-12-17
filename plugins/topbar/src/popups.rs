@@ -289,19 +289,58 @@ pub(super) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
 }
 
 pub(super) unsafe fn tip_font() -> HFONT {
-    CreateFontW(-sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr())
+    CreateFontW(-sc(12), 0, 0, 0, if mac() { 500 } else { 400 }, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr())
 }
 
 pub(super) unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if shot::notice_on() {
+        // the notice of a screenshot: a click opens the picture for editing
+        match msg {
+            WM_MOUSEACTIVATE => return MA_NOACTIVATE as isize,
+            WM_SETCURSOR => {
+                SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+                return 1;
+            }
+            WM_LBUTTONUP => {
+                shot::notice_click(BAR.load(Relaxed) as HWND);
+                return 0;
+            }
+            _ => {}
+        }
+    }
     if msg != WM_PAINT {
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
     let mut ps: PAINTSTRUCT = zeroed();
-    let dc = BeginPaint(hwnd, &mut ps);
+    let wdc = BeginPaint(hwnd, &mut ps);
     let mut r: RECT = zeroed();
     GetClientRect(hwnd, &mut r);
-    fill(dc, r, pal().line, sc(8));
-    fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, sc(8));
+    if mac() {
+        // a label of glass over the dock (liquid.rs)
+        let (bmp, bits) = mac::dib(wdc, r.right, r.bottom);
+        let dc = CreateCompatibleDC(wdc);
+        let old = SelectObject(dc, bmp);
+        liquid::base(hwnd, bits, r.right, r.bottom, sc(9), liquid::Mat::Label, false);
+        let f = tip_font();
+        let of = SelectObject(dc, f);
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(dc, pal().text);
+        let mut tr = RECT { left: sc(8), top: sc(5), right: r.right - sc(8), bottom: r.bottom - sc(5) };
+        TIP.with_borrow(|s| DrawTextW(dc, wide(s).as_ptr(), -1, &mut tr, DT_CENTER | DT_NOPREFIX | DT_WORDBREAK));
+        SelectObject(dc, of);
+        DeleteObject(f);
+        liquid::present(hwnd, dc, bits, r.right, r.bottom);
+        SelectObject(dc, old);
+        DeleteObject(bmp);
+        DeleteDC(dc);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    let dc = wdc;
+    {
+        fill(dc, r, pal().line, sc(8));
+        fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, sc(8));
+    }
     let f = tip_font();
     let of = SelectObject(dc, f);
     SetBkMode(dc, TRANSPARENT as i32);
@@ -319,6 +358,7 @@ pub(super) unsafe fn tip_text(h: i32) -> String {
     match h {
         SEARCH => "Search".into(),
         TASKVIEW => t!("Представление задач", "Task View", ja: "タスク ビュー", pt: "Visão de Tarefas", es: "Vista de tareas", de: "Aufgabenansicht", fr: "Affichage des tâches", tr: "Görev Görünümü", tw: "工作檢視", ko: "작업 보기").into(),
+        BELL => t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知").into(),
         POW_R => t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启", es: "Reiniciar", de: "Neu starten", fr: "Redémarrer", tr: "Yeniden başlat", tw: "重新啟動").into(),
         POW_S => t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机", es: "Apagar", de: "Herunterfahren", fr: "Arrêter", tr: "Bilgisayarı kapat", tw: "關機").into(),
         KEYB => t!("Сенсорная клавиатура", "Touch keyboard", ja: "タッチ キーボード", pt: "Teclado virtual", zh: "触摸键盘", es: "Teclado táctil", de: "Touchtastatur", fr: "Clavier tactile", tr: "Dokunmatik klavye", tw: "觸控式鍵盤", ko: "터치 키보드").into(),
@@ -371,12 +411,28 @@ pub(super) fn vol_tip() -> String {
     }
 }
 
-/// Shows `s` in a small rounded popup above the bar, centered on screen x `cx`.
-pub(super) unsafe fn show_tip(s: String, cx: i32) {
-    let tw = TIPWND.get();
-    if s.is_empty() || tw.is_null() {
-        return;
+/// Where a readout's top goes while the dock is down: right above the notch, or above the screen's bottom edge when
+/// there is no notch either. None while the dock is up: the readout stands over its own symbol.
+pub(crate) fn tip_resting_y(dock_up: bool, notch_top: Option<i32>, screen_h: i32, h: i32, gap: i32) -> Option<i32> {
+    (!dock_up).then(|| notch_top.unwrap_or(screen_h) - h - gap)
+}
+
+/// Fullscreen / presentation states where raising a desktop-band TOPMOST tooltip would knock an exclusive-fullscreen game out (#723).
+unsafe fn tip_suppressed() -> bool {
+    if FULLSCREEN.load(Relaxed) {
+        return true;
     }
+    let bar = BAR.load(Relaxed) as HWND;
+    (!bar.is_null() && fullscreen_now(bar)) || quns_fullscreen()
+}
+
+/// Shows `s` in a small rounded popup above the bar, centered on screen x `cx`. Returns false when suppressed or empty.
+pub(super) unsafe fn show_tip(s: String, cx: i32) -> bool {
+    let tw = TIPWND.get();
+    if s.is_empty() || tw.is_null() || tip_suppressed() {
+        return false;
+    }
+    shot::forget_notice(); // whatever is said now takes a screenshot's notice's place
     let (dc, f) = (GetDC(tw), tip_font());
     let of = SelectObject(dc, f);
     let mut r = RECT { left: 0, top: 0, right: sc(280), bottom: 0 };
@@ -386,16 +442,31 @@ pub(super) unsafe fn show_tip(s: String, cx: i32) {
     ReleaseDC(tw, dc);
     let (w, h) = (r.right + sc(16), r.bottom + sc(10));
     TIP.set(s);
-    SetWindowRgn(tw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(8), rr(8)), 1);
+    if mac() {
+        SetWindowRgn(tw, null_mut(), 1);
+    } else {
+        SetWindowRgn(tw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(8), rr(8)), 1);
+    }
+    mac_glass(tw);
     if vert() {
         let y = (cx - h / 2).min(GetSystemMetrics(SM_CYSCREEN) - h - sc(4)).max(sc(4));
         SetWindowPos(tw, HWND_TOPMOST, side_x(w), y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(tw, null(), 1);
-        return;
+        return true;
+    }
+    // The dock is down (over an app that fills the screen, or a film): a readout over where its symbol would be hangs
+    // in mid-air. It keeps to what is on screen then: the notch, or the screen's edge.
+    let bar = BAR.load(Relaxed) as HWND;
+    let up = !mac_dock() || (IsWindowVisible(bar) != 0 && BAR_P.get() > 0.0);
+    if let Some(y) = tip_resting_y(up, shelf::top(), GetSystemMetrics(SM_CYSCREEN), h, sc(6)) {
+        SetWindowPos(tw, HWND_TOPMOST, (GetSystemMetrics(SM_CXSCREEN) - w) / 2, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        InvalidateRect(tw, null(), 1);
+        return true;
     }
     let x = (cx - w / 2).min(GetSystemMetrics(SM_CXSCREEN) - w - sc(4)).max(sc(4));
     SetWindowPos(tw, HWND_TOPMOST, x, if at_top() { bar_h() - bar_off() + sc(6) } else { bar_top() + bar_off() - h - sc(6) }, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(tw, null(), 1);
+    true
 }
 
 /// The pointer is still about where the switcher found it: a hand resting on the mouse while typing Alt+Tab nudges it a
@@ -420,5 +491,12 @@ pub(super) unsafe fn clipped(c: &RECT) -> bool {
 
 pub(super) unsafe fn hide_tip(bar: HWND) {
     KillTimer(bar, 2);
-    ShowWindow(TIPWND.get(), SW_HIDE);
+    if shot::notice_on() {
+        return; // a screenshot's notice stays its time: the pointer may cross the dock on its way to it
+    }
+    KillTimer(bar, 6);
+    let tw = TIPWND.get();
+    if !tw.is_null() && IsWindowVisible(tw) != 0 {
+        ShowWindow(tw, SW_HIDE);
+    }
 }

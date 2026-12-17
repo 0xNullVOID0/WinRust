@@ -169,27 +169,7 @@ pub(super) unsafe fn app_menu(hwnd: HWND, h: i32) {
             Some(A::Color) => if let Some(c) = settings::ask_color(hwnd, mark_colors(|m| m.get(&exe).copied()).unwrap_or(pal().accent)) { set_mark_color(&exe, Some(c)) },
             Some(A::NoColor) => set_mark_color(&exe, None),
             Some(A::Close) => wins.iter().for_each(|&w| close_window(w)),
-            Some(A::Kill) => {
-                let mut pids: Vec<u32> = wins
-                    .iter()
-                    .map(|&w| {
-                        let mut pid = 0u32;
-                        GetWindowThreadProcessId(w, &mut pid);
-                        pid
-                    })
-                    .collect();
-                pids.sort_unstable();
-                pids.dedup(); // several windows of one app: one kill (and at most one UAC prompt), not one per window
-                for pid in pids {
-                    let p = OpenProcess(1, 0, pid); // PROCESS_TERMINATE; works on elevated apps when the bar itself runs elevated
-                    if p.is_null() || TerminateProcess(p, 1) == 0 {
-                        ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide("taskkill.exe").as_ptr(), wide(&format!("/F /T /PID {pid}")).as_ptr(), null(), SW_HIDE);
-                    }
-                    if !p.is_null() {
-                        CloseHandle(p);
-                    }
-                }
-            }
+            Some(A::Kill) => end_app(&wins, false),
             None => {}
         }
         InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);

@@ -145,6 +145,9 @@ pub(super) unsafe fn goto(hwnd: HWND, i: usize) {
             if i == APPS_PAGE {
                 a.apps = None; // read the programs again
             }
+            if i == SECURITY_PAGE {
+                security::forget();
+            }
         });
         match i {
             NET_PAGE => {
@@ -182,6 +185,11 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                     say(if ext::uninstall(&c) { tf!("Запущено удаление «{}»", "Uninstalling \"{}\"", ja: "「{}」をアンインストールしています", pt: "Desinstalando \"{}\"", zh: "正在卸载“{}”", es: "Desinstalando «{}»", de: "„{}“ wird deinstalliert", fr: "Désinstallation de « {} »", tr: "\"{}\" kaldırılıyor", tw: "正在解除安裝「{}」", label) } else { tf!("Не удалось запустить удаление «{}»", "Could not start uninstalling \"{}\"", ja: "「{}」のアンインストールを開始できませんでした", pt: "Não foi possível iniciar a desinstalação de \"{}\"", zh: "无法开始卸载“{}”", es: "No se pudo iniciar la desinstalación de «{}»", de: "Deinstallation von „{}“ konnte nicht gestartet werden", fr: "Impossible de démarrer la désinstallation de « {} »", tr: "\"{}\" kaldırma işlemi başlatılamadı", tw: "無法開始解除安裝「{}」", label) });
                 }
             }
+            Cmd::Restore(path) => {
+                if once_more(label) {
+                    security::restore(path);
+                }
+            }
             Cmd::BtUnpair(id) => {
                 if once_more(label) {
                     bt::unpair(id, ping);
@@ -210,6 +218,16 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         if sys::pick_wallpaper(hwnd).is_ok() {
                             say(t!("Обои изменены", "Wallpaper changed", ja: "壁紙を変更しました", pt: "Plano de fundo alterado", es: "Fondo de pantalla cambiado", de: "Hintergrundbild geändert", fr: "Fond d’écran modifié", tr: "Duvar kâğıdı değiştirildi", tw: "桌布已變更").into());
                         }
+                    }
+                    Cmd::Defender(args) => security::defender(args.iter().map(|a| a.to_string()).collect()),
+                    Cmd::ScanFolder => {
+                        if let Some(folder) = sys::pick_folder(hwnd) {
+                            security::defender(["-Scan", "-ScanType", "3", "-File"].iter().map(|a| a.to_string()).chain([folder]).collect());
+                        }
+                    }
+                    Cmd::Protection => {
+                        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+                        ShellExecuteW(hwnd, wide("open").as_ptr(), wide("windowsdefender://threatsettings").as_ptr(), null(), null(), SW_SHOWNORMAL);
                     }
                     Cmd::DefaultApps => {
                         use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -247,7 +265,7 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         ping();
                     }
                     Cmd::PickUpdate(id) => wu::pick(&id),
-                    Cmd::Uninstall(_) | Cmd::BtUnpair(_) => {}
+                    Cmd::Uninstall(_) | Cmd::BtUnpair(_) | Cmd::Restore(_) => {}
                 }
             }
         }

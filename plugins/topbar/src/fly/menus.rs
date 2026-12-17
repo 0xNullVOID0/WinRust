@@ -37,9 +37,28 @@ pub(super) fn more(tile: u8) -> Option<Act> {
     }
 }
 
+/// Start's power buttons, left to right: lock, sleep, hibernate (where the PC can), restart, shut down.
+pub(super) fn power_order() -> &'static [u8] {
+    static HIB: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *HIB.get_or_init(winrust_common::power::can_hibernate) { &[0, 1, 4, 2, 3] } else { &[0, 1, 2, 3] }
+}
+
+/// A power button's icon and what it is called.
+pub(super) fn power_face(p: u8) -> (&'static str, &'static str) {
+    match p {
+        0 => ("\u{E72E}", t!("Заблокировать", "Lock", ja: "ロック", pt: "Bloquear", zh: "锁定")),
+        1 => ("\u{E708}", t!("Сон", "Sleep", ja: "スリープ", pt: "Suspender", zh: "睡眠")),
+        2 => ("\u{E777}", t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启")),
+        3 => ("\u{E7E8}", t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机")),
+        // Segoe Fluent's half-drawn power ring; the older icon font has no such glyph, so a clock there
+        _ => (if winrust_common::style::icon_face() == "Segoe Fluent Icons" { "\u{F83D}" } else { "\u{E823}" }, t!("Гибернация", "Hibernate", ja: "休止状態", pt: "Hibernar", zh: "休眠")),
+    }
+}
+
 /// Menu flyout above the bar, centered on screen x `cx`. `pick` gets the index of the chosen item (not called on cancel).
 /// A right click while a menu is open replaces it.
 pub fn menu(cx: i32, head: Option<(HICON, &'static str, String, String)>, items: Vec<MItem>, pick: impl FnOnce(usize) + 'static) {
+    MENU_ADD.set((0, MENU_ADD.get().0));
     if is_open(Kind::Menu) {
         close_now();
     }
@@ -48,7 +67,7 @@ pub fn menu(cx: i32, head: Option<(HICON, &'static str, String, String)>, items:
     MPICK.set(Some(Box::new(pick)));
     MCLOSE.set(None);
     MKEYS.set((String::new(), Vec::new()));
-    MENU_X.set(if vert() { cx } else { cx - sc(MW) / 2 }); // along a side bar it holds the anchor y
+    MENU_X.set(if vert() { cx } else { cx - sc(mw()) / 2 }); // along a side bar it holds the anchor y
     toggle(Kind::Menu);
 }
 
@@ -76,12 +95,12 @@ pub fn menu_keys(keys: Vec<&'static str>) {
 
 /// (top, bottom) of each menu item in logical px, and the panel height.
 pub(super) fn menu_rows() -> (Vec<(i32, i32)>, i32) {
-    let mut y = if MHEAD.with_borrow(|h| h.is_some()) { MHEAD_H + 9 } else { 6 };
+    let mut y = if MHEAD.with_borrow(|h| h.is_some()) { mhead_h() + 9 } else { 6 };
     // a long menu on a small or scaled screen gets lower rows instead of running off it
     let row = MITEMS.with_borrow(|m| {
         let seps = m.iter().filter(|i| i.sep).count() as i32;
         let room = (unsafe { GetSystemMetrics(SM_CYSCREEN) } - bar_h() - sc(24)) * 100 / sc(100).max(1);
-        ((room - y - 6 - 9 * seps) / (m.len() as i32).max(1)).clamp(22, MROW)
+        ((room - y - 6 - 9 * seps) / (m.len() as i32).max(1)).clamp(22, mrow())
     });
     let rows = MITEMS.with_borrow(|m| {
         m.iter()
@@ -109,14 +128,26 @@ pub fn context_menu(x: i32) {
         MItem::new(t!("Настройки панели", "Bar settings", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置", es: "Configuración de la barra", de: "Leisteneinstellungen", fr: "Paramètres de la barre", tr: "Çubuk ayarları", tw: "工作列設定", ko: "작업 표시줄 설정")),
         MItem::new(t!("Закрыть панель", "Close the bar", ja: "バーを閉じる", pt: "Fechar a barra", zh: "关闭任务栏", es: "Cerrar la barra", de: "Leiste schließen", fr: "Fermer la barre", tr: "Çubuğu kapat", tw: "關閉工作列")).danger().sep(),
     ];
-    // one click steps the bar through 100 / 85 / 70 / 55 / 40 %, no need to open the settings
+    // What each row does, by its place: the numbers the match below knows (the last row closes the bar).
+    let mut ids: Vec<usize> = (0..items.len()).collect();
+    // Oxid's own settings (a program next to the bar), above the bar's
+    let glass = if crate::mac() { std::env::current_exe().ok().map(|p| p.with_file_name("oxid-settings.exe")).filter(|p| p.exists()) } else { None };
     let op = i18n::style::bar_opacity();
-    items.insert(6, MItem::new(tf!("Прозрачность панели: {} % (сменить)", "Bar opacity: {} % (next)", ja: "バーの不透明度: {} % (次へ)", pt: "Opacidade da barra: {} % (próxima)", zh: "任务栏不透明度：{} %（切换）", op)));
+    if !crate::mac() {
+        // one click steps the bar through 100 / 85 / 70 / 55 / 40 %, no need to open the settings (the glass has its own)
+        items.insert(items.len() - 1, MItem::new(tf!("Прозрачность панели: {} % (сменить)", "Bar opacity: {} % (next)", ja: "バーの不透明度: {} % (次へ)", pt: "Opacidade da barra: {} % (próxima)", zh: "任务栏不透明度：{} %（切换）", op)));
+        ids.insert(ids.len() - 1, 6);
+    }
+    if glass.is_some() {
+        items.insert(5, MItem::new(t!("Настройки Oxid", "Oxid settings", ja: "Oxid の設定", pt: "Configurações do Oxid", zh: "Oxid 设置")));
+        ids.insert(5, 50);
+    }
     if pu {
-        items.insert(7, MItem::new(t!("Удалить мусор Windows (необратимо)", "Remove Windows junk (irreversible)", ja: "Windows の不要なものを削除 (元に戻せません)", pt: "Remover lixo do Windows (irreversível)", zh: "删除 Windows 垃圾文件（不可恢复）", es: "Quitar la basura de Windows (irreversible)", de: "Windows-Ballast entfernen (nicht umkehrbar)", fr: "Supprimer les éléments superflus de Windows (irréversible)", tr: "Windows kalıntılarını sil (geri alınamaz)", tw: "清除 Windows 垃圾檔案（無法復原）")).danger());
+        items.insert(items.len() - 1, MItem::new(t!("Удалить мусор Windows (необратимо)", "Remove Windows junk (irreversible)", ja: "Windows の不要なものを削除 (元に戻せません)", pt: "Remover lixo do Windows (irreversível)", zh: "删除 Windows 垃圾文件（不可恢复）", es: "Quitar la basura de Windows (irreversible)", de: "Windows-Ballast entfernen (nicht umkehrbar)", fr: "Supprimer les éléments superflus de Windows (irréversible)", tr: "Windows kalıntılarını sil (geri alınamaz)", tw: "清除 Windows 垃圾檔案（無法復原）")).danger());
+        ids.insert(ids.len() - 1, 99);
     }
     menu(x, None, items, move |i| unsafe {
-        let i = if pu && i == 7 { 99 } else { i };
+        let i = ids.get(i).copied().unwrap_or(usize::MAX);
         match i {
             6 => {
                 let steps = [100u8, 85, 70, 55, 40];
@@ -130,6 +161,7 @@ pub fn context_menu(x: i32) {
             2 => open(&wide(&format!(r"{}\System32\taskmgr.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())))),
             3 => open_cleaner(),
             99 => crate::open_purge(),
+            50 => _ = glass.as_ref().map(|exe| Command::new(exe).spawn()),
             // Explorer's tray icon is gone with its taskbar; this is the dialog behind it (#303)
             4 => _ = Command::new("rundll32.exe").args(["shell32.dll,Control_RunDLL", "hotplug.dll"]).spawn(),
             5 => crate::bar_settings(),
@@ -140,7 +172,14 @@ pub fn context_menu(x: i32) {
 
 /// Right-click menu of a Start app: open, open as administrator, show the shortcut's folder.
 pub(super) unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
-    let Some(lnk) = filtered().get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).map(|a| a.path.clone())) else { return };
+    if let Some(&ai) = filtered().get(i) {
+        app_menu_of(hw, ai, x, y);
+    }
+}
+
+/// The same menu for the app `ai` of APPS: a row of the list, or a tile of the favourites over it (macOS style).
+pub(super) unsafe fn app_menu_of(hw: HWND, ai: usize, x: i32, y: i32) {
+    let Some(lnk) = APPS.lock().unwrap().get(ai).map(|a| a.path.clone()) else { return };
     let m = CreatePopupMenu();
     let path = wstr(&lnk);
     if path.starts_with(GROUP) {
@@ -165,7 +204,10 @@ pub(super) unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
     let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
     DestroyMenu(m);
     match cmd {
-        1 => _ = launch(i),
+        1 => {
+            run_act(Act::Fav(ai), zeroed(), 0); // opens it and closes Start
+            return;
+        }
         2 => {
             ShellExecuteW(null_mut(), wide("runas").as_ptr(), lnk.as_ptr(), null(), null(), SW_SHOWNORMAL);
         }
@@ -199,7 +241,8 @@ pub(super) fn output_items(devices: &[winrust_common::audio::Dev]) -> Vec<MItem>
     }).collect()
 }
 
-pub(super) unsafe fn output_menu() {
+/// The sound outputs to pick from. `back`: opened from the quick settings, which return once a device is picked.
+pub(crate) unsafe fn output_menu(back: bool) {
     use winrust_common::audio;
     let devices = audio::devices(false);
     if devices.is_empty() {
@@ -209,6 +252,7 @@ pub(super) unsafe fn output_menu() {
     }
     let mut pt: POINT = zeroed();
     GetCursorPos(&mut pt);
+    MENU_ADD.set((if devices.iter().any(|d| d.name.chars().count() > 26) { 80 } else { 0 }, 0));
     let head = (null_mut(), "\u{E767}", output_title().into(), String::new());
     // Keep the original IDs even if a headset disconnects while the menu is open.
     menu(if vert() { pt.y } else { pt.x }, Some(head), output_items(&devices), move |i| {
@@ -218,6 +262,8 @@ pub(super) unsafe fn output_menu() {
             let msg = t!("Не удалось сменить устройство вывода", "Could not switch audio output", ja: "音声出力を切り替えられませんでした", pt: "Não foi possível trocar a saída de áudio", zh: "切换音频输出失败，请检查设备连接");
             MessageBoxW(null_mut(), wide(msg).as_ptr(), wide(output_title()).as_ptr(), MB_OK | MB_ICONWARNING);
         }
-        toggle(Kind::Quick);
+        if back {
+            toggle(Kind::Quick);
+        }
     });
 }

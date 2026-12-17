@@ -59,6 +59,7 @@ use windows_sys::Win32::{
 
 type Rgb = (u8, u8, u8);
 // Colours of the WinRust style the topbar gear picks (normal, terminal, dock, tiling): the same palette as the bar.
+use winrust_common::content;
 use winrust_common::style::{pal, style, ui_face};
 fn cr(c: u32) -> Rgb {
     (c as u8, (c >> 8) as u8, (c >> 16) as u8)
@@ -274,6 +275,8 @@ unsafe fn show(h: HWND, run: bool) {
 }
 
 unsafe fn hide(h: HWND) {
+    QUERY_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst); // stops a content search nobody waits for
+    content::release(); // the cache is hundreds of MB: not kept while the card is hidden
     st(|s| s.ta = 0.0);
     start_anim(h);
 }
@@ -335,6 +338,9 @@ unsafe fn refresh(h: HWND) {
     let hw = h as isize;
     let mods = st(|s| s.mods.clone());
     let scripts: Vec<_> = st(|s| s.scripts.iter().map(|x| x.2.clone()).collect());
+    if q.trim_start().starts_with(content::PREFIX) {
+        return search_text(h, seq, q);
+    }
     std::thread::spawn(move || {
         // pinned matches lead ask()'s answer; they go above the calculator, command and mod rows too, so Enter opens them
         let mut found = ask(&q);
@@ -351,12 +357,42 @@ unsafe fn refresh(h: HWND) {
     });
 }
 
+/// `text:phrase`: reading files takes seconds, so the card says so at once and the files replace that row.
+unsafe fn search_text(h: HWND, seq: u64, q: String) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let hint = |title: &str| quick::row(title, r"text:phrase *.rs C:\folder", "\u{E721}", "");
+    let Some(query) = content::parse(&q) else {
+        return apply_results(h, vec![hint(winrust_common::t!("Введите текст для поиска в файлах", "Type the text to find inside files", ja: "ファイル内で探すテキストを入力", pt: "Digite o texto a procurar nos arquivos", zh: "输入要在文件中查找的文字", es: "Escribe el texto que buscar en los archivos", de: "Text eingeben, der in Dateien gesucht wird", fr: "Saisissez le texte à chercher dans les fichiers", tr: "Dosyaların içinde aranacak metni yazın", tw: "輸入要在檔案中尋找的文字", ko: "파일에서 찾을 텍스트를 입력하세요"))]);
+    };
+    apply_results(h, vec![hint(winrust_common::t!("Читаю файлы…", "Reading files…", ja: "ファイルを読み取り中…", pt: "Lendo arquivos…", zh: "正在读取文件…", es: "Leyendo archivos…", de: "Dateien werden gelesen…", fr: "Lecture des fichiers…", tr: "Dosyalar okunuyor…", tw: "正在讀取檔案…", ko: "파일을 읽는 중…"))]);
+    let hw = h as isize;
+    std::thread::spawn(move || {
+        let post = |res: Vec<String>| {
+            if QUERY_SEQ.load(SeqCst) == seq {
+                *ANSWER.lock().unwrap() = Some((seq, res));
+                unsafe { PostMessageW(hw as HWND, WM_RESULTS, 0, 0) };
+            }
+        };
+        // matches appear as they are found: a first search over cold files can take minutes
+        let res = match content::search(&query, || QUERY_SEQ.load(SeqCst) == seq, |sofar| post(sofar.to_vec())) {
+            Some(found) if !found.is_empty() => found,
+            Some(_) => vec![hint(winrust_common::t!("Ничего не найдено", "Nothing found", ja: "見つかりません", pt: "Nada encontrado", zh: "未找到任何内容", es: "No se encontró nada", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Hiçbir şey bulunamadı", tw: "找不到任何內容", ko: "결과 없음"))],
+            None => vec![hint(winrust_common::t!("Служба поиска не отвечает", "The search service does not answer", ja: "検索サービスが応答しません", pt: "O serviço de busca não responde", zh: "搜索服务无响应", es: "El servicio de búsqueda no responde", de: "Der Suchdienst antwortet nicht", fr: "Le service de recherche ne répond pas", tr: "Arama hizmeti yanıt vermiyor", tw: "搜尋服務沒有回應", ko: "검색 서비스가 응답하지 않습니다"))],
+        };
+        post(res);
+    });
+}
+
 unsafe fn apply_results(h: HWND, res: Vec<String>) {
     st(|s| {
+        // a content search adds rows under the old ones: the selection must not jump back
+        let grown = !s.results.is_empty() && res.starts_with(&s.results);
         s.results = res;
         s.recent = false;
-        s.menu = None;
-        (s.top, s.sel, s.sel_f) = (0, 0, 0.0);
+        if !grown {
+            s.menu = None;
+            (s.top, s.sel, s.sel_f) = (0, 0, 0.0);
+        }
         s.th = target_height(s);
     });
     start_anim(h);
@@ -2130,6 +2166,9 @@ fn search_host_guard() {
 }
 
 fn main() {
+    if winrust_common::extract::serve_filter() {
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--check") {
         std::process::exit(mods_rt::check_cli(&std::env::args().nth(2).unwrap_or_default()));
     }

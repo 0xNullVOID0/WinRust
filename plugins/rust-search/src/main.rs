@@ -1,5 +1,6 @@
 // rs [-d X] <term>...   search file names on an NTFS volume (reads the MFT; needs an admin shell).
 // rs [-d X] --serve     keep the index in memory, follow the USN journal, answer queries over a named pipe.
+// `rs text:<phrase> [*.ext] [C:\folder]` searches inside files (needs the server).
 // With a server running, `rs <term>` answers in milliseconds; without one it scans the volume itself.
 // rs --install / --uninstall   (admin) run the server at every boot as a SYSTEM scheduled task.
 use std::{
@@ -16,6 +17,7 @@ use std::{
 };
 mod common;
 use common::*;
+use winrust_common::content::{self, LIST};
 use winrust_common::search::{Exclude, REQUEST_MAX, ask_excluding, excludes, parse_excludes};
 use windows_sys::Win32::{
     Foundation::*,
@@ -510,6 +512,23 @@ fn render(idx: &Index, drive: char, terms: &[String], rules: &[Exclude]) -> Stri
     out
 }
 
+/// The reply to a content search's request `\u{2}folder\u{2}ext,ext`: every file under the folder with one of those
+/// extensions. Names only: the client reads them with its own rights.
+fn list_files(idx: &Index, drive: char, request: &str, rules: &[Exclude]) -> String {
+    let (folder, exts) = request.split_once(LIST).unwrap_or((request, ""));
+    let folder = format!("{}\\", folder.trim_end_matches('\\').to_lowercase());
+    let exts: Vec<&str> = exts.split(',').collect();
+    let paths = idx.par_filter_map(|rec, n| {
+        let (_, ext) = n.rsplit_once('.')?;
+        if !exts.iter().any(|e| ext.eq_ignore_ascii_case(e)) || excluded(idx, drive, rec, rules) {
+            return None;
+        }
+        let p = full_path(idx, drive, rec);
+        p.to_lowercase().starts_with(&folder).then_some(p)
+    });
+    format!("{LIST}ok\n{}", paths.join("\n"))
+}
+
 /// Pipe security: only SYSTEM, Administrators and `allow` (a user SID) get access. None = Windows' default for a pipe
 /// (full control for SYSTEM, Administrators and the owner; others may read but cannot send a query).
 fn pipe_security(allow: Option<&str>) -> Result<Option<SECURITY_ATTRIBUTES>, String> {
@@ -564,10 +583,14 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
                 // the typed text, then the client's exclusions, one per line (common/src/search.rs, request)
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let (q, rest) = req.split_once('\n').unwrap_or((&req, ""));
-                let terms = split_terms(q);
+                let list = q.strip_prefix(LIST);
+                let terms = if list.is_some() { vec![] } else { split_terms(q) };
                 let rules: Vec<Exclude> = parse_excludes(rest).into_iter().filter(|r| r.drive.is_none_or(|d| d == drive)).collect();
-                if !terms.is_empty() {
-                    let out = render(&idx.lock().unwrap().idx, drive, &terms, &rules);
+                let out = match list {
+                    Some(l) => Some(list_files(&idx.lock().unwrap().idx, drive, l, &rules)),
+                    None => (!terms.is_empty()).then(|| render(&idx.lock().unwrap().idx, drive, &terms, &rules)),
+                };
+                if let Some(out) = out {
                     let _ = f.write_all(out.as_bytes());
                     let _ = f.sync_all(); // FlushFileBuffers: wait until the client has read the reply
                 }
@@ -695,6 +718,9 @@ fn serve_log(drive: char) {
 }
 
 fn main() {
+    if winrust_common::extract::serve_filter() {
+        return;
+    }
     let mut args: Vec<String> = env::args().skip(1).collect();
     let (mut drive, mut explicit) = ('C', None);
     if args.first().map(|a| a == "-d").unwrap_or(false) && args.len() >= 2 {
@@ -721,6 +747,16 @@ fn main() {
         return;
     }
     let q = args.join(" ");
+    if let Some(query) = content::parse(&q) {
+        match content::search(&query, || true, |_| ()) {
+            Some(paths) => paths.iter().for_each(|p| println!("{p}")),
+            None => {
+                eprintln!("searching inside files needs the running rust-search service (update it if it is old)");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let terms = split_terms(&q);
     if terms.is_empty() {
         eprintln!("usage: rs [-d X] <term>...   |   rs [-d X] --serve");
@@ -922,6 +958,13 @@ mod tests {
         idx.insert(21, 0, "tooling.exe"); // longer name and path than tool.txt, must still be first
         let (p, _) = query(&idx, 'C', &["tool".into()], &[]);
         assert_eq!(p[0], "C:\\tooling.exe");
+    }
+
+    #[test]
+    fn content_search_lists_files_under_the_folder_by_extension() {
+        let out = list_files(&sample(), 'C', "c:\\users\u{2}txt", &[]);
+        assert_eq!(out, "\u{2}ok\nC:\\Users\\Docs\\Report Final.TXT");
+        assert_eq!(list_files(&sample(), 'C', "C:\\WinSxS\u{2}txt", &[]), "\u{2}ok\n");
     }
 
     #[test]

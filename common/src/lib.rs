@@ -25,6 +25,8 @@ pub mod place;
 pub mod power;
 pub mod proc;
 pub mod reg;
+pub mod content;
+pub mod extract;
 pub mod search;
 pub mod settings;
 pub mod style;

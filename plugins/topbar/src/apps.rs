@@ -178,6 +178,9 @@ pub(super) unsafe fn msix_exe_icon(exe: &str) -> HICON {
 /// Size app icons are drawn at. Icons are loaded at exactly this size:
 /// a 32 px icon stretched by DrawIconEx comes out jagged.
 pub(super) fn icon_px() -> i32 {
+    if mac_dock() {
+        return mac::icon_load_px();
+    }
     // Auto follows the bar size the way Explorer's does: 16 / 24 / 32 px (#490). The general "Icons" percentage
     // scales the bar's other symbols, not these.
     sc(app_icon::logical(i18n::style::bar_size(), i18n::style::icon_size(), opt(Opt::AppIconPx)))
@@ -209,6 +212,7 @@ pub(super) unsafe fn item_icon(path: &str, px: i32) -> HICON {
 
 /// Recreate cached app icons after the size changes so they remain crisp.
 pub(super) unsafe fn reload_icons() {
+    mac::forget_icons();
     PINS.with_borrow_mut(|pins| {
         for pin in pins.iter_mut() {
             let icon = lnk_icon(&pin.lnk, &pin.target);
@@ -227,6 +231,126 @@ pub(super) unsafe fn reload_icons() {
 }
 
 /// Icon of a running window for its bar button: its exe's icon at the exact size (cached), else what the window reports.
+/// Every process of the app these windows belong to, the windows' own first. "End process" ended only the process
+/// that owns the window, and much of an app is often elsewhere: a Store app's window belongs to ApplicationFrameHost
+/// (ending that left the app running and took the frames of every other Store app), a browser or an Electron app
+/// keeps helpers and a tray process going, and some start again from a helper that was left.
+/// So: the app behind a Store frame instead of the frame host; everything those processes started; and every other
+/// process of the same program file in this session. Programs that belong to Windows (File Explorer is the shell's
+/// own process) get no such sweep: only the window's process and what it started.
+///
+/// Returns how many of them own the windows, and the list.
+unsafe fn app_processes(wins: &[HWND]) -> (usize, Vec<u32>) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
+    }
+    use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetProcessTimes};
+    // when a process began (0: not to be asked)
+    let born = |pid: u32| -> u64 {
+        let p = OpenProcess(0x1000, 0, pid);
+        if p.is_null() {
+            return 0;
+        }
+        let mut t: [FILETIME; 4] = zeroed();
+        let ok = GetProcessTimes(p, &mut t[0], &mut t[1], &mut t[2], &mut t[3]);
+        CloseHandle(p);
+        if ok == 0 { 0 } else { (t[0].dwHighDateTime as u64) << 32 | t[0].dwLowDateTime as u64 }
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    let image = |pid: u32| -> String {
+        let p = OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+        if p.is_null() {
+            return String::new();
+        }
+        let (mut b, mut n) = ([0u16; 520], 520u32);
+        let ok = QueryFullProcessImageNameW(p, 0, b.as_mut_ptr(), &mut n);
+        CloseHandle(p);
+        if ok == 0 { String::new() } else { String::from_utf16_lossy(&b[..n as usize]).to_lowercase() }
+    };
+    let mut roots: Vec<u32> = vec![];
+    for &w in wins {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(w, &mut pid);
+        if image(pid).ends_with(r"\applicationframehost.exe") {
+            // the app is the process of the CoreWindow inside the frame
+            let core = FindWindowExW(w, null_mut(), wide("Windows.UI.Core.CoreWindow").as_ptr(), null());
+            let mut app = 0u32;
+            if !core.is_null() {
+                GetWindowThreadProcessId(core, &mut app);
+            }
+            if app == 0 || app == pid {
+                continue; // an empty frame: nothing of the app to end, and the host is not ours to end
+            }
+            pid = app;
+        }
+        if pid != 0 && pid != GetCurrentProcessId() && !roots.contains(&pid) {
+            roots.push(pid);
+        }
+    }
+    // every process: (id, parent id)
+    let mut all: Vec<(u32, u32)> = vec![];
+    let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    let mut e: PROCESSENTRY32W = zeroed();
+    e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    let mut ok = Process32FirstW(snap, &mut e) != 0;
+    while ok {
+        all.push((e.th32ProcessID, e.th32ParentProcessID));
+        ok = Process32NextW(snap, &mut e) != 0;
+    }
+    CloseHandle(snap);
+    let mut out = roots.clone();
+    // the same program file, in this session. Not for a program that runs other people's programs (a script host, a
+    // console): its other processes are other apps.
+    const HOSTS: [&str; 16] = ["python.exe", "pythonw.exe", "java.exe", "javaw.exe", "node.exe", "electron.exe", "dotnet.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "conhost.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "msiexec.exe"];
+    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()).to_lowercase() + r"\";
+    let files: Vec<String> = roots.iter().map(|&p| image(p)).filter(|f| !f.is_empty() && !f.starts_with(&windir) && !HOSTS.iter().any(|h| f.ends_with(&format!(r"\{h}")))).collect();
+    let (mut mine, mut theirs) = (0u32, 0u32);
+    ProcessIdToSessionId(GetCurrentProcessId(), &mut mine);
+    if !files.is_empty() {
+        for &(pid, _) in &all {
+            if pid > 4 && pid != GetCurrentProcessId() && !out.contains(&pid) && ProcessIdToSessionId(pid, &mut theirs) != 0 && theirs == mine && files.contains(&image(pid)) {
+                out.push(pid);
+            }
+        }
+    }
+    // what they started, and what those started. A parent id may be the number of a process long gone that one of
+    // ours now has: a child is one that began after its parent. Never this bar.
+    let mut i = 0;
+    while i < out.len() {
+        let parent = out[i];
+        let since = born(parent);
+        for &(pid, pp) in &all {
+            if pp == parent && pid > 4 && pid != GetCurrentProcessId() && !out.contains(&pid) && since != 0 && born(pid) >= since {
+                out.push(pid);
+            }
+        }
+        i += 1;
+    }
+    (roots.len(), out)
+}
+
+/// "End process": ends every process of the app (see app_processes). `dry`: only says which, in the trace.
+pub(super) unsafe fn end_app(wins: &[HWND], dry: bool) {
+    let (own, pids) = app_processes(wins);
+    liquid::note(&format!("end app: {own} own the windows, all: {pids:?}"));
+    if dry {
+        return;
+    }
+    for (i, pid) in pids.into_iter().enumerate() {
+        let p = OpenProcess(1, 0, pid); // PROCESS_TERMINATE; works on elevated apps when the bar itself runs elevated
+        // Windows asks for rights only for the processes that own the windows (one prompt an app, as before). The
+        // rest of the app is ended where that is allowed: a helper that is gone already, or one this bar may not
+        // end, is passed over without a prompt each.
+        if (p.is_null() || TerminateProcess(p, 1) == 0) && i < own {
+            ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide("taskkill.exe").as_ptr(), wide(&format!("/F /T /PID {pid}")).as_ptr(), null(), SW_HIDE);
+        }
+        if !p.is_null() {
+            CloseHandle(p);
+        }
+    }
+}
+
 /// Apps run by a generic host (Store apps in ApplicationFrameHost, Java games in javaw, scripts in python...) would all
 /// get the host's icon: those keep the window's own icon.
 pub(super) unsafe fn win_icon(w: HWND) -> HICON {
@@ -254,6 +378,16 @@ pub(super) unsafe fn win_icon(w: HWND) -> HICON {
         }
         return own(w);
     }
+    // A packaged app whose exe carries no icon of its own (WinUI apps: WhatsApp) would get the shell's blank
+    // "application" picture: its logo is in the package, the shell draws it for the app id.
+    if exe.contains(r"\windowsapps\") && windows_sys::Win32::UI::Shell::ExtractIconExW(wide(&exe).as_ptr(), -1, null_mut(), null_mut(), 0) == 0 {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(w, &mut pid);
+        let ic = app_id_icon(pid);
+        if !ic.is_null() {
+            return ic;
+        }
+    }
     let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(exe.clone()).or_insert_with(|| {
         let ic = msix_exe_icon(&exe);
         if ic.is_null() { item_icon(&exe, icon_px()) } else { ic }
@@ -263,26 +397,37 @@ pub(super) unsafe fn win_icon(w: HWND) -> HICON {
 
 /// Icon of the Store app behind an ApplicationFrameHost window (cached by app id), null if it cannot be found.
 pub(super) unsafe fn store_icon(frame: HWND) -> HICON {
-    use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
     let core = FindWindowExW(frame, null_mut(), wide("Windows.UI.Core.CoreWindow").as_ptr(), null());
     if core.is_null() {
         return null_mut();
     }
     let mut pid = 0u32;
     GetWindowThreadProcessId(core, &mut pid);
+    app_id_icon(pid)
+}
+
+/// Icon of the packaged app that process `pid` runs (cached by app id), null if it is not one.
+unsafe fn app_id_icon(pid: u32) -> HICON {
+    let app = proc_aumid(pid);
+    if app.is_empty() {
+        return null_mut();
+    }
+    let id = format!(r"shell:AppsFolder\{app}");
+    EXE_ICONS.with_borrow_mut(|m| *m.entry(id.clone()).or_insert_with(|| item_icon(&id, icon_px())))
+}
+
+/// The app id of a store app's process ("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"), "" for any other program.
+pub(super) unsafe fn proc_aumid(pid: u32) -> String {
+    use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
     let p = OpenProcess(windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
     if p.is_null() {
-        return null_mut();
+        return String::new();
     }
     let mut buf = [0u16; 256];
     let mut len = buf.len() as u32;
     let ok = GetApplicationUserModelId(p, &mut len, buf.as_mut_ptr()) == 0;
     CloseHandle(p);
-    if !ok {
-        return null_mut();
-    }
-    let id = format!(r"shell:AppsFolder\{}", wstr_of(&buf));
-    EXE_ICONS.with_borrow_mut(|m| *m.entry(id.clone()).or_insert_with(|| item_icon(&id, icon_px())))
+    if ok { wstr_of(&buf) } else { String::new() }
 }
 
 /// "c:\program files\windowsapps\claude_5.1.0.0_x64__pzs8\app\claude.exe" -> ("claude_pzs8", "app\claude.exe"):

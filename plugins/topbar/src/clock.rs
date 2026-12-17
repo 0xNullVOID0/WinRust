@@ -11,7 +11,7 @@ thread_local! {
 pub(super) unsafe fn clock_texts() -> (String, String) {
     let (off, h24) = clock_prefs();
     let t = display_now();
-    let (time, date) = clock_texts_for(&t, 0x0400, h24.unwrap_or(off.is_some()));
+    let (time, date) = clock_texts_for(&t, 0x0400, h24.unwrap_or(off.is_some()), mac() && i18n::style::glass_cfg().seconds);
     (time, date)
 }
 
@@ -20,16 +20,17 @@ pub(super) unsafe fn clock_texts() -> (String, String) {
 pub(super) unsafe fn clock_texts_of(locale: u32) -> (String, String) {
     let mut t: SYSTEMTIME = zeroed();
     GetLocalTime(&mut t);
-    clock_texts_for(&t, locale, false)
+    clock_texts_for(&t, locale, false, false)
 }
 
 /// Time and date of a SYSTEMTIME; `h24` formats the time as HH:mm, whatever the locale's short time looks like.
-pub(super) unsafe fn clock_texts_for(t: &SYSTEMTIME, locale: u32, h24: bool) -> (String, String) {
+/// `secs` adds the seconds (the macOS style's setting).
+pub(super) unsafe fn clock_texts_for(t: &SYSTEMTIME, locale: u32, h24: bool, secs: bool) -> (String, String) {
     let time = if h24 {
-        format!("{:02}:{:02}", t.wHour, t.wMinute)
+        if secs { format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond) } else { format!("{:02}:{:02}", t.wHour, t.wMinute) }
     } else {
         let mut a = [0u16; 40];
-        let n = GetTimeFormatW(locale, 2, t, null(), a.as_mut_ptr(), 40).max(1) as usize - 1; // TIME_NOSECONDS
+        let n = GetTimeFormatW(locale, if secs { 0 } else { 2 }, t, null(), a.as_mut_ptr(), 40).max(1) as usize - 1; // TIME_NOSECONDS
         String::from_utf16_lossy(&a[..n])
     };
     let mut b = [0u16; 40];

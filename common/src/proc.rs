@@ -174,18 +174,13 @@ pub fn elevated() -> bool {
     }
 }
 
-/// Starts Explorer as the shell with the user's normal token. Started straight from an unelevated process: under the
-/// `runas /trustlevel` token it is a shell that never shows a Store app (Settings stays a blue splash, its window cloaked).
-/// That token is only for an elevated caller, which must not hand Explorer its admin rights.
+/// Starts Explorer as the shell with the user's normal token. From an elevated caller (the installer's uninstall, the bar)
+/// that is the session's own token (`launch`): under the old `runas /trustlevel` one Explorer was a shell that never showed
+/// a Store app, so after uninstalling WinRust Start and Settings did not open until a restart.
 pub fn start_shell_explorer() -> std::io::Result<()> {
-    use std::{os::windows::process::CommandExt, process::Command};
     // rs-shell's stand-in shell (#242) would keep the shell window and stop Explorer from taking the desktop (#498)
     pids("ShellAppRuntime.exe").into_iter().for_each(kill);
-    if elevated() {
-        Command::new("runas.exe").args(["/trustlevel:0x20000", r"C:\Windows\explorer.exe"]).creation_flags(0x0800_0000).status().map(|_| ())
-    } else {
-        Command::new(r"C:\Windows\explorer.exe").spawn().map(|_| ())
-    }
+    crate::launch::executable_args(std::path::Path::new(r"C:\Windows\explorer.exe"), &[]).then_some(()).ok_or_else(|| std::io::Error::other("explorer.exe was not started"))
 }
 
 #[cfg(test)]
