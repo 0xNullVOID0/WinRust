@@ -103,6 +103,27 @@ pub(super) fn open_code(what: &Path) {
     if let Some(exe) = code() { let _ = std::process::Command::new(exe).arg(what).spawn(); }
 }
 
+/// Where a shortcut points, when that still exists ("Open file location" on a .lnk).
+pub(super) fn link_target(lnk: &Path) -> Option<PathBuf> {
+    use windows::{core::{Interface, PCWSTR}, Win32::{System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ}, UI::Shell::{IShellLinkW, ShellLink}}};
+    if !lnk.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) { return None; }
+    unsafe {
+        let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        l.cast::<IPersistFile>().ok()?.Load(PCWSTR(w(&lnk.to_string_lossy()).as_ptr()), STGM_READ).ok()?;
+        let mut b = [0u16; 1024];
+        l.GetPath(&mut b, ptr::null_mut(), 0).ok()?; // no resolve: a dead link must not make the menu wait
+        let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+        let t = PathBuf::from(String::from_utf16_lossy(&b[..n]));
+        (n > 0 && t.exists()).then_some(t)
+    }
+}
+
+/// Opens a folder window on `target`'s folder with it selected (the file manager's own `/select` command line).
+pub(super) fn show_in_folder(target: &Path) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).raw_arg(format!("/select,\"{}\"", target.display())).spawn();
+}
+
 /// "Copy as path" as Explorer writes it: quoted, one per line.
 pub(super) fn path_text(paths: &[PathBuf]) -> String {
     paths.iter().map(|p| format!("\"{}\"", p.display())).collect::<Vec<_>>().join("\r\n")
@@ -123,6 +144,9 @@ pub(super) fn quick_menu(h: HWND, paths: &[PathBuf], extra: &[(u32, &str)], at: 
             add(MENU_OPEN_WITH, "\u{E7AC}", t!("Открыть с помощью…", "Open with…", pt: "Abrir com…", zh: "打开方式…", es: "Abrir con…", de: "Öffnen mit…", fr: "Ouvrir avec…"));
         }
         reuse(MENU_WALLPAPER, "\u{E7F4}");
+        if single && link_target(&paths[0]).is_some() {
+            add(MENU_LOCATION, "\u{E838}", t!("Открыть расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在的位置", es: "Abrir ubicación del archivo", de: "Dateispeicherort öffnen", fr: "Ouvrir l’emplacement du fichier"));
+        }
         menu::sep(m);
         add(MENU_CUT, "\u{E8C6}", t!("Вырезать", "Cut", ja: "切り取り", pt: "Recortar", zh: "剪切", es: "Cortar", de: "Ausschneiden", fr: "Couper"));
         add(MENU_COPY, "\u{E8C8}", t!("Копировать", "Copy", ja: "コピー", pt: "Copiar", zh: "复制", es: "Copiar", de: "Kopieren", fr: "Copier", tr: "Kopyala", tw: "複製"));
@@ -195,6 +219,7 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
             let _ = sh::fileop(h, sh::Op::Delete, paths, &dir.to_path_buf());
             reload(h);
         }
+        Ok(sh::MenuChoice::Custom(MENU_LOCATION)) => if let Some(t) = link_target(&paths[0]) { show_in_folder(&t) },
         Ok(sh::MenuChoice::Custom(MENU_PROPERTIES)) => properties(&paths[0]),
         Ok(sh::MenuChoice::Custom(MENU_WALLPAPER)) => set_wallpaper(h, &paths[0]),
         Ok(sh::MenuChoice::Custom(MENU_CMD)) => open_cmd(here),
