@@ -197,52 +197,6 @@ pub(super) fn toggle_view(h: HWND) {
     reload(h); // picks the view's list (details, plain icons or the date-grouped icon list) and lays it out
 }
 
-#[cfg(test)]
-mod icon_reentrancy_tests {
-    use super::*;
-
-    fn sample_state(dir: &str, names: &[&str]) -> RefCell<State> {
-        RefCell::new(State {
-            list: ptr::null_mut(), main_list: ptr::null_mut(), glist: ptr::null_mut(), grouped_icons: false, collapsed: 0, hidden: Default::default(), ghiml: 0, tab: ptr::null_mut(), edit: ptr::null_mut(),
-            dir: PathBuf::from(dir), labels: vec![],
-            rows: names.iter().map(|&n| Row { name: n.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect(),
-            thumbs: false, himl: 0, tabs: vec![], active: 0, hist: Hist::default(),
-        })
-    }
-
-    #[test]
-    fn row_icon_drops_borrow_before_resolving() {
-        let cell = sample_state(r"C:\Desktop", &["app.lnk"]);
-        let idx = row_icon_with(&cell, 0, |_, _| {
-            // Simulates a Shell COM message pump re-entering the window proc and borrowing ST mutably.
-            assert_eq!(cell.borrow_mut().rows.len(), 1);
-            42
-        });
-        assert_eq!(idx, 42);
-        assert_eq!(cell.borrow().rows[0].icon, 42);
-        // Subsequent lookup hits cache without invoking resolve again.
-        assert_eq!(row_icon_with(&cell, 0, |_, _| panic!("must use cached icon")), 42);
-    }
-
-    #[test]
-    fn row_icon_ignores_stale_write_after_reentrant_reload() {
-        let cell = sample_state(r"C:\Desktop", &["old.lnk"]);
-        let idx = row_icon_with(&cell, 0, |_, _| {
-            cell.borrow_mut().rows[0].name = "new.lnk".into();
-            7
-        });
-        assert_eq!(idx, 7);
-        assert_eq!(cell.borrow().rows[0].icon, -1, "renamed/replaced row must not get stale icon");
-
-        let moved = sample_state(r"C:\Desktop", &["app.lnk"]);
-        row_icon_with(&moved, 0, |_, _| {
-            moved.borrow_mut().dir = PathBuf::from(r"C:\Other");
-            9
-        });
-        assert_eq!(moved.borrow().rows[0].icon, -1, "different folder must not get stale icon");
-    }
-}
-
 /// Thumbnails (true) or details, whichever is not showing yet.
 pub(super) fn set_thumbs(h: HWND, on: bool) { if ST.with_borrow(|st| st.thumbs) != on { toggle_view(h); } }
 
@@ -291,4 +245,50 @@ pub(super) fn zoom(h: HWND, delta: i32) {
     }
     let size = (0..steps.unsigned_abs()).fold(desktop_scale(), |s, _| desktop_size_step(s, steps > 0));
     if size != desktop_scale() { set_desktop_scale(size); reload(h); }
+}
+
+#[cfg(test)]
+mod icon_reentrancy_tests {
+    use super::*;
+
+    fn sample_state(dir: &str, names: &[&str]) -> RefCell<State> {
+        RefCell::new(State {
+            list: ptr::null_mut(), main_list: ptr::null_mut(), glist: ptr::null_mut(), grouped_icons: false, collapsed: 0, hidden: Default::default(), ghiml: 0, tab: ptr::null_mut(), edit: ptr::null_mut(),
+            dir: PathBuf::from(dir), labels: vec![],
+            rows: names.iter().map(|&n| Row { name: n.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect(),
+            thumbs: false, himl: 0, tabs: vec![], active: 0, hist: Hist::default(),
+        })
+    }
+
+    #[test]
+    fn row_icon_drops_borrow_before_resolving() {
+        let cell = sample_state(r"C:\Desktop", &["app.lnk"]);
+        let idx = row_icon_with(&cell, 0, |_, _| {
+            // Simulates a Shell COM message pump re-entering the window proc and borrowing ST mutably.
+            assert_eq!(cell.borrow_mut().rows.len(), 1);
+            42
+        });
+        assert_eq!(idx, 42);
+        assert_eq!(cell.borrow().rows[0].icon, 42);
+        // Subsequent lookup hits cache without invoking resolve again.
+        assert_eq!(row_icon_with(&cell, 0, |_, _| panic!("must use cached icon")), 42);
+    }
+
+    #[test]
+    fn row_icon_ignores_stale_write_after_reentrant_reload() {
+        let cell = sample_state(r"C:\Desktop", &["old.lnk"]);
+        let idx = row_icon_with(&cell, 0, |_, _| {
+            cell.borrow_mut().rows[0].name = "new.lnk".into();
+            7
+        });
+        assert_eq!(idx, 7);
+        assert_eq!(cell.borrow().rows[0].icon, -1, "renamed/replaced row must not get stale icon");
+
+        let moved = sample_state(r"C:\Desktop", &["app.lnk"]);
+        row_icon_with(&moved, 0, |_, _| {
+            moved.borrow_mut().dir = PathBuf::from(r"C:\Other");
+            9
+        });
+        assert_eq!(moved.borrow().rows[0].icon, -1, "different folder must not get stale icon");
+    }
 }
