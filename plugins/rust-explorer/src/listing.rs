@@ -70,21 +70,22 @@ fn same_path(a: &str, b: &str) -> bool { a.trim_end_matches(['\\', '/']).eq_igno
 pub(super) fn group_on(dir: &Path) -> bool {
     if cfg!(test) || desk() || this_pc(dir) || ui::searching() { return false; }
     if sh::is_portable(&dir.to_path_buf()) { return false; }
-    if group_marker().exists() { return true; }
-    let s = dir.to_string_lossy();
-    downloads_dir().is_some_and(|d| same_path(&s, &d.to_string_lossy())) && !group_off_marker().exists()
+    if is_downloads(dir) { !group_off_marker().exists() } else { group_marker().exists() }
 }
 
-/// The "Group by date" switch of the folder menu: on for this folder type or off (Downloads is on by default).
-pub(super) fn set_group(on: bool) {
-    let (on_marker, off_marker) = (group_marker(), group_off_marker());
-    if on {
-        if !on_marker.exists() { let _ = fs::write(&on_marker, "1"); }
-        let _ = fs::remove_file(off_marker);
+fn is_downloads(dir: &Path) -> bool {
+    downloads_dir().is_some_and(|d| same_path(&dir.to_string_lossy(), &d.to_string_lossy()))
+}
+
+/// The "Group by date" switch of the folder menu. Downloads (on by default) and all other folders are switched apart.
+pub(super) fn set_group(dir: &Path, on: bool) {
+    // the marker that has to exist: Downloads records "off", the rest records "on"
+    let (marker, want) = if is_downloads(dir) { (group_off_marker(), !on) } else { (group_marker(), on) };
+    if want {
+        if let Some(d) = marker.parent() { let _ = fs::create_dir_all(d); }
+        let _ = fs::write(marker, "1");
     } else {
-        let _ = fs::remove_file(on_marker);
-        if let Some(d) = off_marker.parent() { let _ = fs::create_dir_all(d); }
-        let _ = fs::write(off_marker, "1");
+        let _ = fs::remove_file(marker);
     }
 }
 
@@ -350,7 +351,9 @@ pub(super) fn sync_group_state() {
 
 /// Fills the grouped icon list (a real, non-virtual list view, so the system draws the date groups and folds them on a
 /// click): one group per date heading present, items in the details order inside each group.
-unsafe fn fill_icon_groups(list: HWND, dir: &Path) {
+/// Pictures are asked for as items are painted (LVN_GETDISPINFO), so a big folder does not load them all.
+/// `keep` = the same folder is being reloaded: stay where the user scrolled to.
+pub(super) unsafe fn fill_icon_groups(list: HWND, keep: bool) {
     let (specs, present, collapsed) = ST.with_borrow(|st| {
         let mut present = [false; 8];
         let specs: Vec<(String, i32)> = st.rows.iter().filter(|r| !r.hdr).map(|r| {
@@ -360,7 +363,9 @@ unsafe fn fill_icon_groups(list: HWND, dir: &Path) {
         }).collect();
         (specs, present, st.collapsed)
     });
+    let mut was = POINT { x: 0, y: 0 };
     unsafe {
+        if keep { put(list, LVM_GETORIGIN, 0, &mut was as *mut _ as isize); }
         put(list, LVM_DELETEALLITEMS, 0, 0);
         put(list, LVM_ENABLEGROUPVIEW, 0, 0);
         for b in 0..8usize { put(list, LVM_REMOVEGROUP, b + 1, 0); }
@@ -385,7 +390,7 @@ unsafe fn fill_icon_groups(list: HWND, dir: &Path) {
             it.iItem = i as i32;
             it.pszText = text.as_mut_ptr();
             it.iGroupId = *gid;
-            it.iImage = I_IMAGENONE;
+            it.iImage = -1; // I_IMAGECALLBACK
             put(list, LVM_INSERTITEMW, 0, &it as *const _ as isize);
         }
         put(list, LVM_ENABLEGROUPVIEW, 1, 0);
@@ -401,15 +406,11 @@ unsafe fn fill_icon_groups(list: HWND, dir: &Path) {
             put(list, LVM_SETGROUPINFO, b + 1, &g as *const _ as isize);
         }
     }
-    // the virtual list asks for thumbnails only for the rows it paints; this list is not virtual, so ask for every row
-    let era = GEN.load(Relaxed);
-    ST.with_borrow_mut(|st| {
-        for (i, r) in st.rows.iter_mut().enumerate() {
-            if r.hdr || r.thumb != -2 { continue; }
-            r.thumb = -1;
-            if let Some(tx) = TX.get() { let _ = tx.send((era, i, dir.join(&r.name))); }
-        }
-    });
+    if keep {
+        let mut now = POINT { x: 0, y: 0 };
+        put(list, LVM_GETORIGIN, 0, &mut now as *mut _ as isize);
+        put(list, LVM_SCROLL, 0, (was.y - now.y) as isize);
+    }
 }
 
 pub(super) fn load(h: HWND, dir: PathBuf) {
@@ -453,7 +454,7 @@ pub(super) fn load(h: HWND, dir: PathBuf) {
         put(list, LVM_DELETEALLITEMS, 0, 0);
         desk::fill(list, n);
     } else if grouped_icons {
-        unsafe { fill_icon_groups(list, &dir); }
+        unsafe { fill_icon_groups(list, same && old_active == list); }
     } else if same {
         let mut none: LVITEMW = unsafe { std::mem::zeroed() };
         none.stateMask = LVIS_SELECTED | LVIS_FOCUSED;

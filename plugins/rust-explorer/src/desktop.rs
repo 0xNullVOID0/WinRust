@@ -238,7 +238,7 @@ pub(super) unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
         36 => return winrust_common::settings::open("ms-settings:personalization"),
         20..=23 => SORT_COL.store(id as usize - 20, Relaxed), // the reload below sorts again
         30 | 31 => SORT_ASC.store(id == 30, Relaxed),
-        13 => set_group(!group_on(&dir)),
+        13 => set_group(&dir, !group_on(&dir)),
         14 => flip_marker(&mixed_marker()),
         15 => flip_marker(&preview::off_marker()),
         18 => open_term(&dir),

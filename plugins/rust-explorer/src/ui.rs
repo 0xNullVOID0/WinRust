@@ -177,7 +177,8 @@ pub unsafe fn restyle(h: HWND) {
         if !glist.is_null() {
             style_browser_list(glist, edit);
             // a new style or DPI changes the row height (and the border's colour): re-fit the date group boxes
-            if ST.with_borrow(|s| s.grouped_icons) { fit_group_metrics(glist); InvalidateRect(glist, ptr::null(), 0); }
+            resize_group_images();
+            if ST.with_borrow(|s| s.grouped_icons) { thumb_spacing(glist); fit_group_metrics(glist); InvalidateRect(glist, ptr::null(), 0); }
         }
     }
     for f in [a, b].into_iter().filter(|&f| f != 0) {
@@ -446,6 +447,17 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
         }
         _ => CDRF_DODEFAULT as isize,
     }
+}
+
+/// The grouped view's pictures are padded by a DPI-scaled amount, so its image list follows the DPI. Resizing drops
+/// every picture: the rows are marked to be asked for again.
+unsafe fn resize_group_images() {
+    let himl = ST.with_borrow(|s| s.ghiml);
+    let (mut cx, mut cy) = (0, 0);
+    if himl == 0 || ImageList_GetIconSize(himl as _, &mut cx, &mut cy) == 0 || cy == THUMB + sc(GROUP_HEAD_PAD) { return; }
+    ImageList_SetIconSize(himl as _, THUMB, THUMB + sc(GROUP_HEAD_PAD));
+    reset_thumbs();
+    ST.with_borrow_mut(|s| s.rows.iter_mut().for_each(|r| r.thumb = -2));
 }
 
 /// Sizes the native group boxes so a heading row is one ROW_H tall in every state, folded or not, like the details
@@ -1466,6 +1478,59 @@ mod heading_tests {
         let rows = heading_rows(vec![(0, 0, true, 26)], 800, 30, 45);
         assert_eq!((rows[0].1.top, rows[0].1.bottom), (0, 30));
         assert!(heading_rows(vec![], 800, 600, 45).is_empty());
+    }
+
+    /// A reload of the grouped icon view keeps the scroll, and only the painted items ask for their pictures.
+    #[test]
+    fn grouped_icons_reload_in_place_and_load_pictures_lazily() {
+        thread_local!(static ASKED: Cell<usize> = const { Cell::new(0) });
+        unsafe extern "system" fn count(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            if m == WM_NOTIFY && (*(lp as *const NMHDR)).code == LVN_GETDISPINFOW && (*(lp as *const NMLVDISPINFOW)).item.mask & LVIF_IMAGE != 0 {
+                ASKED.set(ASKED.get() + 1);
+            }
+            DefWindowProcW(h, m, wp, lp)
+        }
+        unsafe {
+            init_scale();
+            let inst = GetModuleHandleW(ptr::null());
+            let cls = w("RustExplorerReloadTest");
+            let mut wc: WNDCLASSW = std::mem::zeroed();
+            wc.lpfnWndProc = Some(count);
+            wc.hInstance = inst;
+            wc.lpszClassName = cls.as_ptr();
+            RegisterClassW(&wc);
+            let h = CreateWindowExW(0, cls.as_ptr(), ptr::null(), WS_POPUP, 0, 0, 900, 600, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
+            let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON, 0, 0, 800, 500, h, ptr::null_mut(), inst, ptr::null());
+            let gl = ImageList_Create(THUMB, THUMB, ILC_COLOR32, 4, 4);
+            SendMessageW(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, gl as isize);
+            ST.with_borrow_mut(|st| st.rows = (0..400).map(|i| crate::Row { name: format!("f{i}"), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: (i / 200) as i8 }).collect());
+            let paint = || {
+                let screen = GetDC(ptr::null_mut());
+                let dc = CreateCompatibleDC(screen);
+                let bmp = CreateCompatibleBitmap(screen, 800, 500);
+                let old = SelectObject(dc, bmp as _);
+                SendMessageW(list, WM_PRINTCLIENT, dc as usize, PRF_CLIENT as isize);
+                SelectObject(dc, old);
+                DeleteObject(bmp as _);
+                DeleteDC(dc);
+                ReleaseDC(ptr::null_mut(), screen);
+            };
+            let origin = || { let mut p = POINT { x: 0, y: 0 }; SendMessageW(list, LVM_GETORIGIN, 0, &mut p as *mut _ as isize); p.y };
+            fill_icon_groups(list, false);
+            paint();
+            let asked = ASKED.get();
+            assert!(asked > 0 && asked < 200, "{asked} pictures asked for, of 400");
+            SendMessageW(list, LVM_SCROLL, 0, 900);
+            let was = origin();
+            assert!(was > 0);
+            fill_icon_groups(list, true);
+            assert_eq!(origin(), was);
+            fill_icon_groups(list, false);
+            assert_eq!(origin(), 0);
+            DestroyWindow(h);
+            ImageList_Destroy(gl);
+            ST.with_borrow_mut(|st| st.rows.clear());
+        }
     }
 
     /// A real grouped SysListView32 laid out like the grouped icon view: LVM_SETGROUPMETRICS must give a folded

@@ -1821,29 +1821,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let (era, row, bmp) = *Box::from_raw(wp as *mut (u32, usize, isize));
                 let (list, himl, ghiml, grouped) = ST.with_borrow(|st| (st.list, st.himl, st.ghiml, st.grouped_icons));
                 if era == GEN.load(std::sync::atomic::Ordering::Relaxed) {
-                    let idx = ImageList_Add(himl as _, bmp as _, ptr::null_mut());
                     // the grouped icon view has its own taller image list, which leaves room above the picture for the heading
-                    let gidx = if grouped && ghiml != 0 {
+                    let idx = if grouped {
                         let gb = sh::pad_group(bmp as _);
                         let i = if gb.is_null() { -1 } else { ImageList_Add(ghiml as _, gb as _, ptr::null_mut()) };
                         if !gb.is_null() { windows_sys::Win32::Graphics::Gdi::DeleteObject(gb as _); }
                         i
-                    } else { -1 };
+                    } else {
+                        ImageList_Add(himl as _, bmp as _, ptr::null_mut())
+                    };
                     let ok = idx >= 0 && ST.with_borrow_mut(|st| st.rows.get_mut(row).map(|r| r.thumb = idx).is_some());
-                    if ok {
-                        if grouped {
-                            // the grouped icon list is not virtual: its item keeps the image index
-                            let mut it: LVITEMW = std::mem::zeroed();
-                            it.mask = LVIF_IMAGE;
-                            it.iItem = row as i32;
-                            it.iImage = if gidx >= 0 { gidx } else { I_IMAGENONE };
-                            put(list, LVM_SETITEMW, row, &it as *const _ as isize);
-                            put(list, LVM_REDRAWITEMS, row, row as isize);
-                            InvalidateRect(list, ptr::null(), 0);
-                        } else {
-                            put(list, LVM_REDRAWITEMS, row, row as isize);
-                        }
-                    }
+                    if ok { put(list, LVM_REDRAWITEMS, row, row as isize); }
                 }
                 windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp as _);
                 0
