@@ -1780,7 +1780,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     load(h, dir);
                     if let Some(n) = name { select_row(&n); }
                     if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); }
-                    SetForegroundWindow(h);
+                    winrust_common::fg::force(h); // a plain SetForegroundWindow is refused when the asking app is not in front (#272)
                 }
                 0
             }
@@ -2021,6 +2021,8 @@ fn main() {
                 }
                 None => { ShowWindow(win, SW_SHOWNORMAL); }
             }
+            // a folder opened from another app came up behind the window in front: Windows refused it the foreground (#272)
+            if IsIconic(win) == 0 && GetForegroundWindow() != win { winrust_common::fg::force(win); }
             win
         };
         let mut msg = std::mem::zeroed();
