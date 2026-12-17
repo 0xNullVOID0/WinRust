@@ -39,6 +39,7 @@ mod link; // the network icon's state: which connection is in use (pure, tested 
 mod status;
 mod run;
 mod snip; // which capture hotkey the bar owns (pure: host-tested)
+mod shotcfg; // screenshot settings, names, upload arguments (pure: host-tested)
 mod shot;
 mod lang;
 mod settings;
@@ -248,8 +249,8 @@ static USAGE: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None); // launche
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, IslandRest, IslandQuiet, StartAll }
-pub(crate) const OPTS: [(Opt, &str); 34] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, ClickPreview, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, IslandRest, IslandQuiet, StartAll, ShotAlways, ShotNoClip, ShotNoFile, ShotFormat, ShotQuality, ShotUpload, ShotKey }
+pub(crate) const OPTS: [(Opt, &str); 41] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -284,6 +285,13 @@ pub(crate) const OPTS: [(Opt, &str); 34] = [
     (Opt::IslandRest, "topbar-island-rest.txt"), // what is left of the island at rest: 0 a tiny line, 1 nothing, 2 a pill with the clock
     (Opt::IslandQuiet, "topbar-island-quiet.txt"), // 1: it does not show changes (volume, Caps Lock, ...) by itself
     (Opt::StartAll, "topbar-start-all-shortcuts.txt"), // 1: Start lists every shortcut, not only what Windows' own Start lists
+    (Opt::ShotAlways, "topbar-shot-always.txt"),
+    (Opt::ShotNoClip, "topbar-shot-no-clipboard.txt"),
+    (Opt::ShotNoFile, "topbar-shot-no-file.txt"),
+    (Opt::ShotFormat, "topbar-shot-format.txt"),
+    (Opt::ShotQuality, "topbar-shot-quality.txt"),
+    (Opt::ShotUpload, "topbar-shot-upload.txt"),
+    (Opt::ShotKey, "topbar-shot-key.txt"),
 ];
 
 thread_local! {
@@ -877,7 +885,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 SetTimer(hwnd, 6, 6000, None);
             }
         }
-        SNIP if wp == 1 && !prtsc_region() => screenshot_notice(hwnd),
+        SNIP if wp == 1 && !prtsc_region() => screenshot_notice(hwnd, false),
+        SNIP if wp == 3 => screenshot_notice(hwnd, true), // Alt: the window in front
+        SNIP if wp == 4 => upload_notice(hwnd),
         SNIP if wp == 2 => clip_notice(hwnd),
         SNIP => {
             // the screen is copied as it is now: an open menu is in the picture, and the dimmed copy then covers
