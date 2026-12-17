@@ -191,11 +191,8 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                     security::restore(path);
                 }
             }
-            Cmd::BtUnpair(id) => {
-                if once_more(label) {
-                    bt::unpair(id, ping);
-                }
-            }
+            // never removes: a second click used to unpair the headset someone was trying to connect (#768)
+            Cmd::BtDevice(_) => bt::connect(label.to_string(), ping),
             c => {
                 APP.with_borrow_mut(|a| a.armed = None);
                 match c {
@@ -266,7 +263,7 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         ping();
                     }
                     Cmd::PickUpdate(id) => wu::pick(&id),
-                    Cmd::Uninstall(_) | Cmd::BtUnpair(_) | Cmd::Restore(_) => {}
+                    Cmd::Uninstall(_) | Cmd::BtDevice(_) | Cmd::Restore(_) => {}
                 }
             }
         }

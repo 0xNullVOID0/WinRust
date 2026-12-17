@@ -131,7 +131,7 @@ enum Cmd {
     EmptyBin,
     Uninstall(String),
     BtPair(String),
-    BtUnpair(String),
+    BtDevice(String), // a paired device: click connects, right click offers to remove it
     BtScan,
     AppsSort,
     BtFiles(&'static str), // fsquirt.exe -send / -receive

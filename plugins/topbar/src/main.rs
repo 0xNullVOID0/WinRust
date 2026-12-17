@@ -844,7 +844,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             InvalidateRect(hwnd, null(), 0);
         }
         WM_TIMER if wp == 5 => bar_step(hwnd),
-        START_CHANGED => fs_update(hwnd),
+        START_CHANGED => {
+            fs_update(hwnd);
+            // a game can sit topmost over a bar that never hid: Start came up alone, without it. Raise the bar with Start
+            if fly::is_open(fly::Kind::Start) {
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
         WIN_START => fly::toggle(fly::Kind::Start),
         ALT_TAB => alt_tab(wp == 1),
         WIN_NUM => win_num(wp),

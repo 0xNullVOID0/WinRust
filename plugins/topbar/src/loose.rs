@@ -24,7 +24,7 @@ pub(crate) fn worth_listing(path: &str) -> bool {
     true
 }
 
-/// The rows to add for `found` (paths from rust-search, best first): .exe files worth listing, one per name, none whose
+/// The rows to add for `found` (paths from rust-search, best first): .exe files and desktop shortcuts worth listing, one per name, none whose
 /// name `listed` already has (lower-case names of the rows Start shows), at most `max`. Returns (name, path).
 pub(crate) fn pick<'a>(found: &'a [String], listed: &[&str], max: usize) -> Vec<(String, &'a str)> {
     let mut out: Vec<(String, &str)> = Vec::new();
@@ -32,7 +32,10 @@ pub(crate) fn pick<'a>(found: &'a [String], listed: &[&str], max: usize) -> Vec<
         if out.len() >= max {
             break;
         }
-        if !line.to_lowercase().ends_with(".exe") || !worth_listing(line) {
+        let low = line.to_lowercase();
+        // and the shortcuts lying on a desktop: nothing else in Start lists them (#610)
+        let shortcut = low.ends_with(".lnk") && low.contains(r"\desktop\");
+        if !(low.ends_with(".exe") || shortcut) || !worth_listing(line) {
             continue;
         }
         let name = std::path::Path::new(line.as_str()).file_stem().unwrap_or_default().to_string_lossy().to_string();
@@ -79,6 +82,12 @@ mod tests {
         ] {
             assert!(worth_listing(p), "{p}");
         }
+    }
+
+    #[test]
+    fn a_desktop_shortcut_is_a_row_any_other_shortcut_is_not() {
+        let found = vec![r"C:\Users\Me\Desktop\Game.lnk".to_string(), r"C:\Users\Me\AppData\Roaming\Microsoft\Windows\Recent\Doc.lnk".to_string()];
+        assert_eq!(pick(&found, &[], 12), vec![("Game".to_string(), r"C:\Users\Me\Desktop\Game.lnk")]);
     }
 
     #[test]

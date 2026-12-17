@@ -49,6 +49,15 @@ pub(crate) fn close_rect(r: &RECT) -> RECT {
     RECT { left: r.right - s - sc(4), top: r.top + sc(4), right: r.right - sc(4), bottom: r.top + sc(4) + s }
 }
 
+/// The pointer is on the close box of card `c`.
+unsafe fn close_hot(host: HWND, c: &RECT) -> bool {
+    let mut pt = POINT { x: 0, y: 0 };
+    GetCursorPos(&mut pt);
+    windows_sys::Win32::Graphics::Gdi::ScreenToClient(host, &mut pt);
+    let x = close_rect(c);
+    pt.x >= x.left && pt.x < x.right && pt.y >= x.top && pt.y < x.bottom
+}
+
 /// Where the preview goes inside a card: under the title row (and above the media strip when present).
 fn preview_area_with(r: &RECT, media: bool) -> RECT {
     let bottom_pad = sc(8) + if media { sc(MEDIA_H) } else { 0 };
@@ -190,7 +199,13 @@ unsafe fn paint_cards(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[Option<T
         let x = close_rect(c);
         text(mem, &win_title(w), RECT { left: c.left + sc(30), top: c.top, right: x.left - sc(4), bottom: c.top + t }, pal().text, 0);
         if on || pointed {
-            text(mem, "\u{2715}", x, pal().text, DT_CENTER);
+            // red under the pointer, like every Windows close box (#610)
+            let hot = close_hot(host, c);
+            if hot {
+                fill(mem, x, 0x001C_2BC4, sc(4));
+                frame.opaque(x, sc(4));
+            }
+            text(mem, "\u{2715}", x, if hot { 0x00FF_FFFF } else { pal().text }, DT_CENTER);
         }
         // Some windows register a thumbnail without supplying pixels. Paint the large icon anyway,
         // entirely under the destination so a frame, when available, covers it without a second icon showing.
@@ -345,7 +360,9 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
                 p.media_hot = mh;
                 c
             });
-            if changed {
+            thread_local!(static ON_X: Cell<bool> = const { Cell::new(false) });
+            let on_x = PV.with_borrow(|p| card_at(&p.rects, x, y).is_some_and(|k| close_hot(hwnd, &p.rects[k])));
+            if ON_X.replace(on_x) != on_x || changed {
                 InvalidateRect(hwnd, null(), 0);
             }
         }
