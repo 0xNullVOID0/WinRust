@@ -91,8 +91,7 @@ unsafe fn fullscreen_app() -> bool {
     if now().saturating_sub(at) < 500 {
         return v;
     }
-    let mut q = 0;
-    let v = windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut q) >= 0 && matches!(q, 2..=4);
+    let v = crate::quns_fullscreen();
     FS.set((now(), v));
     v
 }

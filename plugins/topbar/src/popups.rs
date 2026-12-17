@@ -371,11 +371,20 @@ pub(super) fn vol_tip() -> String {
     }
 }
 
-/// Shows `s` in a small rounded popup above the bar, centered on screen x `cx`.
-pub(super) unsafe fn show_tip(s: String, cx: i32) {
+/// Fullscreen / presentation states where raising a desktop-band TOPMOST tooltip would knock an exclusive-fullscreen game out (#723).
+unsafe fn tip_suppressed() -> bool {
+    if FULLSCREEN.load(Relaxed) {
+        return true;
+    }
+    let bar = BAR.load(Relaxed) as HWND;
+    (!bar.is_null() && fullscreen_now(bar)) || quns_fullscreen()
+}
+
+/// Shows `s` in a small rounded popup above the bar, centered on screen x `cx`. Returns false when suppressed or empty.
+pub(super) unsafe fn show_tip(s: String, cx: i32) -> bool {
     let tw = TIPWND.get();
-    if s.is_empty() || tw.is_null() {
-        return;
+    if s.is_empty() || tw.is_null() || tip_suppressed() {
+        return false;
     }
     let (dc, f) = (GetDC(tw), tip_font());
     let of = SelectObject(dc, f);
@@ -391,11 +400,12 @@ pub(super) unsafe fn show_tip(s: String, cx: i32) {
         let y = (cx - h / 2).min(GetSystemMetrics(SM_CYSCREEN) - h - sc(4)).max(sc(4));
         SetWindowPos(tw, HWND_TOPMOST, side_x(w), y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(tw, null(), 1);
-        return;
+        return true;
     }
     let x = (cx - w / 2).min(GetSystemMetrics(SM_CXSCREEN) - w - sc(4)).max(sc(4));
     SetWindowPos(tw, HWND_TOPMOST, x, if at_top() { bar_h() - bar_off() + sc(6) } else { bar_top() + bar_off() - h - sc(6) }, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(tw, null(), 1);
+    true
 }
 
 /// The pointer is still about where the switcher found it: a hand resting on the mouse while typing Alt+Tab nudges it a
@@ -420,5 +430,9 @@ pub(super) unsafe fn clipped(c: &RECT) -> bool {
 
 pub(super) unsafe fn hide_tip(bar: HWND) {
     KillTimer(bar, 2);
-    ShowWindow(TIPWND.get(), SW_HIDE);
+    KillTimer(bar, 6);
+    let tw = TIPWND.get();
+    if !tw.is_null() {
+        ShowWindow(tw, SW_HIDE);
+    }
 }

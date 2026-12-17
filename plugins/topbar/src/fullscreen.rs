@@ -15,6 +15,16 @@ pub(super) unsafe fn fullscreen_now(bar: HWND) -> bool {
     fullscreen_monitors(bar).iter().any(|m| (m[0], m[1]) == (0, 0))
 }
 
+fn quns_is_fullscreen(state: i32) -> bool {
+    matches!(state, 2..=4) // QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE
+}
+
+/// True when Windows reports a fullscreen game, video, or presentation via `SHQueryUserNotificationState`.
+pub(crate) unsafe fn quns_fullscreen() -> bool {
+    let mut q = 0;
+    windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut q) >= 0 && quns_is_fullscreen(q)
+}
+
 /// Does a fullscreen window keep its monitor while `fg` has the focus? Yes unless something else was brought up on that
 /// very monitor: working on another screen does not end a video or a game on this one.
 pub(super) fn keeps_fullscreen(is_fg: bool, fg_is_desktop: bool, fg_on_its_monitor: bool) -> bool {
@@ -292,5 +302,21 @@ pub(super) unsafe fn keep_in_place(hwnd: HWND) {
     if IsWindowVisible(hwnd) == 0 || (r.left, r.top) != bar_pos() {
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         place(hwnd);
+    }
+}
+
+#[cfg(test)]
+mod quns_tests {
+    use super::quns_is_fullscreen;
+
+    #[test]
+    fn matches_fullscreen_and_presentation_states() {
+        assert!(!quns_is_fullscreen(1)); // QUNS_NOT_PRESENT
+        assert!(quns_is_fullscreen(2));  // QUNS_BUSY
+        assert!(quns_is_fullscreen(3));  // QUNS_RUNNING_D3D_FULL_SCREEN
+        assert!(quns_is_fullscreen(4));  // QUNS_PRESENTATION_MODE
+        assert!(!quns_is_fullscreen(5)); // QUNS_ACCEPTS_NOTIFICATIONS
+        assert!(!quns_is_fullscreen(6)); // QUNS_QUIET_TIME
+        assert!(!quns_is_fullscreen(7)); // QUNS_APP
     }
 }
