@@ -200,7 +200,8 @@ pub(super) unsafe fn win_meta(w: HWND) -> (String, HICON) {
     if let Some(v) = META.with_borrow(|m| m.get(&(w as usize)).filter(|e| e.0 == pid && now.saturating_sub(e.1) < META_TTL).map(|e| (e.2.clone(), e.3))) {
         return v;
     }
-    let v = (win_aumid(w), win_icon(w));
+    let aumid = win_aumid(w);
+    let v = (aumid.clone(), win_icon(w, &aumid));
     META.with_borrow_mut(|m| {
         if m.len() > 512 {
             m.clear(); // closed windows never leave on their own
