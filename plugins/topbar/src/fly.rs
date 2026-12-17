@@ -120,6 +120,7 @@ pub static PREVIEW: AtomicBool = AtomicBool::new(false); // `--preview`: stays o
 const READS_READY: u32 = WM_APP + 1;
 const WIFI_CHANGED: u32 = WM_APP + 2;
 const BRIGHTNESS_CHANGED: u32 = WM_APP + 3;
+const RADIOS_CHANGED: u32 = WM_APP + 4;
 static READ_TARGET: AtomicIsize = AtomicIsize::new(0);
 /// The names apps go by in the Start menu, once load_apps has read it: by exe path and by store app id (both lower case).
 pub(crate) static APP_NAMES: Mutex<Option<(std::collections::HashMap<String, String>, std::collections::HashMap<String, String>)>> = Mutex::new(None);
@@ -267,6 +268,9 @@ fn networks_changed() {
 /// A radio operation has finished. Ask the current panel for a fresh list, never publish old data.
 pub(crate) fn wifi_changed() { wake_reads(WIFI_CHANGED); }
 
+/// Radio presence or state finished refreshing in `quick`: resize and repaint Quick Settings if open.
+pub(crate) fn radios_changed() { wake_reads(RADIOS_CHANGED); }
+
 unsafe fn deliver_reads(hw: HWND, k: Kind) {
     let generation = READ_GENERATION.get();
     let quick = QUICK_READ.with_borrow_mut(|slot| slot.take(generation));
@@ -397,7 +401,6 @@ const TILE_H: i32 = 84;
 const TILE_DX: i32 = TILE_W + 8;
 const TILE_DY: i32 = TILE_H + 8;
 
-const SL_TOP: i32 = 16 + TILE_DY * 3 + 4; // the sliders' first row, under the tiles
 const SL_PCT_W: i32 = 46; // room at the right end of a slider row for its percentage label
 const OUTPUT_H: i32 = 36;
 const MEDIA_H: i32 = 68; // the player card (and its gap) under the sliders
@@ -409,10 +412,12 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
     let (w, h) = size(k);
     match k {
         Kind::Quick => {
-            // a 3x3 grid of tiles; Wi-Fi, Bluetooth and the hotspot have a round "more" button in the corner (found first: act_at searches backwards)
+            // 3-column grid of supported tiles; Wi-Fi, Bluetooth and the hotspot have a round "more" button in the corner (found first: act_at searches backwards)
             let mut v = vec![];
-            for i in 0..TILES {
-                v.push((tile_rect(i), Act::Tile(i)));
+            for i in visible_tiles() {
+                if let Some(rc) = tile_rect(i) {
+                    v.push((rc, Act::Tile(i)));
+                }
                 v.extend(more_rect(i));
             }
             let mc = media_card(w);
@@ -437,6 +442,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 v.push((r(w - QM - 36, h - QM - 36, w - QM, h - QM), Act::Settings("ms-settings:")));
                 return v;
             }
+            let mut y = sl_top();
             if BRIGHT.get() >= 0 {
                 v.push((r(64, y, w - 24, y + 40), Act::BrightSlide));
                 y += 44;
@@ -1206,15 +1212,19 @@ unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> bool, [f_txt, 
     };
 
     let drawn = tiles_drawn();
-    let grab = TILE_GRAB.get().filter(|&g| dragging(g));
+    let vis = visible_tiles();
+    let grab = TILE_GRAB.get().filter(|&g| dragging(g) && vis.contains(&g.0));
     let lifted = grab.map(|g| g.0 as usize);
     // the place each tile is in, or is making for while one is dragged over the others; the dragged one keeps the
     // shape of the place it was taken from until it is dropped
-    let to = match grab {
-        Some((t, _, (x, y))) => tile_under(x, y).map_or(order(), |u| moved(order(), t, u)),
-        None => order(),
-    };
-    let mut ids: Vec<usize> = (0..tiles.len()).filter(|&i| Some(i) != lifted).collect();
+    let to = visible_order(
+        match grab {
+            Some((t, _, (x, y))) => tile_under(x, y).map_or(order(), |u| moved(order(), t, u)),
+            None => order(),
+        },
+        tile_caps(),
+    );
+    let mut ids: Vec<usize> = vis.into_iter().map(|i| i as usize).filter(|&i| Some(i) != lifted).collect();
     ids.extend(lifted); // last, so it passes over the others
     for i in ids {
         let (glyph, label, sub) = &tiles[i];
@@ -1709,6 +1719,10 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             });
             deliver_reads(hw, k);
         }
+        RADIOS_CHANGED if k == Kind::Quick => {
+            resize_state_panel(hw, k);
+            InvalidateRect(hw, null(), 0);
+        }
         WM_PAINT => paint(hw, k),
         WM_ERASEBKGND => return 1,
         WM_APP_ICON => {
@@ -1839,7 +1853,9 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 match tile_under(x, y) {
                     // not moved: a click (a drag that came back to its own place does nothing)
                     Some(i) if i == g.0 && !dragging((g.0, g.1, (x, y))) => {
-                        run_act(Act::Tile(i), tile_rect(i), x);
+                        if let Some(rc) = tile_rect(i) {
+                            run_act(Act::Tile(i), rc, x);
+                        }
                     }
                     Some(i) if i != g.0 => set_order(moved(order(), g.0, i)),
                     _ => {}
@@ -2270,5 +2286,19 @@ mod tile_tests {
         assert_eq!(moved(o, 0, 2), [1, 2, 0, 3, 4, 5, 6, 7, 8]);
         assert_eq!(moved(o, 8, 0), [8, 0, 1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(moved(o, 4, 4), o);
+    }
+
+    #[test]
+    fn visible_order_hides_missing_radios_and_preserves_saved_order() {
+        let base = parse_order("");
+        let none = TileCaps { wifi: false, bluetooth: false, airplane: false, hotspot: false };
+        let vis = visible_order(base, none);
+        assert_eq!(vis, vec![3, 4, 5, 7, 8]);
+        assert_eq!(tile_rows_for(vis.len()), 2);
+        // Reordering visible tiles preserves hidden IDs so plugging in a USB adapter restores them.
+        let reordered = moved(base, 8, 3);
+        assert_eq!(visible_order(reordered, none), vec![8, 3, 4, 5, 7]);
+        assert_eq!(visible_order(reordered, TileCaps { wifi: true, bluetooth: false, airplane: true, hotspot: true }), vec![0, 2, 8, 3, 4, 5, 6, 7]);
+        assert_eq!(tile_rows_for(9), 3);
     }
 }

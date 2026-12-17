@@ -547,7 +547,19 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         // left: the language picker; right: straight to the next one (Win+Space is explorer's, gone under rs-shell)
         LANG if left => lang_menu(BAR.load(Relaxed) as HWND),
         LANG => next_lang(BAR.load(Relaxed) as HWND, false),
-        WIFI_I => fly::toggle_click(if left { fly::Kind::Quick } else { fly::Kind::Wifi }), // right click: the network list
+        WIFI_I if left => fly::toggle_click(fly::Kind::Quick),
+        WIFI_I => match net_right_click(quick::has_wifi()) {
+            NetRightClick::WifiFlyout => fly::toggle_click(fly::Kind::Wifi),
+            NetRightClick::SettingsMenu => {
+                // right click with no wireless adapter: only Network settings (like Windows 11's Ethernet icon)
+                let items = vec![
+                    fly::MItem::new(t!("Параметры сети", "Network settings", ja: "ネットワーク設定", pt: "Configurações de rede", zh: "网络设置", es: "Configuración de red", de: "Netzwerkeinstellungen", fr: "Paramètres réseau", tr: "Ağ ayarları", tw: "網路設定")),
+                ];
+                fly::menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), WIFI_I), None, items, |_| {
+                    open(&wide("ms-settings:network"));
+                });
+            }
+        },
         // right click on the speaker: straight to the list of sound outputs
         VOL_I if !left => {
             fly::close_now();
@@ -682,6 +694,16 @@ unsafe fn min_rect(info: *mut ShellHookInfo, bar: HWND) {
     }
     let (top, x) = (bar_top() + sc(4), x + bar_x_w().0);
     (*info).rc = RECT { left: x, top, right: x + bw, bottom: top + bar_h() - sc(8) };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NetRightClick {
+    WifiFlyout,
+    SettingsMenu,
+}
+
+fn net_right_click(has_wifi: bool) -> NetRightClick {
+    if has_wifi { NetRightClick::WifiFlyout } else { NetRightClick::SettingsMenu }
 }
 
 /// Screen x of the middle of a bar element, for its tooltip and menus.
@@ -1221,6 +1243,7 @@ fn main() {
         place(hwnd);
         refresh();
         update_remote_fg(GetForegroundWindow());
+        quick::refresh();
         announce(); // apps already running re-add their icons to us
         SetTimer(hwnd, 1, 1000, None); // status poll; windows come from win_event
         SetTimer(hwnd, LANG_TIMER, 80, None); // Shift can change IME mode without changing the layout or focus
@@ -1715,6 +1738,12 @@ mod tests {
         assert!(at(-1, false, false) == Link::Offline); // nothing at all: the crossed-out wifi icon
         assert!(at(80, true, true) == Link::Cable); // a cable in use outranks connected wifi (#555)
         assert_eq!((arcs_lit(0), arcs_lit(40), arcs_lit(100)), (1, 2, 3));
+    }
+
+    #[test]
+    fn network_right_click_opens_wifi_only_when_wireless_present() {
+        assert_eq!(super::net_right_click(true), super::NetRightClick::WifiFlyout);
+        assert_eq!(super::net_right_click(false), super::NetRightClick::SettingsMenu);
     }
 
     #[test]
