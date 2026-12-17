@@ -45,7 +45,6 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             SetTimer(h, 11, 1500, None); // refresh_if_changed
             let himl = ImageList_Create(THUMB, THUMB, ILC_COLOR32, 64, 64);
             put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl as isize);
-            put(list, LVM_SETICONSPACING, 0, ((THUMB as isize + 34) << 16) | (THUMB as isize + 24));
             let _ = TX.set(sh::start_thumbs(h as isize));
             ST.with_borrow_mut(|st| st.himl = himl as isize);
             // the same columns, in the same order, as Explorer's details view
@@ -155,14 +154,20 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                 // a request that arrives while ST is borrowed is skipped; icon extraction runs outside the borrow (#722)
                 let need_icon = ST.with(|c| {
                     let Ok(mut st) = c.try_borrow_mut() else { return None };
-                    let State { dir, rows, thumbs, .. } = &mut *st;
+                    let State { dir, rows, labels, thumbs, .. } = &mut *st;
                     let drives = this_pc(dir) && !ui::searching();
                     let i = usize::try_from(it.iItem).ok()?;
+                    let n = rows.len();
                     let r = rows.get_mut(i)?;
                     if it.mask & LVIF_TEXT != 0 && it.cchTextMax > 0 {
                         let s = if drives { ui::drive_text(&r.name, it.iSubItem) }
                             else if r.hdr { if it.iSubItem == 0 { r.name[1..].to_string() } else { String::new() } }
-                            else { match it.iSubItem { 0 => shown_name(&r.name, desk()), 1 => date_text(r.time), 2 => type_text(&r.name, r.dir), _ if r.dir && r.size == 0 => String::new(), _ => size_text(r.size) } };
+                            else { match it.iSubItem { 0 if *thumbs => {
+                                // thumbnail labels are built only for the items the list asks for (visible ones)
+                                if labels.len() != n { labels.resize(n, String::new()); }
+                                if labels[i].is_empty() { labels[i] = ui::thumb_label(list, &shown_name(&r.name, false)); }
+                                labels[i].clone()
+                            }, 0 => shown_name(&r.name, desk()), 1 => date_text(r.time), 2 => type_text(&r.name, r.dir), _ if r.dir && r.size == 0 => String::new(), _ => size_text(r.size) } };
                         let u: Vec<u16> = s.encode_utf16().take(it.cchTextMax as usize - 1).collect();
                         ptr::copy_nonoverlapping(u.as_ptr(), it.pszText, u.len());
                         *it.pszText.add(u.len()) = 0;
@@ -238,6 +243,7 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                     st.rows.len()
                 });
                 reset_thumbs();
+                if ST.with_borrow(|st| st.thumbs) { ui::thumb_spacing(list); } // rows moved: fit their labels again
                 put(list, LVM_REDRAWITEMS, 0, n as isize - 1);
             }
             LVN_BEGINDRAG => {

@@ -224,6 +224,7 @@ pub(super) fn list_view(list: HWND, drives: bool) {
         ui::row_height(list, !thumbs);
         put(list, LVM_SETVIEW, mode as usize, 0);
     }
+    if thumbs { unsafe { ui::thumb_spacing(list) }; } // labels and cell height follow this folder's names
 }
 
 pub(super) fn reload(h: HWND) { load(h, cur_dir()); }

@@ -211,13 +211,116 @@ fn style_list_with_font(list: HWND, body: isize) {
 pub const ROW_H: i32 = 36;
 
 /// Details rows get ROW_H tall through an empty 1 px wide state image list (a row is as tall as its tallest image).
-/// Off for the thumbnail view, where a state image would take room next to every thumbnail.
+/// The thumbnail view instead gets icon cells sized by `thumb_spacing`, which always leaves room for two lines.
 pub fn row_height(list: HWND, on: bool) {
     unsafe {
         let il = if on { ImageList_Create(1, sc(ROW_H), ILC_COLOR32, 1, 1) as isize } else { 0 };
         let old = SendMessageW(list, LVM_SETIMAGELIST, LVSIL_STATE as usize, il);
         if old != 0 { ImageList_Destroy(old as _); }
+        if !on && !desk() { thumb_spacing(list); }
     }
+}
+
+/// Thumbnail cells: THUMB px for the picture plus room for two lines of the list's current font, at any DPI.
+/// The cell height is fixed instead of measuring every name in the folder: a big folder has to open at once.
+/// Labels are built on demand by `thumb_label` and cut to two lines, so the list never draws a selected item's
+/// label over the row below.
+pub(crate) unsafe fn thumb_spacing(list: HWND) {
+    let cx = THUMB + 24;
+    let dc = GetDC(list);
+    let old = SelectObject(dc, SendMessageW(list, WM_GETFONT, 0, 0) as HGDIOBJ);
+    let mut tm: TEXTMETRICW = std::mem::zeroed();
+    GetTextMetricsW(dc, &mut tm);
+    SelectObject(dc, old);
+    ReleaseDC(list, dc);
+    let line_h = (tm.tmHeight + tm.tmExternalLeading).max(1);
+    ST.with(|c| {
+        if let Ok(mut st) = c.try_borrow_mut() {
+            // labels are refilled lazily when the list asks for a visible item; empty = not built yet
+            let n = st.rows.len();
+            st.labels.clear();
+            st.labels.resize(n, String::new());
+        }
+    });
+    let cy = THUMB + line_h * 2 + sc(6);
+    let want = ((cy as isize) << 16) | cx as isize;
+    if put(list, LVM_GETITEMSPACING, 0, 0) != want { put(list, LVM_SETICONSPACING, 0, want); }
+}
+
+/// Label under a thumbnail: `name` wrapped to at most two lines of the list font, with a trailing ellipsis when it
+/// does not fit. Called for visible items only.
+pub(crate) unsafe fn thumb_label(list: HWND, name: &str) -> String {
+    let cx = THUMB + 24;
+    let dc = GetDC(list);
+    let old = SelectObject(dc, SendMessageW(list, WM_GETFONT, 0, 0) as HGDIOBJ);
+    let mut tm: TEXTMETRICW = std::mem::zeroed();
+    GetTextMetricsW(dc, &mut tm);
+    let line_h = (tm.tmHeight + tm.tmExternalLeading).max(1);
+    let (label, _) = fit_label(dc, name, cx - 4, line_h);
+    SelectObject(dc, old);
+    ReleaseDC(list, dc);
+    label
+}
+
+/// Rows `s` takes at `width`, wrapped by the list's own rule (DrawText with DT_WORDBREAK). DrawText does not split a
+/// word with no break in it: `label_width` tells whether such a line overflows the cell.
+unsafe fn label_lines(dc: HDC, s: &str, width: i32, line_h: i32) -> i32 {
+    let mut r = RECT { left: 0, top: 0, right: width.max(1), bottom: 0 };
+    DrawTextW(dc, w(s).as_ptr(), -1, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    ((r.bottom - r.top + line_h / 2) / line_h).max(1)
+}
+
+/// Width `s` takes on a single line.
+unsafe fn label_width(dc: HDC, s: &str) -> i32 {
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    DrawTextW(dc, w(s).as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+    r.right - r.left
+}
+
+/// Longest prefix of `chars` whose width fits `width` (binary search: a prefix is never wider than a longer one).
+unsafe fn fit_prefix(dc: HDC, chars: &[char], width: i32, ellipsis: bool) -> usize {
+    let build = |k: usize| { let mut t: String = chars[..k].iter().collect(); if ellipsis { t.push('…'); } t };
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if label_width(dc, &build(mid)) <= width { lo = mid; } else { hi = mid - 1; }
+    }
+    lo
+}
+
+/// `(label under the thumbnail, takes two lines)`: `s` itself while it wraps into at most two lines, else its longest
+/// prefix that still fits with a trailing ellipsis. A single word wider than the cell is split over two lines with a
+/// hard line break (the list breaks only at spaces), with an ellipsis when even two lines are not enough.
+unsafe fn fit_label(dc: HDC, s: &str, width: i32, line_h: i32) -> (String, bool) {
+    let n = label_lines(dc, s, width, line_h);
+    if n == 1 {
+        if label_width(dc, s) <= width { return (s.to_string(), false); }
+        let chars: Vec<char> = s.chars().collect();
+        let k = fit_prefix(dc, &chars, width, false);
+        let rest = &chars[k..];
+        let mut t: String = chars[..k].iter().collect();
+        t.push('\n');
+        if label_width(dc, &rest.iter().collect::<String>()) <= width {
+            t.extend(rest);
+        } else {
+            let k2 = fit_prefix(dc, rest, width, true);
+            t.extend(&rest[..k2]);
+            t.push('…');
+        }
+        return (t, true);
+    }
+    if n <= 2 { return (s.to_string(), true); }
+    let chars: Vec<char> = s.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let mut t: String = chars[..mid].iter().collect();
+        t.push('…');
+        if label_lines(dc, &t, width, line_h) <= 2 { lo = mid; } else { hi = mid - 1; }
+    }
+    let mut t: String = chars[..lo].iter().collect();
+    t.push('…');
+    (t, true)
 }
 
 thread_local! {
@@ -249,9 +352,18 @@ pub(crate) unsafe fn select_rename_stem(edit: HWND, is_dir: bool, name: &str) {
 
 /// Aligns and styles the native SysListView32 rename EDIT control to match list_draw's custom row layout.
 pub unsafe fn begin_rename(list: HWND, edit: HWND, item: usize, is_dir: bool, name: &str) {
+<<<<<<< HEAD
     select_rename_stem(edit, is_dir, name);
+=======
+>>>>>>> pr/742
     let (drives, thumbs) = ST.with(|c| c.try_borrow().map_or((false, true), |s| (this_pc(&s.dir) && !searching(), s.thumbs)));
-    if thumbs && !drives { return; }
+    if thumbs && !drives {
+        // the thumbnail view hands the list a shortened label: once the list has filled the box, put the whole name back
+        let full = Box::into_raw(Box::new((w(name), stem_utf16_len(name, is_dir))));
+        PostMessageW(edit, WM_LABEL_FULL, 0, full as isize);
+        return;
+    }
+    PostMessageW(edit, EM_SETSEL, 0, stem_utf16_len(name, is_dir) as isize);
     let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
     if SendMessageW(list, LVM_GETITEMRECT, item, &mut r as *mut _ as isize) == 0 { return; }
     let cw0 = SendMessageW(list, LVM_GETCOLUMNWIDTH, 0, 0) as i32;
