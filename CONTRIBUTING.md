@@ -76,5 +76,6 @@ Before opening a pull request:
 - Build the project and run the applicable tests listed above.
 - Summarize the change, link the related issue, and list the tests or manual checks you performed.
 - Call out compatibility concerns, user-visible changes, and any changes to Windows settings or installation behavior.
+- For UI or visual changes, include a screenshot, GIF, or short demo video in the pull request description.
 
 Pull requests are built and tested by GitHub Actions on Windows. The project is licensed under either the [MIT License](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at your option.
