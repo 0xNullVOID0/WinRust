@@ -16,8 +16,25 @@ pub(super) unsafe fn open_store() -> bool {
     true
 }
 
+// The touch keyboard's own switch: the COM object Windows' tray button uses (an undocumented but long-stable class). Starting
+// TabTip.exe again does nothing while it already runs, which is how it sits from boot on (#807).
+#[windows::core::interface("37c994e7-432b-4834-a2f7-dce1f13b834b")]
+unsafe trait ITipInvocation: windows::core::IUnknown {
+    fn toggle(&self, wnd: *mut std::ffi::c_void) -> windows::core::HRESULT;
+}
+
+unsafe fn toggle_touch_keyboard() -> bool {
+    use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance};
+    let clsid = windows::core::GUID::from_u128(0x4ce576fa_83dc_4f88_951c_9d0782b4e376);
+    CoCreateInstance::<_, ITipInvocation>(&clsid, None, CLSCTX_LOCAL_SERVER)
+        .is_ok_and(|t| t.toggle(GetDesktopWindow()).is_ok())
+}
+
 /// The touch keyboard (TabTip), else the classic on-screen keyboard. Windows opens it by itself only for the Explorer shell.
 pub fn touch_keyboard() {
+    if unsafe { toggle_touch_keyboard() } {
+        return;
+    }
     let tip = std::env::var_os("CommonProgramFiles").map(|p| std::path::PathBuf::from(p).join(r"microsoft shared\ink\TabTip.exe"));
     let exe = tip.filter(|p| p.is_file()).unwrap_or_else(|| "osk.exe".into());
     let _ = std::process::Command::new(exe).spawn();
