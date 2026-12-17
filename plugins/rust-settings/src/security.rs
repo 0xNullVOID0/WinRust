@@ -91,10 +91,18 @@ unsafe extern "system" {
     fn WscGetSecurityProviderHealth(providers: u32, health: *mut i32) -> i32;
 }
 
+/// wscapi.dll exists (Windows Server has none). It is delay-loaded, so calling into a missing one would end the process.
+fn security_center() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| !unsafe { LoadLibraryExW(windows_sys::w!("wscapi.dll"), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_null())
+}
+
 /// 1 = firewall, 4 = antivirus; the Security Center counts third-party products too.
 fn health(provider: u32) -> String {
     let mut h = -1;
-    match (unsafe { WscGetSecurityProviderHealth(provider, &mut h) }, h) {
+    let result = if security_center() { unsafe { WscGetSecurityProviderHealth(provider, &mut h) } } else { -1 };
+    match (result, h) {
         (0, 0) => t!("в порядке", "OK", ja: "正常", pt: "OK", zh: "正常", es: "correcto", de: "in Ordnung", fr: "OK", tr: "sorun yok", tw: "正常", ko: "정상").into(),
         (0, _) => t!("требует внимания", "needs attention", ja: "要確認", pt: "requer atenção", zh: "需要注意", es: "requiere atención", de: "Aufmerksamkeit erforderlich", fr: "attention requise", tr: "dikkat gerekiyor", tw: "需要注意", ko: "확인 필요").into(),
         _ => t!("неизвестно", "unknown", ja: "不明", pt: "desconhecido", zh: "未知", es: "desconocido", de: "unbekannt", fr: "inconnu", tr: "bilinmiyor", tw: "未知", ko: "알 수 없음").into(),

@@ -421,7 +421,7 @@ pub(super) fn layout(w: i32) -> Layout {
         let n = primary_n() as i32;
         let a0 = mac::apps_x0();
         let btn_x = (0..n).map(|i| if i == 0 { pad } else { a0 + (i - 1) * bw }).collect();
-        return Layout { lead: 0, gear_x: -100_000, start_x: pad, x0: a0 - bw, bw, gap: 0, power, apps, sys, wid, clock, btn_x, btn_w: vec![bw; n as usize] };
+        return Layout { lead: 0, gear_x: -100_000, start_x: pad, x0: a0 - bw, bw, gap: 0, power, apps, sys, wid, clock, btn_x, btn_w: vec![bw; n as usize], edge: false };
     }
     let gap = sc(4);
     let clock = (w - sc(6) - clock_w(), w - sc(6));

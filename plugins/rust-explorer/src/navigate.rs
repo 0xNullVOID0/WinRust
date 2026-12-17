@@ -192,11 +192,9 @@ pub(super) fn tab_close_at(h: HWND, i: usize) {
 
 pub(super) fn toggle_view(h: HWND) {
     if this_pc(&cur_dir()) && !ui::searching() { return; }
-    let (list, on) = ST.with_borrow_mut(|st| { st.thumbs = !st.thumbs; (st.list, st.thumbs) });
+    let on = ST.with_borrow_mut(|st| { st.thumbs = !st.thumbs; st.thumbs });
     THUMBS.store(on, Relaxed);
-    ui::row_height(list, !on);
-    put(list, LVM_SETVIEW, if on { LV_VIEW_ICON } else { LV_VIEW_DETAILS } as usize, 0);
-    reload(h);
+    reload(h); // picks the view's list (details, plain icons or the date-grouped icon list) and lays it out
 }
 
 #[cfg(test)]
@@ -205,9 +203,9 @@ mod icon_reentrancy_tests {
 
     fn sample_state(dir: &str, names: &[&str]) -> RefCell<State> {
         RefCell::new(State {
-            list: ptr::null_mut(), tab: ptr::null_mut(), edit: ptr::null_mut(),
+            list: ptr::null_mut(), main_list: ptr::null_mut(), glist: ptr::null_mut(), grouped_icons: false, collapsed: 0, hidden: Default::default(), ghiml: 0, tab: ptr::null_mut(), edit: ptr::null_mut(),
             dir: PathBuf::from(dir), labels: vec![],
-            rows: names.iter().map(|&n| Row { name: n.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false }).collect(),
+            rows: names.iter().map(|&n| Row { name: n.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect(),
             thumbs: false, himl: 0, tabs: vec![], active: 0, hist: Hist::default(),
         })
     }
