@@ -2209,6 +2209,15 @@ mod tests {
     }
 
     #[test]
+    fn numbers_in_names_sort_by_value_like_explorer() {
+        let mut v: Vec<Row> = ["10", "2", "1", "100", "11", "01", "1-10", "1-2", "a10", "a2", "a1", "b", "A", "img10", "img2", "file 10", "file 2", "x.txt", "x (1).txt"].iter().map(|n| r(n, false, 0, 0)).collect();
+        sort_rows(&mut v, 0, true);
+        assert_eq!(names(&v), ["01", "1", "1-2", "1-10", "2", "10", "11", "100", "A", "a1", "a2", "a10", "b", "file 2", "file 10", "img2", "img10", "x (1).txt", "x.txt"]);
+        sort_rows(&mut v, 0, false); // newest first: the same order reversed
+        assert_eq!(names(&v), ["x.txt", "x (1).txt", "img10", "img2", "file 10", "file 2", "b", "a10", "a2", "a1", "A", "100", "11", "10", "2", "1-10", "1-2", "1", "01"]);
+    }
+
+    #[test]
     fn history_goes_back_and_forward_and_a_new_visit_drops_the_forward_trail() {
         let mut h = Hist::default();
         for p in ["a", "b", "c"] { h.visit(p.into()); }
