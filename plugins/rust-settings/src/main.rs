@@ -130,7 +130,8 @@ enum Cmd {
     Vpn(ext::Vpn),
     CleanTemp,
     EmptyBin,
-    Uninstall(String),
+    /// The uninstall command and the program's icon (file, index).
+    Uninstall(String, Option<(String, i32)>),
     BtPair(String),
     BtDevice(String), // a paired device: click connects, right click offers to remove it
     BtScan,
