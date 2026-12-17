@@ -7,7 +7,8 @@
 // Look: topbar's palette, painted tabs / toolbar / address pill and status line (src/ui.rs), dark title bar and list.
 // Clipboard is the system one (Ctrl+C/X/V interoperate with Explorer). Also: Alt+Left/Right back/forward, Alt+Up up,
 // Alt+Enter properties, F5 refresh, Ctrl+H hidden files, click a column header to sort, right click on empty space = folder menu,
-// middle click on a folder = open it in a new tab.
+// middle click on a folder = open it in a new tab. Like Explorer: Ctrl+wheel steps the thumbnail size (below the smallest:
+// details), Ctrl+Shift+1..4 / 6 pick a thumbnail size / details (on the desktop: Ctrl+wheel and Ctrl+Shift+2..4 set the icon size).
 // shortcuts: std::fs listing (not FindFirstFileEx large fetch), icons are extension-based (exe/lnk/ico/url/scr
 // per file) and synchronous (thumbnails: one background thread, 96px, no disk cache), internal copy/cut clipboard, silent rename errors,
 // search blocks the UI while it waits for the service (no async), the service pipe is admin-only so run as admin,
@@ -66,7 +67,16 @@ fn virt() -> (i32, i32, i32, i32) {
     unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) }
 }
 
-const THUMB: i32 = 96;
+/// Thumbnail edge in physical pixels; Ctrl+wheel steps it through THUMB_SIZES.
+static THUMB_PX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(96);
+fn thumb() -> i32 { THUMB_PX.load(Relaxed) }
+/// Ctrl+wheel steps of the thumbnail view in logical pixels, smallest first (Explorer: medium 48, large 96, extra large 256).
+const THUMB_SIZES: [i32; 8] = [48, 64, 80, 96, 128, 160, 192, 256];
+fn thumb_size_file() -> PathBuf { icons_marker().with_file_name("folder-thumb-size.txt") }
+/// The size last picked, in logical pixels; 64 by default (the fixed 96 px of before on a 150% screen).
+fn saved_thumb_size() -> i32 {
+    fs::read_to_string(thumb_size_file()).ok().and_then(|s| s.trim().parse().ok()).filter(|v| THUMB_SIZES.contains(v)).unwrap_or(64)
+}
 const GROUP_HEAD_PAD: i32 = 20; // top padding of the grouped icon view's pictures, so its 36 px date heading clears them
 const WM_THUMB: u32 = WM_APP + 2; // worker -> UI: wp = Box<(era, row, HBITMAP)>
 static GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); // bumped on every new listing; stale thumbnails are dropped
@@ -457,9 +467,10 @@ mod sh {
             for (era, row, path) in rx {
                 if era != super::GEN.load(std::sync::atomic::Ordering::Relaxed) { continue; }
                 let norm = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
+                let t = super::thumb();
                 let Ok(f) = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(&norm).as_ptr()), None) else { continue };
-                let Ok(bmp) = f.GetImage(SIZE { cx: super::THUMB, cy: super::THUMB }, SIIGBF_BIGGERSIZEOK) else { continue };
-                let padded = pad(bmp.0);
+                let Ok(bmp) = f.GetImage(SIZE { cx: t, cy: t }, SIIGBF_BIGGERSIZEOK) else { continue };
+                let padded = pad(bmp.0, t);
                 windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp.0 as _);
                 if padded.is_null() { continue; }
                 let b = Box::new((era, row, padded as isize));
@@ -480,11 +491,10 @@ mod sh {
         }
     }
 
-    /// Centers `src` (any size up to THUMB, 32-bit with alpha) on a transparent THUMB x THUMB bitmap: ImageList_Add needs exact sizes.
-    unsafe fn pad(src: *mut c_void) -> *mut c_void {
+    /// Centers `src` (any size up to `t`, 32-bit with alpha) on a transparent t x t bitmap: ImageList_Add needs exact sizes.
+    unsafe fn pad(src: *mut c_void, t: i32) -> *mut c_void {
         use windows_sys::Win32::Graphics::Gdi::*;
         unsafe {
-            let t = super::THUMB;
             let mut bm: BITMAP = std::mem::zeroed();
             GetObjectW(src as _, size_of::<BITMAP>() as i32, &mut bm as *mut _ as _);
             let mut bi: BITMAPINFO = std::mem::zeroed();
@@ -501,12 +511,12 @@ mod sh {
         }
     }
 
-    /// Like `pad`, but for the grouped icon view: places the THUMB x THUMB `src` at the bottom of a THUMB x
-    /// (THUMB + top) bitmap, leaving `top` transparent pixels above it for the taller date heading.
+    /// Like `pad`, but for the grouped icon view: places the thumb() square `src` at the bottom of a thumb() x
+    /// (thumb() + top) bitmap, leaving `top` transparent pixels above it for the taller date heading.
     pub unsafe fn pad_group(src: *mut c_void) -> *mut c_void {
         use windows_sys::Win32::Graphics::Gdi::*;
         unsafe {
-            let (t, top) = (super::THUMB, super::ui::sc(super::GROUP_HEAD_PAD));
+            let (t, top) = (super::thumb(), super::ui::sc(super::GROUP_HEAD_PAD));
             let mut bm: BITMAP = std::mem::zeroed();
             GetObjectW(src as _, size_of::<BITMAP>() as i32, &mut bm as *mut _ as _);
             let mut bi: BITMAPINFO = std::mem::zeroed();
@@ -1819,7 +1829,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_THUMB => {
                 let (era, row, bmp) = *Box::from_raw(wp as *mut (u32, usize, isize));
                 let (list, himl, ghiml, grouped) = ST.with_borrow(|st| (st.list, st.himl, st.ghiml, st.grouped_icons));
-                if era == GEN.load(std::sync::atomic::Ordering::Relaxed) {
+                // a picture made for the size before a Ctrl+wheel step does not fit the new image list
+                let mut bm: windows_sys::Win32::Graphics::Gdi::BITMAP = std::mem::zeroed();
+                windows_sys::Win32::Graphics::Gdi::GetObjectW(bmp as _, size_of::<windows_sys::Win32::Graphics::Gdi::BITMAP>() as i32, &mut bm as *mut _ as _);
+                if era == GEN.load(std::sync::atomic::Ordering::Relaxed) && bm.bmWidth == thumb() {
                     // the grouped icon view has its own taller image list, which leaves room above the picture for the heading
                     let idx = if grouped {
                         let gb = sh::pad_group(bmp as _);
@@ -2008,6 +2021,11 @@ fn main() {
                 if msg.lParam & (1 << 30) == 0 { tab_close(browser); } // only the first key-down, never auto-repeat
                 continue;
             }
+            // Ctrl+wheel over the icons: bigger or smaller, as in Explorer (the list itself would only scroll)
+            if msg.message == WM_MOUSEWHEEL && msg.wParam & 0x0008 != 0 && msg.hwnd == ST.with_borrow(|st| st.list) { // 8 = MK_CONTROL
+                zoom(GetAncestor(msg.hwnd, GA_ROOT), (msg.wParam >> 16) as u16 as i16 as i32);
+                continue;
+            }
             if desk() && desk::context_key(&msg) { continue; }
             // Shift+F10 arrives as WM_SYSKEYDOWN, which the list never reports as LVN_KEYDOWN: open the same menu as VK_APPS.
             // Only the list or the window itself: while an edit has focus its own menu must stay untouched (#670).
@@ -2086,6 +2104,26 @@ mod tests {
         assert_eq!(cy, 79);
         assert_eq!(1038 / cy, 13);
         assert_eq!(super::desktop_row_spacing(120, 96), 96); // do not squeeze short views excessively
+    }
+
+    #[test]
+    fn ctrl_wheel_steps_through_the_desktop_sizes() {
+        use super::desktop_size_step as step;
+        assert_eq!(step(100, true), 125);
+        assert_eq!(step(125, true), 125); // stays at the ends
+        assert_eq!(step(85, false), 75);
+        assert_eq!(step(75, false), 75);
+        assert_eq!(step(42, true), 125); // an unknown size counts as 100
+    }
+
+    #[test]
+    fn a_wheel_step_needs_a_whole_notch() {
+        use super::wheel_steps as steps;
+        assert_eq!(steps(0, 120), (1, 0));
+        assert_eq!(steps(0, -240), (-2, 0));
+        assert_eq!(steps(0, 40), (0, 40)); // touchpad: a third of a notch
+        assert_eq!(steps(80, 40), (1, 0));
+        assert_eq!(steps(80, -40), (0, -40)); // the other way starts again
     }
 
     #[test]

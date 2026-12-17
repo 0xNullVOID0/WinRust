@@ -229,12 +229,15 @@ pub fn row_height(list: HWND, on: bool) {
     }
 }
 
-/// Thumbnail cells of the grouped icon view: THUMB px for the picture plus `GROUP_HEAD_PAD` blank pixels above it
+/// Room per thumbnail across: the picture plus a margin, never narrower than a short name needs.
+fn thumb_cell_w() -> i32 { (thumb() + sc(24)).max(sc(88)) }
+
+/// Thumbnail cells of the grouped icon view: thumb() px for the picture plus `GROUP_HEAD_PAD` blank pixels above it
 /// for the date heading, and room for two lines of the list's current font, at any DPI.
 /// Labels are built on demand by `thumb_label` and cut to two lines, so the list never draws a selected item's
 /// label over the row below.
 pub(crate) unsafe fn thumb_spacing(list: HWND) {
-    let cx = THUMB + 24;
+    let cx = thumb_cell_w();
     let dc = GetDC(list);
     let old = SelectObject(dc, SendMessageW(list, WM_GETFONT, 0, 0) as HGDIOBJ);
     let mut tm: TEXTMETRICW = std::mem::zeroed();
@@ -252,7 +255,7 @@ pub(crate) unsafe fn thumb_spacing(list: HWND) {
     });
     // the grouped icon view's pictures carry extra top padding for its date heading rows
     let pad = if ST.with(|c| c.try_borrow().is_ok_and(|st| st.glist == list)) { sc(GROUP_HEAD_PAD) } else { 0 };
-    let cy = THUMB + pad + line_h * 2 + sc(6);
+    let cy = thumb() + pad + line_h * 2 + sc(6);
     let want = ((cy as isize) << 16) | cx as isize;
     if put(list, LVM_GETITEMSPACING, 0, 0) != want { put(list, LVM_SETICONSPACING, 0, want); }
 }
@@ -260,7 +263,7 @@ pub(crate) unsafe fn thumb_spacing(list: HWND) {
 /// Label under a thumbnail: `name` wrapped to at most two lines of the list font, with a trailing ellipsis when it
 /// does not fit. Called for visible items only.
 pub(crate) unsafe fn thumb_label(list: HWND, name: &str) -> String {
-    let cx = THUMB + 24;
+    let cx = thumb_cell_w();
     let dc = GetDC(list);
     let old = SelectObject(dc, SendMessageW(list, WM_GETFONT, 0, 0) as HGDIOBJ);
     let mut tm: TEXTMETRICW = std::mem::zeroed();
@@ -567,8 +570,8 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
 unsafe fn resize_group_images() {
     let himl = ST.with_borrow(|s| s.ghiml);
     let (mut cx, mut cy) = (0, 0);
-    if himl == 0 || ImageList_GetIconSize(himl as _, &mut cx, &mut cy) == 0 || cy == THUMB + sc(GROUP_HEAD_PAD) { return; }
-    ImageList_SetIconSize(himl as _, THUMB, THUMB + sc(GROUP_HEAD_PAD));
+    if himl == 0 || ImageList_GetIconSize(himl as _, &mut cx, &mut cy) == 0 || (cx, cy) == (thumb(), thumb() + sc(GROUP_HEAD_PAD)) { return; }
+    ImageList_SetIconSize(himl as _, thumb(), thumb() + sc(GROUP_HEAD_PAD));
     reset_thumbs();
     ST.with_borrow_mut(|s| s.rows.iter_mut().for_each(|r| r.thumb = -2));
 }
@@ -1726,7 +1729,7 @@ mod heading_tests {
             RegisterClassW(&wc);
             let h = CreateWindowExW(0, cls.as_ptr(), ptr::null(), WS_POPUP, 0, 0, 900, 600, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
             let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON, 0, 0, 800, 500, h, ptr::null_mut(), inst, ptr::null());
-            let gl = ImageList_Create(THUMB, THUMB, ILC_COLOR32, 4, 4);
+            let gl = ImageList_Create(thumb(), thumb(), ILC_COLOR32, 4, 4);
             SendMessageW(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, gl as isize);
             ST.with_borrow_mut(|st| st.rows = (0..400).map(|i| crate::Row { name: format!("f{i}"), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: (i / 200) as i8 }).collect());
             let paint = || {

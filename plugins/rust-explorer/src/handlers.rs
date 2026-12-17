@@ -45,7 +45,8 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             SetTimer(h, 7, 2000, None); // live wallpaper on / off (desk::check_live)
         } else {
             SetTimer(h, 11, 1500, None); // refresh_if_changed
-            let himl = ImageList_Create(THUMB, THUMB, ILC_COLOR32, 64, 64);
+            THUMB_PX.store(ui::sc(saved_thumb_size()), Relaxed);
+            let himl = ImageList_Create(thumb(), thumb(), ILC_COLOR32, 64, 64);
             put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl as isize);
             let _ = TX.set(sh::start_thumbs(h as isize));
             ST.with_borrow_mut(|st| st.himl = himl as isize);
@@ -62,7 +63,7 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             glist = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | LVS_ICON | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
             put(glist, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
             // own image list with `GROUP_HEAD_PAD` blank pixels above each picture (see pad_group)
-            let gl = ImageList_Create(THUMB, THUMB + ui::sc(GROUP_HEAD_PAD), ILC_COLOR32, 64, 64);
+            let gl = ImageList_Create(thumb(), thumb() + ui::sc(GROUP_HEAD_PAD), ILC_COLOR32, 64, 64);
             ghiml = gl as isize;
             put(glist, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, gl as isize);
             ui::style_browser_list(glist, edit);
@@ -368,6 +369,13 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                     0x48 if ctrl => { SHOW_HIDDEN.fetch_xor(true, Relaxed); } // Ctrl+H: hidden files
                     0x74 => if showing_drives() { ui::nav_refresh(); }, // F5: reload below
                     0x4D if ctrl => { toggle_view(h); return 0; } // Ctrl+M: details <-> thumbnails
+                    // Ctrl+Shift+1..4 / 6: Explorer's extra large, large, medium, small icons / details; on the desktop 2, 3, 4 =
+                    // large, medium, small icons
+                    0x31..=0x34 | 0x36 if ctrl && shift && !desk() => {
+                        if vk == 0x36 { set_thumbs(h, false); } else { set_thumb_size(h, [256, 96, 48, 48][vk as usize - 0x31]); }
+                        return 0;
+                    }
+                    0x32..=0x34 if ctrl && shift => set_desktop_scale([125, 100, 75][vk as usize - 0x32]), // reload below: icons follow the grid
                     0x54 if ctrl => tab_new(),
                     0x09 if ctrl => {
                         let next = ST.with_borrow(|st| (st.active + 1) % st.tabs.len());

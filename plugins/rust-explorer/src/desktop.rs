@@ -67,10 +67,27 @@ pub(super) fn desktop_menu_theme() -> PathBuf { icons_marker().with_file_name("d
 
 pub(super) fn desktop_scale_file() -> PathBuf { icons_marker().with_file_name("desktop-scale.txt") }
 
+/// The desktop sizes, smallest first: the "Desktop size" menu and Ctrl+wheel step through them.
+pub(super) const DESKTOP_SIZES: [u32; 4] = [75, 85, 100, 125];
+
 pub(super) fn desktop_scale() -> u32 {
     fs::read_to_string(desktop_scale_file()).ok().and_then(|s| s.trim().parse::<u32>().ok())
-        .filter(|v| [75, 85, 100, 125].contains(v))
+        .filter(|v| DESKTOP_SIZES.contains(v))
         .unwrap_or(if small_marker().exists() { 75 } else { 100 })
+}
+
+/// The next desktop size up or down from `size`, staying at the ends.
+pub(super) fn desktop_size_step(size: u32, bigger: bool) -> u32 {
+    let i = DESKTOP_SIZES.iter().position(|&s| s == size).unwrap_or(2);
+    DESKTOP_SIZES[if bigger { (i + 1).min(DESKTOP_SIZES.len() - 1) } else { i.saturating_sub(1) }]
+}
+
+/// Saves the desktop size and resizes icons, labels and grid; a reload after it maps the saved positions to the new grid.
+pub(super) fn set_desktop_scale(size: u32) {
+    let k = desktop_scale_file();
+    if let Some(parent) = k.parent() { let _ = fs::create_dir_all(parent); }
+    let _ = fs::write(k, size.to_string());
+    unsafe { apply_icon_size(ST.with_borrow(|st| st.list)) };
 }
 
 /// Fit one more usable row when the remaining desktop height is nearly a full icon cell.
@@ -244,20 +261,8 @@ pub(super) unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
         18 => open_term(&dir),
         19 => open_code(&dir),
         32 => flip_marker(&single_marker()),
-        40..=43 => { // keep saved icon positions, mapped to the new grid
-            let size = [75, 85, 100, 125][id as usize - 40];
-            let k = desktop_scale_file();
-            if let Some(parent) = k.parent() { let _ = fs::create_dir_all(parent); }
-            let _ = fs::write(k, size.to_string());
-            apply_icon_size(ST.with_borrow(|st| st.list));
-        }
-        12 => { // the grid changes with the size: icons are laid out again
-            let size = if desktop_scale() < 100 { 100 } else { 75 };
-            let k = desktop_scale_file();
-            if let Some(parent) = k.parent() { let _ = fs::create_dir_all(parent); }
-            let _ = fs::write(k, size.to_string());
-            apply_icon_size(ST.with_borrow(|st| st.list));
-        }
+        40..=43 => set_desktop_scale(DESKTOP_SIZES[id as usize - 40]), // keep saved icon positions, mapped to the new grid
+        12 => set_desktop_scale(if desktop_scale() < 100 { 100 } else { 75 }), // the grid changes with the size: icons are laid out again
         8..=11 => { // the saved cells are dropped: reload lays every icon out again, down the columns in sort order
             if id != 11 { SORT_COL.store([0, 1, 3][id as usize - 8], Relaxed); SORT_ASC.store(true, Relaxed); }
             let _ = fs::remove_file(desk::pos_file());
