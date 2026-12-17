@@ -225,6 +225,7 @@ pub(super) fn hide_for_fullscreen(fullscreen: bool, start_open: bool) -> bool {
 }
 
 pub(super) unsafe fn fs_update(hwnd: HWND) {
+    update_remote_fg(GetForegroundWindow());
     second::update(hwnd);
     let fs = hide_for_fullscreen(fs_settled(fullscreen_now(hwnd)), fly::is_open(fly::Kind::Start));
     // a fullscreen game keeps the screen: the pointer at the bottom edge does not bring the bar (games park it at the

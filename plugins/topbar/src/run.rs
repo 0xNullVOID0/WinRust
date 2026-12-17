@@ -2,6 +2,7 @@
 use super::*;
 
 pub(super) static WIN_ALONE: AtomicBool = AtomicBool::new(false);
+pub(super) static REMOTE_FG: AtomicBool = AtomicBool::new(false);
 use std::sync::atomic::{AtomicU32, AtomicUsize};
 
 static TILE_KEY_DOWN: AtomicBool = AtomicBool::new(false);
@@ -21,6 +22,54 @@ fn win_down_after(seen: u8, vk: u32, down: bool) -> u8 {
     }
     let bit = match vk as u16 { VK_LWIN => 1, VK_RWIN => 2, _ => return seen };
     if down { seen | bit } else { seen & !bit }
+}
+
+/// True when the foreground window is a remote desktop or VM session that owns Win / Alt+Tab keys (#771).
+fn is_remote_desktop_window(class: &str, exe_file: &str) -> bool {
+    if matches!(class, "#32770" | "#32768" | "tooltips_class32") {
+        return false; // standard dialogs, menus, tooltips (e.g. mstsc's connection dialog)
+    }
+    if matches!(class, "TscShellContainerClass" | "TSSHELLWND" | "VMUIFrame" | "VMPlayerFrame") {
+        return true;
+    }
+    let file = exe_file.to_ascii_lowercase();
+    matches!(
+        file.as_str(),
+        "sunloginclient.exe"
+            | "orayremote.exe"
+            | "todesk.exe"
+            | "anydesk.exe"
+            | "rustdesk.exe"
+            | "teamviewer.exe"
+            | "parsecd.exe"
+            | "moonlight.exe"
+            | "vncviewer.exe"
+            | "tvnviewer.exe"
+            | "vmware-vmrc.exe"
+            | "virtualboxvm.exe"
+            | "vmconnect.exe"
+            | "nxplayer.exe"
+    ) || file.starts_with("qemu-system-")
+}
+
+/// Updates `REMOTE_FG` on the UI thread so `kb_hook` never queries process or window state.
+pub(super) unsafe fn update_remote_fg(fg: HWND) {
+    if fg.is_null() || IsWindowVisible(fg) == 0 || IsIconic(fg) != 0 {
+        REMOTE_FG.store(false, Relaxed);
+        return;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(fg, &mut pid);
+    if pid == std::process::id() {
+        REMOTE_FG.store(false, Relaxed);
+        return;
+    }
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(fg, cls.as_mut_ptr(), 64).max(0) as usize;
+    let class = String::from_utf16_lossy(&cls[..n]);
+    let exe = exe_of(fg);
+    let file = exe.rsplit('\\').next().unwrap_or("");
+    REMOTE_FG.store(is_remote_desktop_window(&class, file), Relaxed);
 }
 
 /// (current index, desktop count) from the registry.
@@ -144,6 +193,11 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
         if k.flags & LLKHF_INJECTED == 0 {
             if !down0 && WIN_HELD.load(Relaxed) == k.vkCode {
                 WIN_HELD.store(0, Relaxed); // also when Win was let go first
+            }
+            // Let remote desktop / VM clients handle Win, Win+<key>, and Alt+Tab themselves (#771).
+            if REMOTE_FG.load(Relaxed) && !SWITCHING.load(Relaxed) {
+                WIN_ALONE.store(false, Relaxed);
+                return CallNextHookEx(null_mut(), n, w, l);
             }
             // Win+Shift+S is our own region clipper (also under Explorer); without explorer nobody opens the screen
             // capture either: PrtSc (when Windows is set to snip with it; otherwise it copies the screen by itself) does it here
@@ -352,7 +406,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
 
 #[cfg(test)]
 mod tests {
-    use super::{index_in, stuck_win, win_down_after};
+    use super::{index_in, is_remote_desktop_window, stuck_win, win_down_after};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LWIN, VK_RWIN};
 
     #[test]
@@ -379,6 +433,40 @@ mod tests {
         let ids = [[1u8; 16], [2; 16], [3; 16]].concat();
         assert_eq!(index_in(&ids, &[2; 16]), Some((1, 3)));
         assert_eq!(index_in(&ids, &[9; 16]), None);
+    }
+
+    #[test]
+    fn detects_remote_desktop_and_vm_windows_without_catching_dialogs_or_local_apps() {
+        // Microsoft RDP (mstsc / msrdc): live session matches, connection dialog does not
+        assert!(is_remote_desktop_window("TscShellContainerClass", "mstsc.exe"));
+        assert!(is_remote_desktop_window("TscShellContainerClass", "msrdc.exe"));
+        assert!(!is_remote_desktop_window("#32770", "mstsc.exe"));
+
+        // Sunlogin and other remote desktop / VM clients (case-insensitive exe names)
+        for (cls, exe) in [
+            ("SunloginRemoteWnd", "SunloginClient.exe"),
+            ("OrayWnd", "OrayRemote.exe"),
+            ("ToDeskWnd", "ToDesk.exe"),
+            ("AnyDeskWnd", "AnyDesk.exe"),
+            ("FLUTTER_RUNNER_WIN32_WINDOW", "rustdesk.exe"),
+            ("TV_CClientWindowClass", "TeamViewer.exe"),
+            ("ParsecWnd", "parsecd.exe"),
+            ("SDL_app", "Moonlight.exe"),
+            ("VMUIFrame", "vmware.exe"),
+            ("VMPlayerFrame", "vmplayer.exe"),
+            ("QWidget", "VirtualBoxVM.exe"),
+            ("HwndWrapper[vmconnect.exe]", "vmconnect.exe"),
+            ("SDL_app", "qemu-system-x86_64.exe"),
+        ] {
+            assert!(is_remote_desktop_window(cls, exe), "expected match for {cls} / {exe}");
+        }
+
+        // Standard dialogs on remote clients and ordinary local apps stay local
+        assert!(!is_remote_desktop_window("#32770", "SunloginClient.exe"));
+        assert!(!is_remote_desktop_window("#32768", "ToDesk.exe"));
+        assert!(!is_remote_desktop_window("Chrome_WidgetWin_1", "chrome.exe"));
+        assert!(!is_remote_desktop_window("CabinetWClass", "explorer.exe"));
+        assert!(!is_remote_desktop_window("QWidget", "obs64.exe"));
     }
 }
 
