@@ -124,6 +124,7 @@ pub(crate) static APP_NAMES: Mutex<Option<(std::collections::HashMap<String, Str
 static LNK_SEEN: Mutex<Option<std::collections::HashMap<Vec<u16>, (String, bool)>>> = Mutex::new(None);
 const ROWS: usize = 10;
 const WM_APP_ICON: u32 = WM_APP + 20;
+const ICON_TIMER: usize = 7; // icons that finished loading are shown together, not with a repaint each
 const WM_APP_APPS: u32 = WM_APP + 21;
 const ICON_CACHE_CAP: usize = 1024; // every Start entry is pre-warmed now: the cache must hold the whole list
 
@@ -174,6 +175,7 @@ thread_local! {
     static CONFIRM: Cell<i32> = const { Cell::new(-1) };
     static FIN: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // where the open flyout rests
     static FIN_TOP: Cell<bool> = const { Cell::new(false) }; // fixed top rather than fixed bottom on resize
+    static ICON_WAIT: Cell<bool> = const { Cell::new(false) }; // ICON_TIMER runs on the open panel
     static T0: Cell<u64> = const { Cell::new(0) }; // when it started opening
     static JUST: RefCell<(String, u64)> = const { RefCell::new((String::new(), 0)) }; // the app pinned last and when: its row pulses
     static GHOST: Cell<(HWND, u64, (i32, i32))> = const { Cell::new((null_mut(), 0, (0, 0))) }; // the closing flyout: window, start, position
@@ -805,7 +807,13 @@ pub fn toggle(k: Kind) {
                 let empty = APPS.lock().unwrap().is_empty();
                 let stale = now_ms().saturating_sub(LAST_APPS_LOAD.load(Relaxed)) >= 60_000;
                 if empty || stale {
-                    std::thread::spawn(load_apps); // refresh at most once a minute, never blocking Start open
+                    // refresh at most once a minute, never blocking Start open and not while it slides in
+                    std::thread::spawn(move || {
+                        if !empty {
+                            std::thread::sleep(std::time::Duration::from_millis(400));
+                        }
+                        load_apps();
+                    });
                 }
             }
             _ => {}
@@ -851,6 +859,7 @@ pub fn toggle(k: Kind) {
         FIN.set((x, fy));
         FIN_TOP.set(at_top());
         T0.set(now_ms());
+        ICON_WAIT.set(false);
         if !glass {
             SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
         }
@@ -1683,6 +1692,13 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_PAINT => paint(hw, k),
         WM_ERASEBKGND => return 1,
         WM_APP_ICON => {
+            if !ICON_WAIT.replace(true) {
+                SetTimer(hw, ICON_TIMER, 60, None);
+            }
+        }
+        WM_TIMER if wp == ICON_TIMER => {
+            KillTimer(hw, ICON_TIMER);
+            ICON_WAIT.set(false);
             if drain_ready_icons() {
                 InvalidateRect(hw, null(), 0);
             }

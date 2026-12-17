@@ -377,13 +377,24 @@ pub fn load_apps() {
     // screenful left the rows below it iconless until the worker caught up (a screenshot taken right after
     // scrolling caught blank rows).
     let px = icon_px().max(16);
-    let warm: Vec<Vec<u16>> = v.iter().filter(|a| !a.is_group).map(|a| a.path.clone()).collect();
     let born = v.iter().filter(|a| !a.is_group).map(|a| (a.path_str.clone(), born_of(&a.path_str))).filter(|b| b.1 > 0).collect();
     *BORN.lock().unwrap() = Some(born);
-    *APPS.lock().unwrap() = v;
-    APPS_GEN.fetch_add(1, Release);
+    // Only what was not there before: queueing the whole list again made the first Start after a minute reload every icon
+    // and repaint itself whole for each of them, in the middle of its own animation.
+    let mut apps = APPS.lock().unwrap();
+    let same = apps.len() == v.len() && apps.iter().zip(&v).all(|(a, b)| a.name == b.name && a.path == b.path);
+    let had: HashSet<&[u16]> = apps.iter().map(|a| a.path.as_slice()).collect();
+    let warm: Vec<Vec<u16>> = v.iter().filter(|a| !a.is_group && !had.contains(a.path.as_slice())).map(|a| a.path.clone()).collect();
+    if !same {
+        *apps = v;
+        APPS_GEN.fetch_add(1, Release);
+    }
+    drop(apps);
     LAST_APPS_LOAD.store(unsafe { now_ms() }, Relaxed);
     APPS_LOADING.store(false, Release);
+    if same {
+        return;
+    }
     for path in warm {
         enqueue_icon(path, px);
     }
