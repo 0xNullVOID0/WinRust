@@ -1209,6 +1209,7 @@ fn main() {
         refresh_lang();
         place(hwnd);
         refresh();
+        update_remote_fg(GetForegroundWindow());
         announce(); // apps already running re-add their icons to us
         SetTimer(hwnd, 1, 1000, None); // status poll; windows come from win_event
         SetTimer(hwnd, LANG_TIMER, 80, None); // Shift can change IME mode without changing the layout or focus
@@ -1236,7 +1237,7 @@ fn main() {
             SetTimer(null_mut(), 0, 30_000, None);
             let mut m: MSG = zeroed();
             while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
-                if m.message == WM_TIMER {
+                if m.message == WM_TIMER && !REMOTE_FG.load(Relaxed) {
                     let new = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), GetModuleHandleW(null()), 0);
                     if !new.is_null() {
                         if !hook.is_null() {
