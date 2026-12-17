@@ -152,13 +152,27 @@ pub(crate) unsafe fn restore_work_areas() {
     }
 }
 
-/// (left of the first button, button width) for `n` buttons on a bar `w` wide with `side` kept free at both ends.
-fn row(w: i32, n: i32, gap: i32, max: i32, side: i32, left: bool) -> (i32, i32) {
+/// (left of the first button, button width) for `n` buttons on a bar `w` wide whose right `side` pixels hold the tray
+/// and the clock. Centred on the whole bar like the main one, pushed left only when the row would reach the right group;
+/// keeping `side` free at both ends halved the room on a narrow (portrait) monitor and shrank every button.
+fn row(w: i32, n: i32, gap: i32, min: i32, max: i32, side: i32, left: bool) -> (i32, i32) {
     let n = n.max(1);
-    let room = w - 2 * side;
-    let bw = ((room + gap) / n - gap).clamp(max / 3, max);
+    let room = (w - side - 2 * gap).max(1);
+    let bw = ((room + gap) / n - gap).clamp(min, max);
     let used = n * (bw + gap) - gap;
-    (if left { gap } else { ((w - used) / 2).max(gap) }, bw)
+    (if left { gap } else { ((w - used) / 2).min(w - side - gap - used).max(gap) }, bw)
+}
+
+/// (smallest, largest compact, largest labeled) button width in never-combine mode: the main bar's (`buttons::layout`),
+/// so both follow the chosen bar size.
+fn limits() -> (i32, i32, i32) {
+    let s = i18n::style::bar_size() as usize % 3;
+    (sc(16), sc(44 + [-6, 0, 8][s]), sc(160 + [-12, 0, 20][s]))
+}
+
+/// The right group's width: the clock, the chevron and the `kept` tray icons this monitor shows (what `tray_x` draws).
+fn side_w(kept: usize) -> i32 {
+    clock_w() + (kept as i32 + 1) * sc(TRAY_W)
 }
 
 /// A button is about 1.5x the icon wide with a hair of air between buttons: tighter than Windows' 8 px padding so the row
@@ -266,16 +280,13 @@ unsafe fn shown(w: HWND) -> Vec<usize> {
     })
 }
 
-unsafe fn geometry(width: i32, n: i32) -> (i32, i32, i32) {
-    let tray = TAPPS.with_borrow(|t| t.len().min(8)) as i32 * sc(TRAY_W); // shortcut: room for 8 kept icons before they meet the buttons
-    let (x0, bw) = row(width, n, sc(BTN_GAP), sc(BTN_W), clock_w() + tray, i18n::style::align_left());
-    (x0, bw, n)
-}
-
-unsafe fn slots(width: i32, list: &[usize]) -> Vec<(i32, i32)> {
+/// Each button's (x, width) on a bar `width` wide that shows `kept` tray icons. Reserving room for up to 8 tray icons
+/// of the whole tray here, as before, squeezed the buttons on bars that show only a few of them.
+unsafe fn slots(width: i32, list: &[usize], kept: usize) -> Vec<(i32, i32)> {
     let gap = sc(BTN_GAP);
+    let side = side_w(kept);
     if !crate::uncombine() {
-        let (x0, bw, _) = geometry(width, list.len() as i32);
+        let (x0, bw) = row(width, list.len() as i32, gap, sc(16), sc(BTN_W), side, i18n::style::align_left());
         return (0..list.len()).map(|slot| (x0 + slot as i32 * (bw + gap), bw)).collect();
     }
     let own = crate::opt(crate::Opt::OwnMonitor) != 0;
@@ -284,12 +295,11 @@ unsafe fn slots(width: i32, list: &[usize]) -> Vec<(i32, i32)> {
             .map(|&i| i > 0 && btns.get(i).is_some_and(|b| !(own && b.mon == 0) && !b.wins.is_empty()))
             .collect()
     });
-    let tray = TAPPS.with_borrow(|t| t.len().min(8)) as i32 * sc(TRAY_W);
-    let side = clock_w() + tray;
     let labeled_n = labeled.iter().filter(|&&on| on).count() as i32;
     let compact_n = labeled.len() as i32 - labeled_n;
     let avail = (width - side - 2 * gap).max(1);
-    let (bw, lw) = crate::compute_widths(avail, gap, compact_n, labeled_n, sc(15), sc(44), sc(160), false);
+    let (icon_min, icon_max, label_max) = limits();
+    let (bw, lw) = crate::compute_widths(avail, gap, compact_n, labeled_n, icon_min, icon_max, label_max, false);
     let row_w = compact_n * bw + labeled_n * lw + (labeled.len() as i32 - 1).max(0) * gap;
     let right_limit = width - side - gap - row_w;
     let mut cur = if i18n::style::align_left() { gap } else { ((width - row_w) / 2).min(right_limit).max(gap) };
@@ -317,7 +327,7 @@ unsafe fn hit(w: HWND, x: i32) -> i32 {
         return if k == 0 { CHEV } else { TAPP + k as i32 - 1 };
     }
     let list = shown(w);
-    slots(r.right, &list).iter().enumerate().find(|&(_, &(sx, sw))| x >= sx && x < sx + sw).map_or(NONE, |(idx, _)| list[idx] as i32)
+    slots(r.right, &list, n_icons).iter().enumerate().find(|&(_, &(sx, sw))| x >= sx && x < sx + sw).map_or(NONE, |(idx, _)| list[idx] as i32)
 }
 
 unsafe fn paint(hwnd: HWND) {
@@ -342,7 +352,8 @@ unsafe fn paint(hwnd: HWND) {
     let hot = if HOT.get().0 == hwnd { HOT.get().1 } else { NONE };
     let fg = GetForegroundWindow();
     let list = shown(hwnd);
-    let slots = slots(cr.right, &list);
+    let kept = icons(hwnd);
+    let slots = slots(cr.right, &list, kept.len());
     BTNS.with_borrow(|btns| {
         for (slot, &i) in list.iter().enumerate() {
             let Some(b) = btns.get(i) else { continue };
@@ -396,7 +407,6 @@ unsafe fn paint(hwnd: HWND) {
         }
     });
 
-    let kept = icons(hwnd);
     let cell = |k: usize| {
         let left = tray_x(cr.right, kept.len(), k);
         RECT { left, top, right: left + sc(TRAY_W), bottom: bot }
@@ -539,9 +549,21 @@ mod tests {
 
     #[test]
     fn buttons_centered_and_shrinking() {
-        assert_eq!(row(1000, 3, 4, 44, 96, false), (430, 44));
-        assert_eq!(row(1000, 3, 4, 44, 96, true), (4, 44));
-        let (x0, bw) = row(1000, 40, 4, 44, 96, false);
-        assert!(bw < 44 && x0 >= 96 && x0 + 40 * (bw + 4) <= 1000 - 96 + 4);
+        assert_eq!(row(1000, 3, 4, 14, 44, 96, false), (430, 44));
+        assert_eq!(row(1000, 3, 4, 14, 44, 96, true), (4, 44));
+        let (x0, bw) = row(1000, 40, 4, 14, 44, 96, false);
+        let used = 40 * (bw + 4) - 4;
+        assert!(bw < 44 && x0 >= 4 && x0 + used <= 1000 - 96 - 4); // pushed left, clear of the tray and clock
+    }
+
+    #[test]
+    fn a_portrait_monitor_keeps_full_size_buttons() {
+        // a 1440 px wide portrait monitor at 125 % next to a 150 % primary: 1728 px in the bar's 150 % space, 23 buttons,
+        // BTN_W 36 -> 54, gap 2 -> 3, the clock 144 + the chevron 42 on the right. Keeping clock + 8 tray icons free at
+        // both ends left 768 px for the row, so every button was 30 px.
+        let (x0, bw) = row(1728, 23, 3, 24, 54, 144 + 42, false);
+        assert_eq!(bw, 54);
+        assert!(x0 >= 3 && x0 + 23 * (bw + 3) - 3 <= 1728 - 186 - 3);
+        assert_eq!(row(1728, 60, 3, 24, 54, 144 + 42, false).1, 24); // a row that cannot fit stops at the smallest width
     }
 }
