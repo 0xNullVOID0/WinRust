@@ -346,10 +346,9 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                 let e = SendMessageW(list, LVM_GETEDITCONTROL, 0, 0) as HWND;
                 if e != 0 as HWND {
                     LABEL_OLD.store(SetWindowLongPtrW(e, GWLP_WNDPROC, label_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed);
-                    if !desk() {
-                        if let (Some(i), Some((_, is_dir, name))) = (idx, row) {
-                            ui::begin_rename(list, e, i, is_dir, &name);
-                        }
+                    if let (Some(i), Some((_, is_dir, name))) = (idx, row) {
+                        if desk() { ui::select_rename_stem(e, is_dir, &name); } // only the stem: no details-view alignment on the desktop (#682)
+                        else { ui::begin_rename(list, e, i, is_dir, &name); }
                     }
                     if let Some((at, for_name, typed)) = RETRY.with_borrow_mut(|r| r.take()) {
                         if idx == Some(at) && orig.as_deref() == Some(for_name.as_str()) {
