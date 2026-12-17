@@ -20,6 +20,8 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             EDIT_OLD.store(SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed);
         }
         let view = if desk() { LVS_ICON | WS_CLIPCHILDREN } else { LVS_REPORT };
+        let mut glist: HWND = ptr::null_mut();
+        let mut ghiml: isize = 0;
         let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | view | if desk() { 0 } else { LVS_OWNERDATA } | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
         put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
         let mut fi: SHFILEINFOW = std::mem::zeroed();
@@ -54,10 +56,22 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             ui::style_browser_list(list, edit);
             if single_click() { put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_ONECLICKACTIVATE as usize, LVS_EX_ONECLICKACTIVATE as isize); }
             preview::attach(list);
+            // the grouped icon view: a real list view (not LVS_OWNERDATA) because only that draws, folds and unfolds the
+            // system's own groups; it is shown instead of `list` while the folder is grouped by date in the icon view
+            glist = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | LVS_ICON | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
+            put(glist, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize);
+            // own image list with `GROUP_HEAD_PAD` blank pixels above each picture (see pad_group)
+            let gl = ImageList_Create(THUMB, THUMB + ui::sc(GROUP_HEAD_PAD), ILC_COLOR32, 64, 64);
+            ghiml = gl as isize;
+            put(glist, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, gl as isize);
+            ui::style_browser_list(glist, edit);
+            if single_click() { put(glist, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_ONECLICKACTIVATE as usize, LVS_EX_ONECLICKACTIVATE as isize); }
+            preview::attach(glist);
         }
-        ST.with_borrow_mut(|st| { st.list = list; st.tab = tab; st.edit = edit; st.tabs = vec![PathBuf::new()]; });
+        ST.with_borrow_mut(|st| { st.list = list; st.main_list = list; st.glist = glist; st.ghiml = ghiml; st.tab = tab; st.edit = edit; st.tabs = vec![PathBuf::new()]; });
         if !desk() { ui::place_edit(tab); }
         let _ = sh::register_drop(list as _, h as isize);
+        if !glist.is_null() { let _ = sh::register_drop(glist as _, h as isize); }
         if !desk() { let _ = sh::register_drop(ui::nav_window() as _, h as isize); } // drops onto the left pane's folders
         if !desk() { let _ = sh::register_tab_drop(tab as _, h as isize); } // files dropped onto a tab go to its folder
         if desk() && icons_hidden() { ShowWindow(list, SW_HIDE); }
@@ -118,6 +132,14 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
         let list = ST.with_borrow(|st| st.list);
         match nm.code {
             NM_CUSTOMDRAW if nm.hwndFrom == list && !desk() => return ui::list_draw(lp), // the rows are painted by hand
+            LVN_ITEMCHANGING => {
+                // a date heading is a handle, not a file: clicking it must not select or focus it
+                let lv = &*(lp as *const NMLISTVIEW);
+                if lv.uChanged & LVIF_STATE != 0 && lv.uNewState & LVIS_SELECTED != 0 && lv.uOldState & LVIS_SELECTED == 0 {
+                    let hdr = ST.with_borrow(|st| usize::try_from(lv.iItem).ok().and_then(|i| st.rows.get(i)).is_some_and(|r| r.hdr));
+                    if hdr { return 1; }
+                }
+            }
             LVN_ITEMCHANGED | LVN_ODSTATECHANGED => { ui::status_dirty(h); if desk() { desk_alpha::request_render(list); } }
             // typing a letter jumps to the next row that starts with it (#81): a virtual list asks us to search
             LVN_ODFINDITEMW if nm.hwndFrom == list => {
@@ -188,10 +210,18 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                 let hit = ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| !r.hdr).map(|r| (st.dir.join(&r.name), r.dir)));
                 if let Some((p, is_dir)) = hit { activate(h, p, is_dir); }
             }
-            // a double click on empty space (a single one in single-click mode) goes up one folder, like QTTabBar
-            // (#139); not on the desktop
-            NM_CLICK | NM_DBLCLK if nm.hwndFrom == list && !desk() && (*(lp as *const NMITEMACTIVATE)).iItem < 0 && (nm.code == NM_CLICK) == single_click() => {
-                PostMessageW(h, WM_NAV, 4, 0);
+            NM_CLICK | NM_DBLCLK if nm.hwndFrom == list && !desk() => {
+                let a = &*(lp as *const NMITEMACTIVATE);
+                if a.iItem >= 0 {
+                    // a click on a date heading folds or unfolds its group (details view; the icon view's groups do this themselves)
+                    if nm.code == NM_CLICK {
+                        let b = ST.with_borrow(|st| usize::try_from(a.iItem).ok().and_then(|i| st.rows.get(i)).filter(|r| r.hdr).map(|r| r.grp as usize));
+                        if let Some(b) = b { toggle_collapse(h, b); return 1; }
+                    }
+                } else if (nm.code == NM_CLICK) == single_click() {
+                    // a double click on empty space (a single one in single-click mode) goes up one folder, like QTTabBar (#139)
+                    PostMessageW(h, WM_NAV, 4, 0);
+                }
             }
             NM_RCLICK if nm.hwndFrom == list && !desk() => {
                 if showing_drives() {
@@ -218,13 +248,7 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                 let asc = if SORT_COL.load(Relaxed) == c { !SORT_ASC.load(Relaxed) } else { true };
                 SORT_COL.store(c, Relaxed);
                 SORT_ASC.store(asc, Relaxed);
-                let n = ST.with_borrow_mut(|st| {
-                    st.rows.retain(|r| !r.hdr);
-                    sort_rows(&mut st.rows, c, asc);
-                    add_headers(&mut st.rows);
-                    st.rows.iter_mut().for_each(|r| r.thumb = -2); // rows moved: thumbnails are asked for again
-                    st.rows.len()
-                });
+                let n = ST.with_borrow_mut(|st| sort_and_regroup(st, c, asc));
                 reset_thumbs();
                 put(list, LVM_REDRAWITEMS, 0, n as isize - 1);
             }
@@ -265,6 +289,14 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                 let alt = GetKeyState(VK_MENU as i32) < 0;
                 if desk() && matches!(vk, 0x08 | 0x46 | 0x4D | 0x54 | 0x57 | 0x09 | 0x4C | 0x73) { return 0; } // browsing keys make no sense on the desktop
                 let (list, dir, paths) = selected();
+                // Enter / Space / Left / Right on a date heading folds or unfolds its group
+                let focus_hdr = ST.with_borrow(|st| {
+                    let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize);
+                    usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| r.hdr).map(|r| r.grp as usize)
+                });
+                if let Some(b) = focus_hdr {
+                    if matches!(vk, 0x0D | 0x20 | 0x25 | 0x27) { toggle_collapse(h, b); return 0; }
+                }
                 match vk {
                     0x08 => if let Some(p) = up_target(&dir) { load(h, p) },
                     0x1B if jobs::busy() => { jobs::cancel(); return 0; } // Esc stops packing / unpacking
