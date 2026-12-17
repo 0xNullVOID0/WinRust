@@ -45,6 +45,7 @@ mod settings;
 mod second; // a bar on every other monitor
 mod workarea; // the strip a monitor's bar reserves: pure geometry, testable on the host
 mod pinmatch; // which pin a window belongs to: pure, testable on the host
+mod loose; // which loose .exe files rust-search finds become Start rows: pure, testable on the host
 mod notif; // notifications under the calendar
 mod rem; // reminders of the calendar
 mod shelf; // the notch a dock that got out of the way leaves at the bottom edge
