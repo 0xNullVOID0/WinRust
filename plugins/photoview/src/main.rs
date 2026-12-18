@@ -6,6 +6,7 @@
 // (no preloading of neighbours). Shown smaller than it is, the picture is scaled by WIC's high-quality filter, once per picture and size.
 mod cache;
 mod decode;
+mod frame;
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -189,7 +190,9 @@ fn delete_current(hwnd: HWND) {
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if msg == winrust_common::style::msg() {
+            frame::refresh(hwnd);
             winrust_common::icons::apply(hwnd, 1);
+            return 0;
         }
         let client = || {
             let mut rc: RECT = std::mem::zeroed();
@@ -203,6 +206,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 APP.with_borrow_mut(|a| (a.dpi, a.font) = (dpi, f as isize));
                 DragAcceptFiles(hwnd, 1);
                 0
+            }
+            WM_THEMECHANGED | WM_SETTINGCHANGE => {
+                let result = DefWindowProcW(hwnd, msg, wp, lp);
+                frame::refresh(hwnd);
+                result
             }
             WM_PAINT => {
                 paint(hwnd);
@@ -334,11 +342,11 @@ fn main() {
         let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), cbClsExtra: 0, cbWndExtra: 0, hInstance: inst, hIcon: null_mut(), hCursor: LoadCursorW(null_mut(), IDC_ARROW), hbrBackground: null_mut(), lpszMenuName: null(), lpszClassName: class.as_ptr() };
         RegisterClassW(&wc);
         let p = winrust_common::place::centered(1280, 800);
-        let hwnd = CreateWindowExW(0, class.as_ptr(), wide(winrust_common::t!("Просмотр фото", "Photo viewer", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器", es: "Visor de fotos", de: "Fotoanzeige", fr: "Visionneuse de photos", tr: "Fotoğraf görüntüleyici", tw: "相片檢視器")).as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, p.x, p.y, p.w, p.h, null_mut(), null_mut(), inst, null());
+        let hwnd = CreateWindowExW(0, class.as_ptr(), wide(winrust_common::t!("Просмотр фото", "Photo viewer", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器", es: "Visor de fotos", de: "Fotoanzeige", fr: "Visionneuse de photos", tr: "Fotoğraf görüntüleyici", tw: "相片檢視器")).as_ptr(), WS_OVERLAPPEDWINDOW, p.x, p.y, p.w, p.h, null_mut(), null_mut(), inst, null());
+        if hwnd.is_null() { return; }
         winrust_common::icons::apply(hwnd, 1);
-        // the window is dark inside: the title bar too (DWMWA_USE_IMMERSIVE_DARK_MODE)
-        let dark = 1i32;
-        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, 20, &dark as *const i32 as _, 4);
+        frame::apply(hwnd);
+        ShowWindow(hwnd, SW_SHOW);
         if let Some(p) = std::env::args_os().nth(1) {
             open(hwnd, Path::new(&p));
         }
