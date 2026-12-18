@@ -1812,6 +1812,12 @@ mod desk {
 
     /// WorkerW without a wallpaper in it shows the picture wallpaper, like the desktop behind it.
     pub unsafe extern "system" fn workerw_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        // the arrow over the desktop: neither this window nor a live wallpaper's window in it (Wallpaper Engine's) has a
+        // cursor of its own, so the one left from the logon (the hourglass) stayed there for good
+        if m == WM_SETCURSOR && (lp & 0xffff) as u32 == HTCLIENT {
+            SetCursor(LoadCursorW(ptr::null_mut(), IDC_ARROW));
+            return 1;
+        }
         if m == WM_ERASEBKGND {
             let (bmp, cw, ch) = WALL.get();
             if bmp != 0 { wall::paint(wp as _, bmp, cw, ch); } else { let mut r: RECT = std::mem::zeroed(); GetClientRect(h, &mut r); FillRect(wp as _, &r, windows_sys::Win32::Graphics::Gdi::GetSysColorBrush(1) as _); }
