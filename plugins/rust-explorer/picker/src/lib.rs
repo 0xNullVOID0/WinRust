@@ -164,16 +164,36 @@ fn home() -> PathBuf {
 }
 
 fn place(index: i32) -> PathBuf {
-    use windows_sys::Win32::{System::Com::CoTaskMemFree,UI::Shell::*};
+    use windows_sys::Win32::UI::Shell::*;
     let id = match index { 1=>FOLDERID_Desktop,2=>FOLDERID_Downloads,3=>FOLDERID_Documents,4=>FOLDERID_Pictures,_=>return home() };
+    known_folder(&id).unwrap_or_else(home)
+}
+
+// The common dialog can display just the profile name or a known folder,
+// including when Vivaldi opens its file chooser at the user's home directory.
+// Resolve only explicit filesystem locations, never an arbitrary relative path.
+pub fn named_folder(label: &str) -> Option<PathBuf> {
+    use windows_sys::Win32::UI::Shell::*;
+    if label.is_empty() || label.contains(['\\','/',':']) { return None; }
+    if let Some(profile)=std::env::var_os("USERPROFILE").map(PathBuf::from)
+        && profile.file_name().is_some_and(|name|name.eq_ignore_ascii_case(label)) {
+        return Some(profile);
+    }
+    [("Desktop",FOLDERID_Desktop),("Downloads",FOLDERID_Downloads),("Documents",FOLDERID_Documents),
+     ("Pictures",FOLDERID_Pictures),("Music",FOLDERID_Music),("Videos",FOLDERID_Videos)]
+        .iter().find(|(name,_)|name.eq_ignore_ascii_case(label)).and_then(|(_,id)|known_folder(id))
+}
+
+fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    use windows_sys::Win32::{System::Com::CoTaskMemFree,UI::Shell::*};
     unsafe {
         let mut ptr=null_mut();
-        if SHGetKnownFolderPath(&id,KF_FLAG_DONT_VERIFY as u32,null_mut(),&mut ptr)<0 || ptr.is_null() { return home(); }
+        if SHGetKnownFolderPath(id,KF_FLAG_DONT_VERIFY as u32,null_mut(),&mut ptr)<0 || ptr.is_null() { return None; }
         let mut len=0;
         while *ptr.add(len)!=0 { len+=1; }
         let path=PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(ptr,len)));
         CoTaskMemFree(ptr as _);
-        path
+        Some(path)
     }
 }
 
@@ -195,7 +215,7 @@ unsafe fn refresh(h: HWND,v:&View,filters:&[(&str,&str)]) {
     SetDlgItemTextW(h,STATUS,w(&format!("{}  ·  {count}",t!("Элементы","Items",ja:"項目",pt:"Itens",zh:"项目"))).as_ptr());
 }
 
-unsafe fn run(h: HWND,v: &View,folder: PathBuf, filters:&[(&str,&str)], external:bool) -> Choice {
+unsafe fn run(h: HWND,v: &View,folder: PathBuf, filters:&[(&str,&str)], host:HWND) -> Choice {
     let Ok(reader)=listing::Reader::new(h as isize) else { return Choice::Windows };
     let control=|id| GetDlgItem(h,id);
     let set=|id,s:&str| { SetDlgItemTextW(h,id,w(s).as_ptr()); };
@@ -209,6 +229,18 @@ unsafe fn run(h: HWND,v: &View,folder: PathBuf, filters:&[(&str,&str)], external
     let mut current=PathBuf::new();
     let mut back=false;
     if !load(folder,false) { return Choice::Windows; }
+    if !host.is_null() {
+        // A second native Show can arrive while we are creating the controls.
+        if IsWindowVisible(host)!=0 {
+            let start=std::time::Instant::now();
+            if ShowWindowAsync(host,SW_HIDE)==0 { return Choice::Windows; }
+            while IsWindowVisible(host)!=0 {
+                if start.elapsed().as_millis()>=100 { return Choice::Windows; }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+        if IsWindow(host)==0 || SetTimer(h,1,500,None)==0 { return Choice::Windows; }
+    }
     ShowWindow(h,SW_SHOWNORMAL);
     SetForegroundWindow(h);
     SetFocus(control(NAME));
@@ -293,7 +325,7 @@ unsafe fn run(h: HWND,v: &View,folder: PathBuf, filters:&[(&str,&str)], external
                 if !load(path,accept) { return Choice::Windows; }
             }
         } else {
-            if external && (IsWindow(GetWindow(h,GW_OWNER))==0 || IsWindowVisible(GetWindow(h,GW_OWNER))==0) { return Choice::Windows; }
+            if m.message==WM_TIMER && !host.is_null() && (IsWindow(host)==0 || IsWindowVisible(host)!=0) { return Choice::Windows; }
             if IsDialogMessageW(h,&m)==0 { TranslateMessage(&m);DispatchMessageW(&m); }
         }
     }
@@ -335,7 +367,7 @@ unsafe fn owner_dpi(owner: HWND) -> i32 {
 }
 
 /// A local dialog disables its owner for the modal loop. For a foreign dialog the
-/// host stays enabled, so switching back or stopping the companion is always safe.
+/// host stays enabled but hidden while the companion owns the interaction.
 pub fn open(owner: HWND, folder: Option<&Path>, spec: &str, external: bool) -> Choice {
     let filters=listing::filters(spec);
     if filters.is_empty() { return Choice::Windows; }
@@ -352,8 +384,11 @@ pub fn open(owner: HWND, folder: Option<&Path>, spec: &str, external: bool) -> C
         let width=(860*dpi/96).min(r.right-r.left);
         let height=(570*dpi/96).min(r.bottom-r.top);
         let title=format!("{}  ·  WinRust Explorer",t!("Открыть","Open",ja:"開く",pt:"Abrir",zh:"打开"));
+        // Cross-process ownership attaches the input queues. Keep the host free
+        // to process its hide request and its own validation messages.
+        let (parent,host)=if external { (null_mut(),owner) } else { (owner,null_mut()) };
         let h=CreateWindowExW(WS_EX_DLGMODALFRAME|WS_EX_CONTROLPARENT,class.as_ptr(),w(&title).as_ptr(),
-            WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_CLIPCHILDREN,(r.left+r.right-width)/2,(r.top+r.bottom-height)/2,width,height,owner,null_mut(),instance,null());
+            WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_CLIPCHILDREN,(r.left+r.right-width)/2,(r.top+r.bottom-height)/2,width,height,parent,null_mut(),instance,null());
         if h.is_null() { return Choice::Windows; }
         let font=|face:&str| CreateFontW(-15*dpi/96,0,0,0,400,0,0,0,DEFAULT_CHARSET as _,0,0,CLEARTYPE_QUALITY as _,0,w(face).as_ptr());
         let view=View { dpi,font:font(ui_face()),glyphs:font(icon_face()),surface:CreateSolidBrush(pal().bg),rows:RefCell::default(),visible:RefCell::default() };
@@ -363,11 +398,11 @@ pub fn open(owner: HWND, folder: Option<&Path>, spec: &str, external: bool) -> C
         let disable=!external && !owner.is_null() && IsWindowEnabled(owner)!=0;
         if disable { EnableWindow(owner,0); }
         let result=if controls(h,&view,&filters) {
-            run(h,&view,folder.map_or_else(home,Path::to_path_buf),&filters,external)
+            run(h,&view,folder.map_or_else(home,Path::to_path_buf),&filters,host)
         } else { Choice::Windows };
         if disable { EnableWindow(owner,1); }
         if IsWindow(h)!=0 { DestroyWindow(h); }
-        if !owner.is_null() && IsWindow(owner)!=0 { SetActiveWindow(owner); }
+        if !parent.is_null() && IsWindow(parent)!=0 { SetActiveWindow(parent); }
         result
     }
 }
