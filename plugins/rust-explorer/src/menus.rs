@@ -208,11 +208,7 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
     };
     match picked {
         Ok(sh::MenuChoice::Custom(MENU_OPEN)) => for p in paths { unsafe { activate(h, p.clone(), p.is_dir()) } },
-        Ok(sh::MenuChoice::Custom(MENU_OPEN_WITH)) => {
-            let before = sh::top_windows();
-            unsafe { ShellExecuteW(h, w("openas").as_ptr(), w(&paths[0].to_string_lossy()).as_ptr(), ptr::null(), ptr::null(), SW_SHOWNORMAL) };
-            sh::keep_on_screen(before);
-        }
+        Ok(sh::MenuChoice::Custom(MENU_OPEN_WITH)) => openwith::open_with(h, &paths[0]),
         Ok(sh::MenuChoice::Custom(id @ (MENU_CUT | MENU_COPY))) => if let Err(e) = sh::clip_set(h, paths, id == MENU_CUT) { warn(h, &e.message()) },
         Ok(sh::MenuChoice::Custom(MENU_COPY_PATH)) => if let Err(e) = sh::clip_text(h, &path_text(paths)) { warn(h, &e.message()) },
         Ok(sh::MenuChoice::Custom(MENU_DELETE)) => {
