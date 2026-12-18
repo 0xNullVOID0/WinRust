@@ -1324,16 +1324,31 @@ mod desk {
         (-vx + desk_sides().0, -vy + desk_top())
     }
 
+    /// How far right of its cell an icon-view item's position lies: the list view puts the item's icon, not its cell, where
+    /// it is told, and centres the cell on the icon. Without this the cells of the primary's first column start left of
+    /// the monitor, and the tile and the label are drawn on the monitor next to it.
+    pub(super) fn cell_inset(cell_w: i32, icon_w: i32) -> i32 { ((cell_w - icon_w) / 2).max(0) }
+
+    fn inset(list: HWND) -> i32 {
+        let cell_w = (put(list, LVM_GETITEMSPACING, 0, 0) as u32 & 0xFFFF) as i32;
+        let il = put(list, LVM_GETIMAGELIST, LVSIL_NORMAL as usize, 0);
+        let (mut iw, mut ih) = (0, 0);
+        // no image list yet: the list view sizes its icons like the system does
+        if il == 0 || unsafe { ImageList_GetIconSize(il as _, &mut iw, &mut ih) } == 0 { iw = unsafe { GetSystemMetrics(SM_CXICON) }; }
+        cell_inset(cell_w, iw)
+    }
+
+    /// The cell an item is on, relative to the primary monitor's icon area.
     fn pos(list: HWND, i: usize) -> (i32, i32) {
         let mut p = POINT { x: 0, y: 0 };
         put(list, LVM_GETITEMPOSITION, i, &mut p as *mut _ as isize);
         let o = origin();
-        (p.x - o.0, p.y - o.1)
+        (p.x - o.0 - inset(list), p.y - o.1)
     }
 
     fn set_pos(list: HWND, i: usize, (x, y): (i32, i32)) {
         let o = origin();
-        let p = POINT { x: x + o.0, y: y + o.1 };
+        let p = POINT { x: x + o.0 + inset(list), y: y + o.1 };
         put(list, LVM_SETITEMPOSITION32, i, &p as *const _ as isize);
     }
 
@@ -1668,6 +1683,19 @@ mod desk {
             for want in [(0, 0), (0, 1), (1, 0), (1, 1), (-2, 0)] {
                 assert_eq!(g.free(&taken, None), want); // the primary fills first
                 taken.insert(want);
+            }
+        }
+
+        #[test]
+        fn first_column_tiles_stay_on_the_primary() {
+            // a monitor left of the primary: the primary's icon area starts at list x 1920, and nothing clips at that edge
+            let left = 1920;
+            for (icon, cell) in [(32, 76), (40, 76), (48, 78), (64, 92), (72, 117), (96, 156)] {
+                // the list view puts the icon where it is told and centres the tile on it
+                let cx = left + super::cell_inset(cell, icon) + icon / 2;
+                let (tile, ..) = crate::desk_alpha::compute_tile_rect(cx, 100, icon, cell, 98, 20, 6, 5, 6, 10_000, 10_000);
+                assert!(tile.left >= left, "{icon}px icon in a {cell}px cell: tile starts at {}, left of {left}", tile.left);
+                assert!(tile.right <= left + cell, "{icon}px icon in a {cell}px cell: tile ends past its cell");
             }
         }
     }
