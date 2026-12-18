@@ -72,6 +72,14 @@ pub fn menu(cx: i32, head: Option<(HICON, &'static str, String, String)>, items:
     toggle(Kind::Menu);
 }
 
+pub(super) fn pick_menu(i: usize) {
+    let pick = MPICK.take();
+    close();
+    MCLOSE.take();
+    MHEAD_ACT.take();
+    if let Some(pick) = pick { pick(i); }
+}
+
 /// What the × of a closable row of the menu just opened does: gets that row's index. The menu closes, nothing is picked.
 pub fn menu_closer(close: impl FnOnce(usize) + 'static) {
     MCLOSE.set(Some(Box::new(close)));
@@ -180,6 +188,10 @@ pub fn context_menu(x: i32) {
     });
 }
 
+pub(crate) fn admin_label() -> &'static str {
+    t!("Запуск от имени администратора", "Run as administrator", ja: "管理者として実行", pt: "Executar como administrador", zh: "以管理员身份运行", es: "Ejecutar como administrador", de: "Als Administrator ausführen", fr: "Exécuter en tant qu’administrateur", tr: "Yönetici olarak çalıştır", tw: "以系統管理員身分執行", ko: "관리자 권한으로 실행")
+}
+
 /// Right-click menu of a Start app: open, open as administrator, show the shortcut's folder.
 pub(super) unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
     if let Some(&ai) = filtered().get(i) {
@@ -197,11 +209,11 @@ pub(super) unsafe fn app_menu_of(hw: HWND, ai: usize, x: i32, y: i32) {
         return;
     }
     let file = !path.starts_with("shell:");
-    let admin = admin::Launcher::for_app(&lnk, &path);
+    let admin = admin::Launcher::for_app(lnk, &path);
     let pin_label = if start_pinned(&path) { t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除", es: "Quitar de Inicio", de: "Aus Start entfernen", fr: "Retirer de Démarrer", tr: "Başlat'tan kaldır", tw: "從開始功能表移除") } else { t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单", es: "Agregar a Inicio", de: "Zu Start hinzufügen", fr: "Ajouter à Démarrer", tr: "Başlat'a ekle", tw: "新增至開始功能表", ko: "시작 메뉴에 추가") };
     let menu = [
         (1, t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开", es: "Abrir", de: "Öffnen", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기")),
-        (2, t!("Запуск от имени администратора", "Run as administrator", ja: "管理者として実行", pt: "Executar como administrador", zh: "以管理员身份运行", es: "Ejecutar como administrador", de: "Als Administrator ausführen", fr: "Exécuter en tant qu’administrateur", tr: "Yönetici olarak çalıştır", tw: "以系統管理員身分執行", ko: "관리자 권한으로 실행")),
+        (2, admin_label()),
         (3, t!("Расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置", es: "Abrir ubicación del archivo", de: "Dateispeicherort öffnen", fr: "Ouvrir l’emplacement du fichier", tr: "Dosya konumunu aç", tw: "開啟檔案位置")),
         (4, pin_label),
     ];
@@ -225,8 +237,7 @@ pub(super) unsafe fn app_menu_of(hw: HWND, ai: usize, x: i32, y: i32) {
             return;
         }
         3 => {
-            let p = String::from_utf16_lossy(&lnk[..lnk.len().saturating_sub(1)]);
-            winrust_common::reveal(&p);
+            winrust_common::reveal(&path);
         }
         4 => {
             start_toggle(&path);

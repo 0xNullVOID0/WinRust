@@ -221,8 +221,8 @@ fn target_height(s: &St) -> f32 {
     let base = if s.text.is_empty() && s.results.is_empty() { p(INPUT_H) } else { p(INPUT_H + PAD + rows * ROW_H + if s.results.is_empty() { PAD } else { FOOT_H }) };
     if s.purge.is_some() {
         p(INPUT_H + PAD + PANEL_H)
-    } else if s.menu.is_some() {
-        base.max(p(INPUT_H + PAD + MENU_PAD * 2 + menu_len() as i32 * MENU_ITEM_H + 6))
+    } else if let Some(m) = &s.menu {
+        base.max(p(INPUT_H + PAD + MENU_PAD * 2 + m.len as i32 * MENU_ITEM_H + 6))
     } else {
         base
     }
@@ -232,12 +232,26 @@ unsafe fn start_anim(h: HWND) {
     SetTimer(h, T_ANIM, 15, None);
 }
 
+const WM_PROGRAMS: u32 = WM_APP + 11;
+static PROGRAMS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+// A slow directory on PATH must never delay opening Run. Reuse the previous list
+// until the refresh finishes. At most one scan can be outstanding across reopens.
+fn refresh_programs(h: HWND) {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Relaxed) { return; }
+    let hw = h as isize;
+    if std::thread::Builder::new().spawn(move || {
+        let names = run::programs();
+        *PROGRAMS.lock().unwrap() = Some(names);
+        BUSY.store(false, Relaxed);
+        unsafe { PostMessageW(hw as HWND, WM_PROGRAMS, 0, 0); }
+    }).is_err() { BUSY.store(false, Relaxed); }
+}
+
 unsafe fn show(h: HWND, run: bool) {
     load_mods(h);
-    if run {
-        let p = run::programs(); // a few thousand names, ~10 ms: fresh on every open, so new installs show up
-        st(|s| s.programs = p);
-    }
     let (x, y) = {
         let mut pt: POINT = zeroed();
         GetCursorPos(&mut pt);
@@ -248,7 +262,7 @@ unsafe fn show(h: HWND, run: bool) {
         let w = st(|s| (W as f32 * s.scale) as i32);
         (mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2, mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top) / 5)
     };
-    let pins = winrust_common::search::pins();
+    let pins = if run { Vec::new() } else { winrust_common::search::pins() };
     st(|s| {
         s.text.clear();
         s.pins = pins;
@@ -272,6 +286,7 @@ unsafe fn show(h: HWND, run: bool) {
     place_ime(h); // before the first keystroke: an IME turned on inside the card must not fall back to (0, 0)
     SetTimer(h, T_CARET, 530, None);
     start_anim(h);
+    if run { refresh_programs(h); }
 }
 
 unsafe fn hide(h: HWND) {
@@ -412,7 +427,8 @@ unsafe fn apply_recent(h: HWND) {
 
 unsafe fn open(h: HWND, reveal: bool) {
     if st(|s| s.run) {
-        return run_selected(h, reveal && GetKeyState(VK_SHIFT as i32) < 0); // Ctrl+Shift+Enter: as administrator
+        let Some(line) = st(|s| s.results.get(s.sel).cloned()) else { return };
+        return run_selected(h, &line, reveal && GetKeyState(VK_SHIFT as i32) < 0); // Ctrl+Shift+Enter
     }
     let Some(p) = st(|s| if s.rename.is_some() { None } else { s.results.get(s.sel).cloned() }) else { return };
     AllowSetForegroundWindow(u32::MAX); // while we are still in front: what opens may come to the front (#272)
@@ -451,19 +467,23 @@ fn open_path(p: String) {
 
 /// Run mode: starts the selected row (the typed text unless another row was picked), from the user's folder
 /// like the Windows Run box. Only what started goes into the history.
-unsafe fn run_selected(h: HWND, admin: bool) {
-    let Some(line) = st(|s| s.results.get(s.sel).cloned()) else { return };
+unsafe fn run_selected(h: HWND, line: &str, admin: bool) {
+    let (file, args) = command_parts(line);
+    if admin && !run::can_admin(&file) { return; }
     AllowSetForegroundWindow(u32::MAX);
     hide(h);
-    if start_cmd(&line, admin) {
-        run::remember(&line);
+    if start_cmd(file, args, admin) {
+        run::remember(line);
     }
 }
 
+fn command_parts(line: &str) -> (String, String) {
+    run::split_cmd(&run::expand(line), |p| std::path::Path::new(p).exists())
+}
+
 /// Starts a command line from the user's folder like the Windows Run box; false (after telling why) if it did not start.
-unsafe fn start_cmd(line: &str, admin: bool) -> bool {
+unsafe fn start_cmd(file: String, args: String, admin: bool) -> bool {
     use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
-    let (file, args) = run::split_cmd(&run::expand(line), |p| std::path::Path::new(p).exists());
     if !admin && args.is_empty() && winrust_common::open_this_pc(&file) {
         return true;
     }
@@ -491,7 +511,10 @@ unsafe fn start_cmd(line: &str, admin: bool) -> bool {
     if ShellExecuteExW(&mut ei) != 0 {
         return true;
     }
-    if GetLastError() != ERROR_CANCELLED {
+    let error = GetLastError();
+    if error != ERROR_CANCELLED && admin {
+        note(&format!("{file}\n{}", std::io::Error::from_raw_os_error(error as i32)), MB_ICONERROR);
+    } else if error != ERROR_CANCELLED {
         note(&winrust_common::tf!("Не удалось найти «{}». Проверьте имя и попробуйте ещё раз.", "Windows cannot find '{}'. Make sure you typed the name correctly, and then try again.", ja: "Windows が '{}' を見つけられません。名前が正しいか確認して、もう一度お試しください。", pt: "O Windows não encontrou '{}'. Verifique se digitou o nome corretamente e tente novamente.", zh: "Windows 找不到“{}”。请检查名称拼写是否正确，然后重试。", es: "Windows no encuentra «{}». Asegúrate de que escribiste bien el nombre y vuelve a intentarlo.", de: "Windows kann „{}“ nicht finden. Stellen Sie sicher, dass Sie den Namen richtig eingegeben haben, und versuchen Sie es erneut.", fr: "Windows ne trouve pas « {} ». Vérifiez que le nom est correct, puis réessayez.", tr: "Windows '{}' öğesini bulamıyor. Adı doğru yazdığından emin olup tekrar dene.", tw: "Windows 找不到「{}」。請確定您輸入的名稱正確，然後再試一次。", file), MB_ICONERROR);
     }
     false
@@ -589,7 +612,8 @@ unsafe fn run_startups(mods: &[winrust_common::mods::Mod]) {
 /// A mod's command: a script mod's closure (on a worker thread, so a slow script never freezes the card), else a command line.
 unsafe fn run_mod_cmd(cmd: &str) {
     let Some(rest) = cmd.strip_prefix(quick::SCRIPT) else {
-        start_cmd(cmd, false);
+        let (file, args) = command_parts(cmd);
+        start_cmd(file, args, false);
         return;
     };
     let Some((si, which)) = rest.split_once(':') else { return };
@@ -925,6 +949,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             0
         }
         WM_KEYDOWN => {
+            // A held Enter must not open another prompt or retry a cancelled launch.
+            if wp == VK_RETURN as usize && lp & (1 << 30) != 0 && st(|s| s.run) { return 0; }
             if st(|s| s.purge.is_some()) {
                 let idle = st(|s| matches!(s.purge, Some(Purge::Confirm { .. } | Purge::Done { .. })));
                 match wp as u16 {
@@ -950,11 +976,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             if st(|s| s.menu.is_some()) {
                 match wp as u16 {
                     VK_ESCAPE => close_menu(h),
-                    VK_RETURN => run_menu(h, st(|s| s.menu.as_ref().map_or(0, |m| m.hot))),
+                    VK_RETURN => {
+                        let admin = st(|s| s.run) && GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_SHIFT as i32) < 0;
+                        run_menu(h, if admin { 1 } else { st(|s| s.menu.as_ref().map_or(0, |m| m.hot)) });
+                    }
                     k @ (VK_UP | VK_DOWN) => {
                         st(|s| {
                             if let Some(m) = s.menu.as_mut() {
-                                m.hot = if k == VK_DOWN { (m.hot + 1) % menu_len() } else { (m.hot + menu_len() - 1) % menu_len() };
+                                m.hot = if k == VK_DOWN { (m.hot + 1) % m.len } else { (m.hot + m.len - 1) % m.len };
                             }
                         });
                         InvalidateRect(h, null(), 0);
@@ -1068,8 +1097,20 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_RBUTTONUP => {
             let (x, y) = ((lp & 0xffff) as i16 as i32, ((lp >> 16) & 0xffff) as i16 as i32);
             match row_at(y) {
-                Some(i) if st(|s| s.rename.is_none() && s.purge.is_none() && !s.run && s.results.get(i).is_some_and(|r| quick::split(r).is_none())) => open_menu(h, i, x, y),
+                Some(i) if st(|s| s.rename.is_none() && s.purge.is_none() && s.results.get(i).is_some_and(|r| s.run || quick::split(r).is_none())) => open_menu(h, i, x, y),
                 _ => close_menu(h),
+            }
+            0
+        }
+        WM_PROGRAMS => {
+            let names = PROGRAMS.lock().unwrap().take();
+            if let Some(names) = names {
+                let update = st(|s| {
+                    s.programs = names;
+                    // Never move a selection or change the command under an open menu.
+                    s.run && s.ta > 0.0 && s.menu.is_none() && s.sel == 0 && !s.all && !s.text.is_empty()
+                });
+                if update { text_changed(h); }
             }
             0
         }
@@ -1141,10 +1182,6 @@ fn menu_labels() -> [&'static str; 9] {
     ]
 }
 
-fn menu_len() -> usize {
-    9
-}
-
 /// topbar's Start list: one path per line (the same file topbar reads when its Start panel opens).
 fn start_file() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("topbar-start.txt")
@@ -1172,6 +1209,7 @@ const MENU_PAD: i32 = 6;
 const DANGER: Rgb = (248, 113, 113);
 
 struct MenuSt {
+    len: usize,
     x: i32,
     y: i32,
     hot: usize,
@@ -1206,7 +1244,7 @@ fn protected(p: &str) -> bool {
 // stalls the animation timers). x/y are client pixels of the click.
 fn menu_rect(s: &St, m: &MenuSt) -> (i32, i32, i32, i32) {
     let p = |v: i32| (v as f32 * s.scale).round() as i32;
-    let (w, h) = (p(MENU_W), p(MENU_PAD) * 2 + menu_len() as i32 * p(MENU_ITEM_H));
+    let (w, h) = (p(MENU_W), p(MENU_PAD) * 2 + m.len as i32 * p(MENU_ITEM_H));
     let l = m.x.min(p(W) - w - p(6)).max(p(6));
     let t = m.y.min(s.height.round() as i32 - h - p(6)).max(0);
     (l, t, l + w, t + h)
@@ -1218,7 +1256,7 @@ fn menu_hit(x: i32, y: i32) -> Option<Option<usize>> {
         let m = s.menu.as_ref()?;
         let (l, t, r, b) = menu_rect(s, m);
         let p = |v: i32| (v as f32 * s.scale).round() as i32;
-        Some((x >= l && x < r && y >= t && y < b).then(|| (((y - t - p(MENU_PAD)) / p(MENU_ITEM_H)).max(0) as usize).min(menu_len() - 1)))
+        Some((x >= l && x < r && y >= t && y < b).then(|| (((y - t - p(MENU_PAD)) / p(MENU_ITEM_H)).max(0) as usize).min(m.len - 1)))
     })
 }
 
@@ -1226,7 +1264,8 @@ unsafe fn open_menu(h: HWND, row: usize, x: i32, y: i32) {
     st(|s| {
         if let Some(path) = s.results.get(row).cloned() {
             s.sel = row;
-            s.menu = Some(MenuSt { x, y, hot: 0, path });
+            let len = if s.run { run::menu_len(&path) } else { 9 };
+            s.menu = Some(MenuSt { x, y, hot: 0, path, len });
             s.th = target_height(s); // room for the menu even under a single result
         }
     });
@@ -1244,8 +1283,11 @@ unsafe fn close_menu(h: HWND) {
 }
 
 unsafe fn run_menu(h: HWND, i: usize) {
-    let Some(p) = st(|s| s.menu.as_ref().map(|m| m.path.clone())) else { return };
+    let Some(p) = st(|s| s.menu.as_ref().filter(|m| i < m.len).map(|m| m.path.clone())) else { return };
     close_menu(h);
+    if st(|s| s.run) {
+        return run_selected(h, &p, i == 1);
+    }
     match i {
         0 => open(h, false),
         1 => {
@@ -1665,7 +1707,7 @@ struct View {
     caret: bool,
     all: bool,
     renaming: bool,
-    menu: Option<(i32, i32, usize)>, // left, top, hot item
+    menu: Option<(i32, i32, usize, usize)>, // left, top, hot item, number of actions
     menu_pinned: bool, // the menu's file is already in Start: item 3 reads "Remove from Start"
     menu_search_pinned: bool, // the menu's file is pinned in search: item 4 reads "Unpin from search"
     purge: Option<PView>,
@@ -1959,10 +2001,10 @@ unsafe fn paint(h: HWND) {
         renaming: s.rename.is_some(),
         menu: s.menu.as_ref().map(|m| {
             let (l, t, ..) = menu_rect(s, m);
-            (l, t, m.hot)
+            (l, t, m.hot, m.len)
         }),
-        menu_pinned: s.menu.as_ref().is_some_and(|m| start_pinned(&m.path)),
-        menu_search_pinned: s.menu.as_ref().is_some_and(|m| winrust_common::search::is_pinned(&s.pins, &m.path)),
+        menu_pinned: !s.run && s.menu.as_ref().is_some_and(|m| start_pinned(&m.path)),
+        menu_search_pinned: !s.run && s.menu.as_ref().is_some_and(|m| winrust_common::search::is_pinned(&s.pins, &m.path)),
         purge: purge_view(s),
         run: s.run,
         recent: s.recent,
@@ -2111,9 +2153,9 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
         DT_SINGLELINE | DT_VCENTER,
     );
 
-    if let Some((l, t, hot)) = v.menu {
+    if let Some((l, t, hot, len)) = v.menu {
         let (mw, pad, ih) = (p(MENU_W), p(MENU_PAD), p(MENU_ITEM_H));
-        let mh = pad * 2 + menu_len() as i32 * ih;
+        let mh = pad * 2 + len as i32 * ih;
         let mut g: *mut GpGraphics = null_mut();
         GdipCreateFromHDC(dc, &mut g);
         GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
@@ -2121,7 +2163,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
         round_rect(g, (l + 1) as f32, (t + 1) as f32, (mw - 2) as f32, (mh - 2) as f32, 9.0 * s, c_menu_bg());
         round_rect(g, (l + pad) as f32, (t + pad + hot as i32 * ih) as f32, (mw - 2 * pad) as f32, ih as f32, 7.0 * s, c_menu_hot());
         GdipDeleteGraphics(g);
-        for (i, label) in menu_labels().iter().enumerate() {
+        for (i, label) in menu_labels()[..len].iter().enumerate() {
             let label = if i == 4 && v.menu_pinned {
                 winrust_common::t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除", es: "Quitar de Inicio", de: "Aus Start entfernen", fr: "Retirer de Démarrer", tr: "Başlat'tan kaldır", tw: "從開始功能表移除")
             } else if i == 5 && v.menu_search_pinned {
@@ -2130,7 +2172,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
                 label
             };
             let y0 = t + pad + i as i32 * ih;
-            let c = if i == menu_len() - 1 { DANGER } else { c_text() };
+            let c = if !v.run && i == len - 1 { DANGER } else { c_text() };
             text(dc, v.fonts[F_PATH], c, RECT { left: l + pad + p(12), top: y0, right: l + mw - pad, bottom: y0 + ih }, label, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         }
     }

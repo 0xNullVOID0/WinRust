@@ -482,12 +482,26 @@ pub(super) fn msix_family(target: &str) -> Option<(String, String)> {
 /// ("Windows cannot find ...\Claude_5.11492.5.0_x64__...\claude.exe"). Re-points the .lnk to the installed version.
 /// Returns the new target (lower-case), None if the target exists or is not in a package.
 pub(super) unsafe fn fix_msix_pin(lnk: &[u16], target: &str) -> Option<String> {
-    use windows_sys::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
     if target.is_empty() || std::path::Path::new(target).exists() {
         return None;
     }
     let (family, rest) = msix_family(target)?;
-    let fam = wide(&family);
+    let new = package_dir(&family)?.join(rest);
+    if !new.exists() {
+        return None;
+    }
+    let new = new.to_string_lossy().to_lowercase();
+    let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+    let pf = sl.cast::<IPersistFile>().ok()?;
+    pf.Load(PCWSTR(lnk.as_ptr()), STGM(0)).ok()?;
+    sl.SetPath(PCWSTR(wide(&new).as_ptr())).ok()?;
+    pf.Save(PCWSTR(lnk.as_ptr()), true).ok()?;
+    Some(new)
+}
+
+pub(super) unsafe fn package_dir(family: &str) -> Option<PathBuf> {
+    use windows_sys::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
+    let fam = wide(family);
     let (mut count, mut len) = (0u32, 0u32);
     GetPackagesByPackageFamily(fam.as_ptr(), &mut count, null_mut(), &mut len, null_mut()); // sizes only
     if count == 0 {
@@ -502,17 +516,7 @@ pub(super) unsafe fn fix_msix_pin(lnk: &[u16], target: &str) -> Option<String> {
     if GetPackagePathByFullName(names[0], &mut plen, path.as_mut_ptr()) != 0 {
         return None;
     }
-    let new = std::path::Path::new(&wstr_of(&path)).join(&rest);
-    if !new.exists() {
-        return None;
-    }
-    let new = new.to_string_lossy().to_lowercase();
-    let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-    let pf = sl.cast::<IPersistFile>().ok()?;
-    pf.Load(PCWSTR(lnk.as_ptr()), STGM(0)).ok()?;
-    sl.SetPath(PCWSTR(wide(&new).as_ptr())).ok()?;
-    pf.Save(PCWSTR(lnk.as_ptr()), true).ok()?;
-    Some(new)
+    Some(PathBuf::from(wstr_of(&path)))
 }
 
 pub(super) fn pin_order_file() -> PathBuf {

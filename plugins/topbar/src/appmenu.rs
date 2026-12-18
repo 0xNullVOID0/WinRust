@@ -54,7 +54,7 @@ pub(super) unsafe fn clock_menu(cx: i32) {
 }
 
 /// Right-click menu of an app button, like the Windows 11 jump list: the app on top, its windows (when there are several),
-/// open / pin / Start, then close and end process in red.
+/// open / run as administrator / pin / Start, then close and end process in red.
 pub(super) unsafe fn app_menu(hwnd: HWND, h: i32) {
     app_menu_on(hwnd, h, None);
 }
@@ -66,6 +66,7 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, RECT, bool
     enum A {
         Win(HWND),
         Open,
+        Admin,
         CopyPath,
         Pin,
         Left,
@@ -79,7 +80,12 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, RECT, bool
     }
     let (wins, pin, bicon) = BTNS.with_borrow(|b| b.get(h as usize).map(|b| (b.wins.clone(), b.pin, b.icon)).unwrap_or((vec![], None, null_mut())));
     let exe = wins.first().map(|&w| exe_of(w)).unwrap_or_default();
-    let (lnk, picon, manager_pin) = pin.and_then(|p| PINS.with_borrow(|p2| p2.get(p).map(|x| (wstr_of(&x.lnk), x.icon, x.file_manager)))).unwrap_or_default();
+    // Snapshot the pin before calling the shell. A pin can move or disappear while the menu is open.
+    let (lnk, picon, manager_pin, has_target, program, package, terminal) = pin.and_then(|p| PINS.with_borrow(|pins| {
+        let x = pins.get(p)?;
+        let package = x.aumid.contains('!').then(|| x.aumid.clone());
+        Some((wstr_of(&x.lnk), x.icon, x.file_manager, !x.target.is_empty(), winrust_common::launch::is_program(&x.target), package, fly::Launcher::terminal_pin(x)))
+    })).unwrap_or_default();
     let manager = file_manager::replacement().filter(|_| manager_pin || (pin.is_none() && wins.first().is_some_and(|&w| file_manager::window(w, &exe))));
     let launch = if let Some(rx) = &manager { rx.to_string_lossy().into_owned() } else if lnk.is_empty() { exe.clone() } else { lnk.clone() };
     let stem = std::path::Path::new(&launch).file_stem().unwrap_or_default().to_string_lossy().to_string();
@@ -90,16 +96,10 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, RECT, bool
         (n, false) => tf!("Запущено · {}", "Running · {}", ja: "実行中 · {}", pt: "Em execução · {}", zh: "运行中 · {}", es: "En ejecución · {}", de: "Aktiv · {}", fr: "En cours · {}", tr: "Çalışıyor · {}", tw: "執行中 · {}", windows_ru(n)),
     };
     let icon = if picon.is_null() { bicon } else { picon };
-    // the app's path as the user expects to read it: the target a pin points at, the file manager that stands in for
-    // it, or the exe of the running window, keeping the case the file system reports
-    let copy_target = if !lnk.is_empty() {
-        lnk_path(&wide(&lnk))
-    } else if manager.is_some() {
-        launch.clone()
-    } else {
-        wins.first().map(|&w| exe_raw(w)).unwrap_or_default()
-    };
-    let mut items: Vec<(fly::MItem, A)> = Vec::new();
+    let admin = if !lnk.is_empty() {
+        terminal.or_else(|| fly::Launcher::for_pin(&launch, manager.is_some() || program, package.as_deref().unwrap_or_default()))
+    } else { None };
+    let mut items: Vec<(fly::MItem, A)> = Vec::with_capacity(8 + wins.len().min(6));
     if wins.len() > 1 {
         for &w in wins.iter().take(6) {
             items.push((fly::MItem { icon: icon_of(w), ..fly::MItem::new(win_title(w)).closable() }, A::Win(w)));
@@ -108,8 +108,11 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, RECT, bool
     if !launch.is_empty() {
         let it = fly::MItem::new(if wins.is_empty() { t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开", es: "Abrir", de: "Öffnen", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기") } else { t!("Новое окно", "New window", ja: "新しいウィンドウ", pt: "Nova janela", zh: "新建窗口", es: "Nueva ventana", de: "Neues Fenster", fr: "Nouvelle fenêtre", tr: "Yeni pencere", tw: "開啟新視窗") });
         items.push((if items.is_empty() { it } else { it.sep() }, A::Open));
+        if admin.is_some() {
+            items.push((fly::MItem::new(fly::admin_label()), A::Admin));
+        }
     }
-    if !copy_target.is_empty() {
+    if has_target || (lnk.is_empty() && !launch.is_empty()) {
         items.push((fly::MItem::new(t!("Копировать путь", "Copy path", ja: "パスをコピー", pt: "Copiar caminho", zh: "复制路径", es: "Copiar ruta", de: "Pfad kopieren", fr: "Copier le chemin", tr: "Yolu kopyala", tw: "複製路徑", ko: "경로 복사")), A::CopyPath));
     }
     if pin.is_some() {
@@ -163,7 +166,13 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, RECT, bool
             Some(A::Open) => {
                 if let Some(rx) = &manager { open_file_manager(rx, !wins.is_empty()); } else { open(&wide(&launch)); }
             }
+            Some(A::Admin) => if let Some(admin) = admin { admin.launch(); },
             Some(A::CopyPath) => {
+                // Load the case-preserving path only on demand. Never substitute a pin's running host.
+                let copy_target = if !lnk.is_empty() { lnk_path(&wide(&lnk)) }
+                    else if manager.is_some() { launch }
+                    else { wins.first().map(|&w| exe_raw(w)).unwrap_or_default() };
+                if copy_target.is_empty() { return; }
                 // another app may hold the clipboard for a moment: retry briefly instead of failing silently
                 for _ in 0..5 {
                     if hist::set_text(hwnd, &copy_target) {
