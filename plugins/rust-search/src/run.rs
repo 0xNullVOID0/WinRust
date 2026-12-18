@@ -13,12 +13,28 @@ pub fn split_cmd(line: &str, exists: impl Fn(&str) -> bool) -> (String, String) 
         let (file, args) = rest.split_once('"').unwrap_or((rest, ""));
         return (file.to_string(), args.trim().to_string());
     }
-    let scheme = line.split_once(':').is_some_and(|(s, _)| s.len() > 1 && s.chars().all(|c| c.is_ascii_alphanumeric() || "-+.".contains(c)));
-    if scheme || exists(line) {
+    if has_scheme(line) || exists(line) {
         return (line.to_string(), String::new());
     }
     let (file, args) = line.split_once(' ').unwrap_or((line, ""));
     (file.to_string(), args.trim().to_string())
+}
+
+fn has_scheme(line: &str) -> bool {
+    line.split_once(':').is_some_and(|(s, _)| s.len() > 1 && s.chars().all(|c| c.is_ascii_alphanumeric() || "-+.".contains(c)))
+}
+
+/// Run offers elevation for programs, shortcuts and bare command names. No URL handlers.
+pub fn can_admin(file: &str) -> bool {
+    !file.is_empty() && !has_scheme(file) && (!file.contains([':', '/', '\\', '.']) || winrust_common::launch::is_program(file)
+        || file.as_bytes().last_chunk::<4>().is_some_and(|ext| ext.eq_ignore_ascii_case(b".lnk")))
+}
+
+/// Do not probe the filesystem (possibly a network path) just to show a menu.
+pub fn menu_len(line: &str) -> usize {
+    let expanded = expand(line);
+    let (file, _) = split_cmd(&expanded, |_| false);
+    1 + usize::from(can_admin(&file) || (expanded.contains(' ') && can_admin(&expanded)))
 }
 
 /// A bare Control Panel applet ("mmsys.cpl") goes to control.exe, which finds it in System32 and hosts it the way the
@@ -167,9 +183,13 @@ pub fn programs() -> Vec<String> {
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .chain(app_paths())
-        .filter_map(|n| n.to_lowercase().ends_with(".exe").then(|| n[..n.len() - 4].to_string()))
+        .filter_map(|mut n| {
+            if !n.as_bytes().last_chunk::<4>()?.eq_ignore_ascii_case(b".exe") { return None; }
+            n.truncate(n.len() - 4);
+            Some(n)
+        })
         .collect();
-    v.sort_by_key(|s| s.to_lowercase());
+    v.sort_by_cached_key(|s| s.to_lowercase());
     v.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     v
 }
@@ -235,7 +255,10 @@ pub fn suggest(text: &str, history: &[String], programs: &[String]) -> Vec<(Stri
     for (i, k) in KNOWN.iter().enumerate().filter(|(_, k)| k.0.starts_with(&low)) {
         add(k.0, Src::Known(i), &mut out);
     }
-    for p in programs.iter().filter(|p| p.to_lowercase().starts_with(&low)).take(8) {
+    for p in programs.iter().filter(|p| {
+        if p.is_ascii() { p.as_bytes().get(..low.len()).is_some_and(|s| s.eq_ignore_ascii_case(low.as_bytes())) }
+        else { p.to_lowercase().starts_with(&low) }
+    }).take(8) {
         add(p, Src::Program, &mut out);
     }
     for h in history.iter().filter(|h| h.to_lowercase().contains(&low)) {
@@ -295,6 +318,21 @@ mod tests {
         // a drive letter is not a scheme: C:\x y is a program and an argument unless the whole path exists
         assert_eq!(split_cmd(r"C:\tools\x.exe y", none), (r"C:\tools\x.exe".into(), "y".into()));
         assert_eq!(split_cmd(r"C:\Program Files", |p| p == r"C:\Program Files"), (r"C:\Program Files".into(), "".into()));
+    }
+
+    #[test]
+    fn admin_checks_the_program_without_reparsing_arguments() {
+        for line in ["wt -w new", "cmd /k echo hi", "powershell.exe -NoProfile", "taskschd.msc", "test.LNK",
+                     r#""C:\Program Files\My App.exe" --title "A B""#] {
+            let (file, args) = split_cmd(line, |_| false);
+            assert!(can_admin(&file));
+            if line.starts_with('"') { assert_eq!(args, r#"--title "A B""#); }
+        }
+        assert_eq!(menu_len(r"C:\Program Files\My App.exe"), 2);
+        for file in ["", r"C:\", r"C:\Users", "readme.txt", "shell:startup", "ms-settings:display", "https://example.com/a.lnk"] {
+            assert!(!can_admin(file));
+            assert_eq!(menu_len(file), 1);
+        }
     }
 
     #[test]
