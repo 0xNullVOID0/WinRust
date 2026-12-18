@@ -136,9 +136,20 @@ pub fn can_fast_copy(from: &[PathBuf], to: &Path) -> bool {
     to.is_dir() && to.has_root() && !from.is_empty() && from.iter().all(|p| p.has_root() && fs::symlink_metadata(p).is_ok() && !to.starts_with(p))
 }
 
-/// Some source's name is already taken in `to` (its own folder included).
+/// `p` is the very item sitting at `dst` (same folder, maybe spelled differently: clipboard and address bar can differ).
+fn is_itself(p: &Path, dst: &Path) -> bool {
+    fs::canonicalize(p).ok().zip(fs::canonicalize(dst).ok()).is_some_and(|(a, b)| a.as_os_str().eq_ignore_ascii_case(b.as_os_str()))
+}
+
+/// Some source's name is already taken in `to` by another item. Copying a file into the folder it sits in is no clash:
+/// our copier gives the new file " (2)" (Explorer's " - Copy"), while the shell refuses with "source and destination names
+/// are the same". A file from elsewhere with a taken name still goes to the shell, which asks what to do (#433).
 pub fn clashes(from: &[PathBuf], to: &Path) -> bool {
-    from.iter().any(|p| p.file_name().is_some_and(|n| fs::symlink_metadata(to.join(n)).is_ok()))
+    from.iter().any(|p| {
+        let Some(name) = p.file_name() else { return false };
+        let dst = to.join(name);
+        fs::symlink_metadata(&dst).is_ok() && !is_itself(p, &dst)
+    })
 }
 
 /// The destination accepts new files without elevation (otherwise the shell copy asks for it).
@@ -438,8 +449,22 @@ mod tests {
         assert!(!clashes(&[src.join("b.txt")], &dst));
         fs::create_dir(dst.join("sub")).unwrap();
         assert!(clashes(&[src.join("sub")], &dst), "a folder of the same name");
-        assert!(clashes(&[src.join("b.txt")], &src), "a paste into the folder it came from");
+        assert!(!clashes(&[src.join("b.txt"), src.join("sub")], &src), "a paste into the folder it came from is not a clash");
+        assert!(clashes(&[dst.join("A.TXT")], &src), "another folder's file of the same name is");
         let _ = (fs::remove_dir_all(&src), fs::remove_dir_all(&dst));
+    }
+
+    #[test]
+    fn a_copy_in_its_own_folder_gets_a_free_name() {
+        let d = tmp("in-place");
+        fs::write(d.join("a.txt"), "x").unwrap();
+        fs::write(d.join("b.txt"), "y").unwrap();
+        let from = vec![d.join("a.txt"), d.join("b.txt")];
+        assert!(!clashes(&from, &d));
+        copy_now(&from, &d, false, &Progress::new(String::new())).unwrap();
+        assert_eq!((fs::read_to_string(d.join("a.txt")).unwrap(), fs::read_to_string(d.join("b.txt")).unwrap()), ("x".into(), "y".into()));
+        assert_eq!((fs::read_to_string(d.join("a (2).txt")).unwrap(), fs::read_to_string(d.join("b (2).txt")).unwrap()), ("x".into(), "y".into()));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
