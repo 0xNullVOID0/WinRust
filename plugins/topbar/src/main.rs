@@ -376,6 +376,7 @@ mod tray_flyout_tests {
 // ---------- Alt+Tab switcher: a grid of the open windows with live previews, most recently used first (#92) ----------
 
 const SW_CLIP_TIMER: usize = 9;
+const SW_OUTSIDE_TIMER: usize = 10; // Task View grid: a click elsewhere closes it (#863)
 
 
 struct WorkFit {
@@ -551,6 +552,8 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
             } else {
                 SWITCHING.store(true, Relaxed);
                 alt_tab(false);
+                // no Alt to release here, so an outside click has to close it (#863)
+                SetTimer(SWWND.get(), SW_OUTSIDE_TIMER, 30, None);
             }
         }
         // left: the language picker; right: straight to the next one (Win+Space is explorer's, gone under rs-shell)

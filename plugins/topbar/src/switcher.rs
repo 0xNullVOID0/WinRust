@@ -116,6 +116,7 @@ pub(super) unsafe fn sw_remove_window(w: HWND) {
 pub(super) unsafe fn alt_done(cancel: bool) {
     ShowWindow(SWWND.get(), SW_HIDE);
     KillTimer(SWWND.get(), SW_CLIP_TIMER);
+    KillTimer(SWWND.get(), SW_OUTSIDE_TIMER);
     SW_HOVER.set(None);
     SW_CLOSE_PRESS.set(None);
     SW_CARDS.with_borrow_mut(|(r, ids)| {
@@ -169,7 +170,10 @@ pub(super) unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
             // Even when hovering does not pick a window, show which card can be closed.
             let selection_changed = opt(Opt::NoAltHover) == 0 && hit.is_some_and(|k|
                 SW.with_borrow_mut(|(_, i)| std::mem::replace(i, k)) != k);
-            if hover_changed || selection_changed {
+            // the close box turns red under the pointer: repaint when it enters or leaves it, not only on a new card (#862)
+            thread_local!(static ON_X: Cell<bool> = const { Cell::new(false) });
+            let on_x = hit.is_some_and(close_at);
+            if ON_X.replace(on_x) != on_x || hover_changed || selection_changed {
                 InvalidateRect(hwnd, null(), 0);
             }
         }
@@ -199,6 +203,17 @@ pub(super) unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
         WM_MBUTTONUP => { if let Some(k) = at() { alt_close(k); } }
         WM_MOUSEWHEEL => alt_tab((wp >> 16) as i16 > 0),
         WM_TIMER if wp == SW_CLIP_TIMER => { ClipCursor(null()); }
+        // shortcut: polled, so a touchpad tap under 30 ms can be missed; use a mouse hook if that shows up
+        WM_TIMER if wp == SW_OUTSIDE_TIMER => {
+            let (p, mut r) = (cursor(), zeroed::<RECT>());
+            GetWindowRect(hwnd, &mut r);
+            let outside = p.0 < r.left || p.0 >= r.right || p.1 < r.top || p.1 >= r.bottom;
+            // the Task View button closes it itself: closing here too would let its release open the grid again
+            if outside && HOT.get() != TASKVIEW && thumbs::mouse_down() {
+                SWITCHING.store(false, Relaxed);
+                alt_done(true);
+            }
+        }
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     0
