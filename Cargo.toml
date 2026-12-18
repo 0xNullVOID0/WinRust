@@ -55,6 +55,7 @@ members = [
     "plugins/rtaskmgr-win32",
     "plugins/rs-du",
     "plugins/rust-explorer",
+    "plugins/rust-explorer/picker",
     "plugins/rs-shell",
     "plugins/rs-wallpaper",
     "plugins/wiztree",

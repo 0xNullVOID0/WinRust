@@ -250,7 +250,7 @@ fn file_dialog(owner: HWND, save: bool, initial: &str, filter: &str) -> Option<s
 }
 
 pub fn open_file(owner: HWND, filter: &str) -> Option<std::path::PathBuf> {
-    file_dialog(owner, false, "", filter)
+    winrust_picker::choose(owner, filter, || file_dialog(owner, false, "", filter))
 }
 
 pub fn save_file(owner: HWND, initial: &str, filter: &str) -> Option<std::path::PathBuf> {

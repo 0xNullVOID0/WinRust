@@ -495,18 +495,20 @@ pub fn hung_windows() -> Vec<(u32, String)> {
 
 /// Диалог выбора файла (тот же, что у кнопки «Обзор…» в «Выполнить»). None — отменили.
 pub fn pick_file(owner: HWND, initial: &str) -> Option<String> {
+    let spec = format!("{}|*.exe;*.bat;*.cmd;*.com;*.lnk|{}|*.*|",
+        t!("Программы", "Programs", ja: "プログラム", pt: "Programas", zh: "程序"),
+        t!("Все файлы", "All files", ja: "すべてのファイル", pt: "Todos os arquivos", zh: "所有文件"));
+    if !initial.trim().is_empty() { return native_pick_file(owner, initial, &spec); }
+    winrust_picker::choose(owner as _, &spec, || native_pick_file(owner, initial, &spec).map(Into::into))
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+fn native_pick_file(owner: HWND, initial: &str, spec: &str) -> Option<String> {
     use winapi::um::commdlg::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW};
     let mut buf = [0u16; 1024];
     let start: Vec<u16> = initial.trim().trim_matches('"').encode_utf16().take(1023).collect();
     buf[..start.len()].copy_from_slice(&start);
-    let filter: Vec<u16> = format!(
-        "{}\0*.exe;*.bat;*.cmd;*.com;*.lnk\0{}\0*.*\0",
-        t!("Программы", "Programs", ja: "プログラム", pt: "Programas", zh: "程序"),
-        t!("Все файлы", "All files", ja: "すべてのファイル", pt: "Todos os arquivos", zh: "所有文件")
-    )
-    .encode_utf16()
-    .chain(Some(0))
-    .collect();
+    let filter = wide(&spec.replace('|', "\0"));
     let title = wide(t!("Обзор", "Browse", ja: "参照", pt: "Procurar", zh: "浏览"));
     let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
