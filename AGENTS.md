@@ -2,6 +2,20 @@
 
 `plugin-launcher.exe` installs and removes plugins that replace parts of Windows. User docs: `README.md`, plans: `ROADMAP.md`.
 
+## Read first, by task
+
+Nested `AGENTS.md` files are loaded by most tools when you work in that folder; if yours does not, open the file yourself.
+
+| If you work on | Read |
+|---|---|
+| anything that touches the registry, services, files outside the repo, or UAC | `docs/agents/gotchas.md` |
+| how the parts fit (installer, payload, journal, updates) | `docs/agents/architecture.md` |
+| build, tests, updating an installed plugin, adding a plugin | `docs/agents/build-and-test.md` |
+| `src/install/` | `src/install/AGENTS.md` |
+| `common/` (texts, style, registry, MFT) | `common/AGENTS.md` |
+| `plugins/topbar`, `plugins/rust-explorer`, `plugins/rust-search`, `plugins/rtaskmgr-win32`, `plugins/rust-settings`, `plugins/wintools`, `plugins/chrome-rs` | the `AGENTS.md` in that folder |
+| `mods/` | `mods/README.md` |
+
 ## Check every change
 
 ```powershell
@@ -24,7 +38,8 @@ These change the live system: `plugin-launcher install | uninstall | update | ro
 To see what installing a plugin touches, read the source: `scripts\install-touches.ps1 topbar`, or `plugin-launcher install topbar --dry-run --json`
 for the component list. Before changing system state in `src/install/`, save the old value so that uninstall restores it.
 
-If your shell runs inside a packaged (MSIX) app, its HKCU writes and reads go to a private copy of the registry, not the real one.
+If your shell runs inside a packaged (MSIX) app, its HKCU writes and reads go to a private copy of the registry, not the real one:
+start the installer through `explorer.exe` (details in `docs/agents/gotchas.md`).
 
 ## Map
 
@@ -34,14 +49,17 @@ If your shell runs inside a packaged (MSIX) app, its HKCU writes and reads go to
 | `src/install/` | what each plugin changes and how it is undone, a file per plugin |
 | `src/cli.rs`, `src/ui.rs`, `src/update/` | command line, window, self update |
 | `common/` | `winrust-common`: `t!`/`tf!` translations, style, registry, services, processes, MFT. Look here before writing a helper |
-| `plugins/topbar/`, `plugins/rust-explorer/` | the two biggest programs, each has its own `AGENTS.md` |
-| `plugins/*`, `ReShell/` | the other programs |
+| `plugins/*`, `ReShell/` | the programs; the big ones have their own `AGENTS.md` (see the table above) |
+| `vendor/rust-glass/` | glass renderer, an own Cargo project |
+| `mods/` | rust-search mods and the signed list of reviewed ones |
+| `docs/agents/` | architecture, gotchas, build and test notes for agents |
+| `scripts/` | build, check, update and screenshot scripts (PowerShell) |
 | `payload.txt` | the only list of embedded exes |
 
-One Cargo workspace (`target\`), except `plugins/rust-search` and `plugins/chrome-rs`: they need `panic = "unwind"`.
+One Cargo workspace (`target\`), except `plugins/rust-search`, `plugins/chrome-rs` and `vendor/rust-glass`: they need `panic = "unwind"`
+or are separate projects. More in `docs/agents/gotchas.md`.
 
-Full build: `scripts\build-all.ps1`. A new plugin needs: a crate in `plugins/` and in `members`, a line in `payload.txt`, a file in
-`src/install/`, an entry in `PLUGINS`.
+Full build: `scripts\build-all.ps1`. Adding a plugin: `docs/agents/build-and-test.md`.
 
 ## Code shape
 
@@ -49,5 +67,5 @@ Full build: `scripts\build-all.ps1`. A new plugin needs: a crate in `plugins/` a
   Put a new function in the module of its feature, not in `main.rs`. State used by one module lives in that module.
 - A long `match` arm of a window procedure or painter becomes its own function (`handlers.rs`, `pages.rs`).
 - Keep logic that needs no Windows call in small pure modules with tests (see `plugins/topbar/src/pinmatch.rs`, `fit.rs`).
-- User-visible texts go through `t!` / `tf!`.
+- User-visible texts go through `t!` / `tf!` (12 languages, see `common/AGENTS.md`).
 - `README*.md` and `ROADMAP*.md` exist in several languages: change them together.

@@ -194,6 +194,13 @@ pub(super) fn toggle_view(h: HWND) {
     if this_pc(&cur_dir()) && !ui::searching() { return; }
     let on = ST.with_borrow_mut(|st| { st.thumbs = !st.thumbs; st.thumbs });
     THUMBS.store(on, Relaxed);
+    let f = thumbs_marker();
+    if on {
+        if let Some(d) = f.parent() { let _ = fs::create_dir_all(d); }
+        let _ = fs::write(&f, "");
+    } else {
+        let _ = fs::remove_file(&f);
+    }
     reload(h); // picks the view's list (details, plain icons or the date-grouped icon list) and lays it out
 }
 

@@ -78,6 +78,8 @@ fn thumb() -> i32 { THUMB_PX.load(Relaxed) }
 /// Ctrl+wheel steps of the thumbnail view in logical pixels, smallest first (Explorer: medium 48, large 96, extra large 256).
 const THUMB_SIZES: [i32; 8] = [48, 64, 80, 96, 128, 160, 192, 256];
 fn thumb_size_file() -> PathBuf { icons_marker().with_file_name("folder-thumb-size.txt") }
+/// Present: folder windows open in the thumbnail view, as last picked (#849).
+fn thumbs_marker() -> PathBuf { icons_marker().with_file_name("folder-thumbs") }
 /// The size last picked, in logical pixels; 64 by default (the fixed 96 px of before on a 150% screen).
 fn saved_thumb_size() -> i32 {
     fs::read_to_string(thumb_size_file()).ok().and_then(|s| s.trim().parse().ok()).filter(|v| THUMB_SIZES.contains(v)).unwrap_or(64)

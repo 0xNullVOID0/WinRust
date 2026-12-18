@@ -323,7 +323,7 @@ fn step_hold(hold: PreviewHold, away: u64, now: u64, i: HoldInput) -> HoldStep {
     }
 }
 
-unsafe fn mouse_down() -> bool {
+pub(crate) unsafe fn mouse_down() -> bool {
     (GetAsyncKeyState(VK_LBUTTON as i32) | GetAsyncKeyState(VK_RBUTTON as i32) | GetAsyncKeyState(VK_MBUTTON as i32)) < 0
 }
 

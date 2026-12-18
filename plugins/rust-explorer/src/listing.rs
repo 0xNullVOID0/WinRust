@@ -421,6 +421,7 @@ pub(super) unsafe fn fill_icon_groups(list: HWND, keep: bool) {
 }
 
 pub(super) fn load(h: HWND, dir: PathBuf) {
+    let from = cur_dir(); // going up from it selects the folder we were in (#879)
     let seen = changed_at(&dir); // taken before reading, so a change in between is not missed
     if !desk() { ui::set_search(None); } // a folder again: the pill shows its path, and rows group again
     let Some(mut rows) = rows_of(&dir) else { return };
@@ -471,10 +472,28 @@ pub(super) fn load(h: HWND, dir: PathBuf) {
         put(list, LVM_DELETEALLITEMS, 0, 0);
         put(list, LVM_SETITEMCOUNT, n, 0);
     }
+    if let Some(child) = (!desk()).then(|| came_from(&from, &dir)).flatten() {
+        select_row(&child);
+    }
     if !this_pc(&dir) {
         let names = ST.with_borrow(|st| st.rows.iter().chain(st.hidden.iter().flatten()).filter(|r| r.dir && !r.hdr).map(|r| r.name.clone()).collect());
         folder_sizes(h, dir, names);
     }
+}
+
+/// The folder directly inside `dir` that leads to `from`; None when `from` is not below `dir`.
+fn came_from(from: &std::path::Path, dir: &std::path::Path) -> Option<String> {
+    Some(from.strip_prefix(dir).ok()?.components().next()?.as_os_str().to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn came_from_names_the_child_we_left() {
+    use std::path::Path;
+    let of = |f: &str, d: &str| came_from(Path::new(f), Path::new(d));
+    assert_eq!(of(r"C:\a\b\c", r"C:\a").as_deref(), Some("b"));
+    assert_eq!(of(r"C:\a", r"C:\a"), None);
+    assert_eq!(of(r"C:\a", r"C:\a\b"), None);
 }
 
 pub(super) fn list_view(list: HWND, drives: bool) {
