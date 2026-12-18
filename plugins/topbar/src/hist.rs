@@ -278,6 +278,27 @@ unsafe fn set_bytes(bar: HWND, fmt: u32, bytes: &[u8]) -> bool {
     ok
 }
 
+/// Reads up to `max_chars` characters of Unicode clipboard text without allocating unbounded buffers.
+pub(crate) unsafe fn get_text_capped(hw: HWND, max_chars: usize) -> Option<String> {
+    if max_chars == 0 || IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 || OpenClipboard(hw) == 0 {
+        return None;
+    }
+    let h = GetClipboardData(CF_UNICODETEXT);
+    let mut s = None;
+    if !h.is_null() {
+        let p = GlobalLock(h as _) as *const u16;
+        if !p.is_null() {
+            // Allow up to 2 UTF-16 code units per requested char for surrogate pairs.
+            let cap = (GlobalSize(h as _) / 2).min(max_chars.saturating_mul(2));
+            let n = (0..cap).take_while(|&i| *p.add(i) != 0).count();
+            s = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)).chars().take(max_chars).collect());
+            GlobalUnlock(h as _);
+        }
+    }
+    CloseClipboard();
+    s
+}
+
 pub(crate) unsafe fn set_text(bar: HWND, s: &str) -> bool {
     let w: Vec<u16> = s.encode_utf16().chain([0]).collect();
     let bytes = std::slice::from_raw_parts(w.as_ptr() as *const u8, w.len() * 2);

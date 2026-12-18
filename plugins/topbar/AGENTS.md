@@ -26,6 +26,7 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `fly/menus.rs` | context menus and the output device list. |
 | `fly/radio.rs` | Wi-Fi networks, the radio and brightness. |
 | `fly/start.rs` | Start: the app list, groups, search scoring and pins. |
+| `fly/start_pins_ui.rs` | Start pinned-page layout, drag-and-drop, open group overlay, and inline group rename. |
 | `fly/tiles.rs` | the quick settings tiles, sliders and the media card. |
 | `fullscreen.rs` | getting out of the way of full screen windows. |
 | `geometry.rs` | where the bar and its parts go: sides, floating mode, DPI scaling and widths. |
@@ -54,6 +55,7 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `slider.rs` | The quick-panel sliders' arithmetic, on its own so the rules can be tested without Windows. / The brightness a |
 | `snap.rs` | snapping, sticking and tiling windows. |
 | `snip.rs` | which capture hotkey the bar takes for itself |
+| `start_pins.rs` | Start menu Pinned Start Apps and Pinned Groups: pure data model, persistence, and drop-zone math (tested on the host). |
 | `status.rs` | volume, battery, network and other status readings |
 | `switcher.rs` | the Alt+Tab grid. |
 | `taskbar.rs` | hiding the stock Windows taskbar and bringing it back. |

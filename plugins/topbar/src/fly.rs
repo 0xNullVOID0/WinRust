@@ -2,6 +2,7 @@
 // (+ brightness), calendar. One popup window; what it shows depends on `Kind`.
 mod appicons;
 mod start;
+mod start_pins_ui;
 mod radio;
 mod calendar;
 mod tiles;
@@ -13,6 +14,7 @@ pub(crate) use appicons::*;
 pub(crate) use start::*;
 use radio::*;
 pub(crate) use radio::brightness_fast; // the island reads it for its readout
+use start_pins_ui::*;
 use calendar::*;
 use tiles::*;
 pub(crate) use menus::*;
@@ -61,6 +63,11 @@ enum Act {
     NoteOpen(u32), // read it in full (#339)
     NoteClear,
     App(usize), // index into the filtered list
+    PinItem(usize), // top-level Pinned Start App or Pinned Group index
+    PinGroupBackdrop, // dimmed area behind an open Pinned Group card
+    PinGroupCard, // empty area inside an open Pinned Group card
+    PinGroupTitle, // editable group title inside an open Pinned Group card
+    PinGroupMember(usize), // member tile inside an open Pinned Group card
     Power(u8),  // 0 lock, 1 sleep, 2 restart, 3 shut down, 4 hibernate
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
@@ -335,7 +342,7 @@ fn flip_layout(q: &str) -> String {
 
 // ---------- apps pinned to the Start panel (empty at first; added from right-click menus) ----------
 
-static PINNED: Mutex<Vec<String>> = Mutex::new(Vec::new()); // paths of .lnk / .exe files, in the order they were added
+static PIN_LAYOUT: Mutex<crate::start_pins::PinLayout> = Mutex::new(crate::start_pins::PinLayout { items: Vec::new() });
 
 fn wstr(w: &[u16]) -> String {
     String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())])
@@ -505,9 +512,31 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v
         }
         Kind::Start => {
-            let f = filtered();
-            let s = SCROLL.get();
-            let mut v: Vec<_> = (0..start_rows()).filter(|i| s + i < f.len()).map(|i| (app_rect(w, i), Act::App(s + i))).collect();
+            let mut v = if crate::mac() {
+                let f = filtered();
+                let s = SCROLL.get();
+                (0..start_rows()).filter(|i| s + i < f.len()).map(|i| (app_rect(w, i), Act::App(s + i))).collect()
+            } else {
+                let layout = start_layout(w);
+                let sy = SCROLL_Y.get();
+                let mut nodes_v = Vec::new();
+                for node in &layout.nodes {
+                    match *node {
+                        StartNode::PinTile { idx, left, top, right, bottom } => {
+                            if let Some(rc) = clip_to_vp(start_node_rect(left, top, right, bottom, sy)) {
+                                nodes_v.push((rc, Act::PinItem(idx)));
+                            }
+                        }
+                        StartNode::AppRow { idx, left, top, right, bottom, .. } => {
+                            if let Some(rc) = clip_to_vp(start_node_rect(left, top, right, bottom, sy)) {
+                                nodes_v.push((rc, Act::App(idx)));
+                            }
+                        }
+                        StartNode::SectionHeader { .. } | StartNode::LetterHeader { .. } => {}
+                    }
+                }
+                nodes_v
+            };
             if store_on() {
                 v.push((r(20, 66, w - 20, 118), Act::Store));
             }
@@ -528,6 +557,20 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     let (c, top) = ((j % FAV_N) as i32, fav_y() + FAV_ROW * (j / FAV_N) as i32);
                     (r(16 + tw * c, top + 2, 16 + tw * (c + 1), top + FAV_H - 8), Act::Fav(ai))
                 }));
+            }
+            if !crate::mac() && QUERY.with_borrow(|q| q.is_empty()) {
+                if let Some((og, _, members)) = open_group_snapshot() {
+                    let vis_rows = group_visible_rows(h, members.len());
+                    let card = group_card_rect(w, h, members.len());
+                    v.push((r(0, 0, w, h), Act::PinGroupBackdrop));
+                    v.push((card, Act::PinGroupCard));
+                    v.push((group_title_rect(card), Act::PinGroupTitle));
+                    for j in 0..members.len() {
+                        if let Some(mrc) = group_member_rect(card, j, og.scroll_row, vis_rows) {
+                            v.push((mrc, Act::PinGroupMember(j)));
+                        }
+                    }
+                }
             }
             v
         }
@@ -615,6 +658,10 @@ fn mhead_h() -> i32 { if crate::mac() { 50 } else { MHEAD_H } }
 /// Starts the fade-out of the open flyout (it stays as a ghost window until the fade ends).
 pub fn close() {
     let h = FH.replace(null_mut());
+    unsafe {
+        close_pin_group(h, true);
+        cancel_pin_drag(true);
+    }
     match FLY.replace(None) {
         Some(Kind::Start) => start_changed(),
         Some(Kind::Menu) => { MPICK.take(); } // release a pin's shell context menu even on dismissal
@@ -835,6 +882,7 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
         QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
         SELALL.set(false);
         SCROLL.set(0);
+        SCROLL_Y.set(0);
         SEL.set(0);
         PASS.set(None);
         NOTE.set(String::new());
@@ -862,7 +910,9 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
             Kind::Cal => crate::notif::refresh(),
             Kind::Start => {
                 pinned_load(); // the search card (rs-launcher) can add to this list from another process
-                let empty = APPS.lock().unwrap().is_empty();
+                close_pin_group(null_mut(), false);
+                cancel_pin_drag(false);
+                let empty = lock_apps().is_empty();
                 let stale = now_ms().saturating_sub(LAST_APPS_LOAD.load(Relaxed)) >= 60_000;
                 if catalog.is_none() && (empty || stale) {
                     // refresh at most once a minute, never blocking Start open and not while it slides in
@@ -985,11 +1035,15 @@ fn enter_target() -> Act {
 
 /// Starts the i-th app of the filtered Start list and counts the launch (search ranks by it). false = no such row.
 unsafe fn launch(i: usize) -> bool {
-    let Some(app) = filtered().get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).cloned()) else { return false };
+    let Some(app) = filtered().get(i).and_then(|&ai| lock_apps().get(ai).cloned()) else { return false };
     if let Some(g) = app.path_str.strip_prefix(GROUP) {
-        let mut open = OPEN_GROUP.lock().unwrap();
+        let mut open = lock_open_group();
         *open = if *open == g { String::new() } else { g.to_string() };
+        drop(open);
         OPEN_GROUP_GEN.set(OPEN_GROUP_GEN.get().wrapping_add(1));
+        if !crate::mac() {
+            clamp_start_scroll(size(Kind::Start).0);
+        }
         InvalidateRect(FH.get(), null(), 0);
         return false; // the panel stays
     }
@@ -1202,6 +1256,13 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             open(&app.path);
             close();
         }
+        Act::PinGroupBackdrop | Act::PinGroupCard => {
+            close_pin_group(FH.get(), true);
+        }
+        Act::PinGroupTitle => {
+            start_group_rename(FH.get(), rect, x);
+        }
+        Act::PinItem(_) | Act::PinGroupMember(_) => {}
         Act::Power(p) => {
             if matches!(p, 2 | 3) && CONFIRM.get() != p as i32 {
                 CONFIRM.set(p as i32); // first click only arms it
@@ -1796,7 +1857,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_ACTIVATE if wp & 0xffff == 0 && !PREVIEW.load(Relaxed) => {
             // A file drag that began elsewhere (desktop icon, folder window) deactivates this panel with the button still
             // down: keep Start open so the drop can land on it, and close once the button is up (timer 6).
-            if k == Kind::Start && GetAsyncKeyState(VK_LBUTTON as i32) < 0 {
+            if k == Kind::Start && OPEN_PIN_GROUP.get().is_none() && GetAsyncKeyState(VK_LBUTTON as i32) < 0 {
                 SetTimer(hw, 6, 150, None);
             } else {
                 DEACT.set((Some(k), now_ms()));
@@ -1815,6 +1876,10 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_TIMER if wp == 2 => {
             InvalidateRect(hw, null(), 0);
         }
+        WM_TIMER if wp == CARET_TIMER_ID => {
+            CARET_ON.set(!CARET_ON.get());
+            InvalidateRect(hw, null(), 0);
+        }
         WM_TIMER => {
             if k == Kind::Cal {
                 crate::notif::refresh();
@@ -1830,10 +1895,40 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             InvalidateRect(hw, null(), 0);
         }
+        WM_CAPTURECHANGED => {
+            end_group_rename_drag();
+            cancel_pin_drag(false);
+            InvalidateRect(hw, null(), 0);
+        }
         WM_MOUSEMOVE => {
+            handle_group_rename_move(hw, wp, x);
             if let Some((t, down, _)) = TILE_GRAB.get() {
                 TILE_GRAB.set(Some((t, down, (x, y))));
                 InvalidateRect(hw, null(), 0);
+            }
+            if let Some(mut d) = PIN_DRAG.get() {
+                if (wp & 1) == 0 /* MK_LBUTTON */ {
+                    PIN_DRAG.set(None);
+                    if d.active {
+                        finish_pin_drag(hw, d, x, y);
+                    }
+                } else {
+                    d.cur = (x, y);
+                    let started = !d.active && drag_crossed(d.down, d.cur);
+                    if started {
+                        d.active = true;
+                    }
+                    if d.active {
+                        live_pin_drag(&mut d);
+                    }
+                    PIN_DRAG.set(Some(d));
+                    if started {
+                        SetCapture(hw); // after PIN_DRAG.set so synchronous WM_CAPTURECHANGED is never overwritten
+                    }
+                    if d.active {
+                        InvalidateRect(hw, null(), 0);
+                    }
+                }
             }
             if DRAG.get() != 0 {
                 let want = if DRAG.get() == 1 { Act::VolSlide } else { Act::BrightSlide };
@@ -1841,9 +1936,13 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     slide(a, x, rc);
                 }
             }
-            let o = act_at(k, x, y).map(|a| a.1);
-            if OVER.replace(o) != o || DRAG.get() != 0 {
+            if DRAG.get() != 0 {
                 InvalidateRect(hw, null(), 0);
+            } else if !PIN_DRAG.get().is_some_and(|d| d.active) && now_ms().saturating_sub(T0.get()) >= 220 {
+                let o = act_at(k, x, y).map(|a| a.1);
+                if OVER.replace(o) != o {
+                    InvalidateRect(hw, null(), 0);
+                }
             }
         }
         WM_LBUTTONDOWN => {
@@ -1855,6 +1954,13 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 if let Act::Tile(i) = a {
                     TILE_GRAB.set(Some((i, (x, y), (x, y))));
                     SetCapture(hw);
+                } else if let Act::PinItem(idx) = a {
+                    PIN_DRAG.set(Some(PinDrag { src: PinDragSrc::Top(idx), down: (x, y), cur: (x, y), active: false, dirty: false }));
+                } else if let Act::PinGroupMember(member) = a {
+                    commit_group_rename(hw);
+                    if let Some(og) = OPEN_PIN_GROUP.get() {
+                        PIN_DRAG.set(Some(PinDrag { src: PinDragSrc::Member { group: og.idx, member }, down: (x, y), cur: (x, y), active: false, dirty: false }));
+                    }
                 } else {
                     run_act(a, rc, x);
                 }
@@ -1867,6 +1973,30 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             match (k, act_at(k, x, y)) {
                 (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
                 (Kind::Start, Some((_, Act::Fav(ai)))) => app_menu_of(hw, ai, x, y), // a tile has the menu of its app
+                (Kind::Start, Some((_, Act::PinItem(idx)))) => {
+                    let path = lock_pins().items.get(idx).and_then(|it| match it {
+                        crate::start_pins::StartItem::App(p) => Some(p.clone()),
+                        crate::start_pins::StartItem::Group { .. } => None,
+                    });
+                    if let Some(path) = path {
+                        app_menu_path(hw, &path, x, y);
+                    }
+                }
+                (Kind::Start, Some((_, Act::PinGroupBackdrop))) => {
+                    close_pin_group(hw, true);
+                }
+                (Kind::Start, Some((_, Act::PinGroupMember(m)))) => {
+                    commit_group_rename(hw);
+                    let path = OPEN_PIN_GROUP.get().and_then(|og| {
+                        lock_pins().items.get(og.idx).and_then(|it| match it {
+                            crate::start_pins::StartItem::Group { apps, .. } => apps.get(m).cloned(),
+                            _ => None,
+                        })
+                    });
+                    if let Some(path) = path {
+                        app_menu_path(hw, &path, x, y);
+                    }
+                }
                 (Kind::Start, Some((_, Act::Power(1)))) => {
                     let mut at = POINT { x, y };
                     ClientToScreen(hw, &mut at);
@@ -1901,6 +2031,10 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
         }
         WM_LBUTTONUP => {
+            end_group_rename_drag();
+            if let Some(d) = PIN_DRAG.take() {
+                finish_pin_drag(hw, d, x, y);
+            }
             if let Some(g) = TILE_GRAB.take() {
                 ReleaseCapture();
                 match tile_under(x, y) {
@@ -1928,12 +2062,61 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_MOUSEWHEEL => {
             if k == Kind::Start {
                 let up = (wp >> 16) as i16 > 0;
-                let st = if grid() { GRID_COLS } else { 2 };
-                SCROLL.set(if up { SCROLL.get().saturating_sub(st) } else { (SCROLL.get() + st).min(scroll_max()) });
+                if crate::mac() {
+                    let st = if grid() { GRID_COLS } else { 2 };
+                    SCROLL.set(if up { SCROLL.get().saturating_sub(st) } else { (SCROLL.get() + st).min(scroll_max()) });
+                    InvalidateRect(hw, null(), 0);
+                } else if OPEN_PIN_GROUP.get().is_some() {
+                    if scroll_pin_group(up) {
+                        InvalidateRect(hw, null(), 0);
+                    }
+                } else {
+                    let max_y = max_scroll_y(start_layout(size(Kind::Start).0).content_h);
+                    let cur = SCROLL_Y.get();
+                    SCROLL_Y.set(if up { (cur - WHEEL_STEP).max(0) } else { (cur + WHEEL_STEP).min(max_y) });
+                    clear_tile_glide();
+                    InvalidateRect(hw, null(), 0);
+                }
+            }
+        }
+        WM_KEYDOWN if wp as u16 == VK_ESCAPE => {
+            if k == Kind::Cal && REM_TEXT.with_borrow(|t| !t.is_empty()) {
+                REM_TEXT.set(String::new()); // Esc clears the field first, the next one closes
+            } else if k == Kind::Start && OPEN_PIN_GROUP.get().is_some() {
+                close_pin_group(hw, false); // Esc closes the group pop-up (and cancels any rename)
+            } else if CTX.with_borrow(|c| c.is_some()) {
+                CTX.set(None);
+            } else if PASS.with_borrow(|p| p.is_some()) {
+                PASS.set(None);
+            } else if k == Kind::Start && QUERY.with_borrow(|q| !q.is_empty()) {
+                QUERY.set(String::new()); // Esc clears the search first, the next one closes
+                QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
+                SCROLL.set(0);
+                SCROLL_Y.set(0);
+                SEL.set(0);
+            } else {
+                close();
+                return 0;
+            }
+            InvalidateRect(hw, null(), 0);
+            repaint_bar();
+        }
+        WM_KEYDOWN if k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_some()) => {
+            if handle_group_rename_key(hw, wp) {
                 InvalidateRect(hw, null(), 0);
             }
         }
-        WM_KEYDOWN if k == Kind::Start && (wp == VK_DOWN as usize || wp == VK_UP as usize || grid() && (wp == VK_LEFT as usize || wp == VK_RIGHT as usize)) => {
+        WM_KEYDOWN if k == Kind::Start && !crate::mac() && OPEN_PIN_GROUP.get().is_some() && matches!(wp as u16, VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) => {
+            if move_pin_group_sel(wp) {
+                InvalidateRect(hw, null(), 0);
+            }
+        }
+        WM_KEYDOWN if k == Kind::Start && !crate::mac() && matches!(wp as u16, VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) => {
+            if move_start_sel(size(Kind::Start).0, wp) {
+                InvalidateRect(hw, null(), 0);
+            }
+        }
+        WM_KEYDOWN if k == Kind::Start && crate::mac() && (wp == VK_DOWN as usize || wp == VK_UP as usize || grid() && (wp == VK_LEFT as usize || wp == VK_RIGHT as usize)) => {
             // arrows move the row (the tile) Enter opens; the list scrolls to keep it in view
             let n = filtered().len();
             if n > 0 {
@@ -1947,7 +2130,9 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_CHAR => {
             let c = wp as u32;
-            if k == Kind::Cal && c != 27 {
+            if c == 27 {
+                return 0; // handled in WM_KEYDOWN(VK_ESCAPE)
+            } else if k == Kind::Cal {
                 // typing in the calendar goes to the reminder field
                 REM_PAST.set(false);
                 match c {
@@ -1955,22 +2140,8 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     8 => _ = REM_TEXT.with_borrow_mut(|t| t.pop()),
                     _ => if let Some(ch) = char::from_u32(c).filter(|_| c >= 32) { REM_TEXT.with_borrow_mut(|t| if t.chars().count() < 80 { t.push(ch) }) },
                 }
-            } else if k == Kind::Cal && REM_TEXT.with_borrow(|t| !t.is_empty()) {
-                REM_TEXT.set(String::new()); // Esc clears the field first, the next one closes
-            } else if c == 27 {
-                if CTX.with_borrow(|c| c.is_some()) {
-                    CTX.set(None);
-                } else if PASS.with_borrow(|p| p.is_some()) {
-                    PASS.set(None);
-                } else if k == Kind::Start && QUERY.with_borrow(|q| !q.is_empty()) {
-                    QUERY.set(String::new()); // Esc clears the search first, the next one closes
-                    QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
-                    SCROLL.set(0);
-                    SEL.set(0);
-                } else {
-                    close();
-                    return 0;
-                }
+            } else if k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_some()) {
+                handle_group_rename_char(hw, c);
             } else if k == Kind::Wifi && PASS.with_borrow(|p| p.is_some()) {
                 if c == 13 {
                     if let Some((i, p)) = PASS.take() {
@@ -2000,8 +2171,20 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 }
             } else if k == Kind::Start {
                 if c == 13 {
-                    run_act(enter_target(), zeroed(), 0);
-                    return 0;
+                    if !crate::mac() && OPEN_PIN_GROUP.get().is_some() {
+                        if activate_pin_group_sel() {
+                            close();
+                            return 0;
+                        }
+                    } else if !crate::mac() {
+                        if activate_start_sel(size(Kind::Start).0) {
+                            close();
+                            return 0;
+                        }
+                    } else {
+                        run_act(enter_target(), zeroed(), 0);
+                        return 0;
+                    }
                 } else {
                     let mut changed = false;
                     QUERY.with_borrow_mut(|q| {
@@ -2022,8 +2205,11 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                         }
                     });
                     if changed {
+                        close_pin_group(hw, false);
+                        cancel_pin_drag(true);
                         QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
                         SCROLL.set(0);
+                        SCROLL_Y.set(0);
                         SEL.set(0);
                         find_loose_exes(hw);
                     }
@@ -2277,15 +2463,15 @@ mod tests {
             assert!(!hwnd.is_null());
             FH.set(hwnd);
             FLY.set(Some(Kind::Quick));
-            SCROLL.set(2);
+            SCROLL_Y.set(80);
             ValidateRect(hwnd, null());
             proc(hwnd, WM_MOUSEWHEEL, 120 << 16, 0);
-            assert_eq!(SCROLL.get(), 2);
+            assert_eq!(SCROLL_Y.get(), 80);
             assert_eq!(GetUpdateRect(hwnd, null_mut(), 0), 0);
 
             FLY.set(Some(Kind::Start));
             proc(hwnd, WM_MOUSEWHEEL, 120 << 16, 0);
-            assert_eq!(SCROLL.get(), 0);
+            assert_eq!(SCROLL_Y.get(), 0);
             assert_ne!(GetUpdateRect(hwnd, null_mut(), 0), 0);
             FH.set(null_mut());
             FLY.set(None);

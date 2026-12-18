@@ -199,18 +199,53 @@ pub(super) unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
     }
 }
 
+/// Validates a user-pinned path before allowing elevated `runas` from topbar: must be in the discovered Start catalog
+/// or canonicalize to an existing local (non-UNC) file so a tampered `%APPDATA%\topbar-start.txt` cannot elevate arbitrary targets.
+fn safe_admin_target(path: &str) -> Option<(Vec<u16>, String)> {
+    if lock_apps().iter().any(|a| a.path_str.eq_ignore_ascii_case(path)) {
+        return Some((wide(path), path.to_string()));
+    }
+    if path.starts_with("shell:") || path.starts_with(r"\\") {
+        return None;
+    }
+    let canon = std::fs::canonicalize(path).ok()?;
+    if !canon.is_file() {
+        return None;
+    }
+    let s = canon.to_string_lossy().into_owned();
+    let clean = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    if clean.starts_with(r"UNC\") || clean.starts_with(r"\\") {
+        return None;
+    }
+    Some((wide(clean), clean.to_string()))
+}
+
 /// The same menu for the app `ai` of APPS: a row of the list, or a tile of the favourites over it (macOS style).
 pub(super) unsafe fn app_menu_of(hw: HWND, ai: usize, x: i32, y: i32) {
-    let Some(lnk) = APPS.lock().unwrap().get(ai).map(|a| a.path.clone()) else { return };
-    let m = CreatePopupMenu();
+    let Some(lnk) = lock_apps().get(ai).map(|a| a.path.clone()) else { return };
     let path = wstr(&lnk);
     if path.starts_with(GROUP) {
-        DestroyMenu(m);
+        return;
+    }
+    app_menu_path_inner(hw, &path, Some(ai), x, y);
+}
+
+/// Right-click menu for any Start app path (Pinned Start Apps or Pinned Group members).
+pub(super) unsafe fn app_menu_path(hw: HWND, path: &str, x: i32, y: i32) {
+    if path.starts_with(GROUP) {
+        return;
+    }
+    app_menu_path_inner(hw, path, None, x, y);
+}
+
+unsafe fn app_menu_path_inner(hw: HWND, path: &str, app_idx: Option<usize>, x: i32, y: i32) {
+    let m = CreatePopupMenu();
+    if m.is_null() {
         return;
     }
     let file = !path.starts_with("shell:");
-    let admin = admin::Launcher::for_app(lnk, &path);
-    let pin_label = if start_pinned(&path) { t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除", es: "Quitar de Inicio", de: "Aus Start entfernen", fr: "Retirer de Démarrer", tr: "Başlat'tan kaldır", tw: "從開始功能表移除") } else { t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单", es: "Agregar a Inicio", de: "Zu Start hinzufügen", fr: "Ajouter à Démarrer", tr: "Başlat'a ekle", tw: "新增至開始功能表", ko: "시작 메뉴에 추가") };
+    let admin = safe_admin_target(path).and_then(|(w, s)| admin::Launcher::for_app(w, &s));
+    let pin_label = if start_pinned(path) { t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除", es: "Quitar de Inicio", de: "Aus Start entfernen", fr: "Retirer de Démarrer", tr: "Başlat'tan kaldır", tw: "從開始功能表移除") } else { t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单", es: "Agregar a Inicio", de: "Zu Start hinzufügen", fr: "Ajouter à Démarrer", tr: "Başlat'a ekle", tw: "新增至開始功能表", ko: "시작 메뉴에 추가") };
     let menu = [
         (1, t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开", es: "Abrir", de: "Öffnen", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기")),
         (2, admin_label()),
@@ -229,7 +264,12 @@ pub(super) unsafe fn app_menu_of(hw: HWND, ai: usize, x: i32, y: i32) {
     DestroyMenu(m);
     match cmd {
         1 => {
-            run_act(Act::Fav(ai), zeroed(), 0); // opens it and closes Start
+            if let Some(ai) = app_idx {
+                run_act(Act::Fav(ai), zeroed(), 0); // opens it and closes Start
+            } else {
+                launch_path(path);
+                close();
+            }
             return;
         }
         2 => {
@@ -237,10 +277,10 @@ pub(super) unsafe fn app_menu_of(hw: HWND, ai: usize, x: i32, y: i32) {
             return;
         }
         3 => {
-            winrust_common::reveal(&path);
+            winrust_common::reveal(path);
         }
         4 => {
-            start_toggle(&path);
+            start_toggle(path);
             return; // stay open, the list just changed
         }
         _ => return,

@@ -206,7 +206,7 @@ pub(super) fn pin_alive(p: &str) -> bool {
 }
 
 fn favorites_now() -> Vec<usize> {
-    let pinned: Vec<String> = PINNED.lock().unwrap().iter().filter(|p| pin_alive(p)).cloned().collect();
+    let pinned: Vec<String> = lock_pins().all_paths().into_iter().filter(|p| pin_alive(p)).map(str::to_string).collect();
     // names first: looking one up reads the Start menu's name table, which is not to be held together with APPS
     let named: Vec<(Vec<u16>, String)> = pinned.iter().map(|p| (wide(p), pin_name(p))).collect();
     let mut apps = APPS.lock().unwrap();
@@ -679,16 +679,23 @@ pub(super) fn pin_file() -> PathBuf {
 }
 
 pub(super) fn pinned_load() {
-    let next: Vec<String> = std::fs::read_to_string(pin_file()).map(|s| s.lines().filter(|l| !l.is_empty()).map(str::to_string).collect()).unwrap_or_default();
-    let mut g = PINNED.lock().unwrap();
+    let next = std::fs::read_to_string(pin_file())
+        .map(|s| crate::start_pins::PinLayout::parse_with_default(&s, default_group_name()))
+        .unwrap_or_default();
+    let mut g = lock_pins();
     if *g != next {
         *g = next;
         PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
     }
 }
 
+pub(super) fn save_pins(layout: &crate::start_pins::PinLayout) {
+    PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
+    let _ = std::fs::write(pin_file(), layout.serialize());
+}
+
 pub fn start_pinned(path: &str) -> bool {
-    PINNED.lock().unwrap().iter().any(|p| p.eq_ignore_ascii_case(path))
+    lock_pins().contains(path)
 }
 
 /// Files dropped on the open Start panel are added to it; the panel stays open and the new row pulses.
@@ -717,23 +724,29 @@ pub(super) unsafe fn on_files(hw: HWND, hd: HDROP) {
 
 /// Adds the app to the Start panel unless it is already there (a drop on the Start button). true = it was added.
 pub fn start_pin(path: &str) -> bool {
-    if start_pinned(path) {
-        return false;
+    let added = {
+        let mut layout = lock_pins();
+        let added = layout.pin(path);
+        if added {
+            save_pins(&layout);
+        }
+        added
+    };
+    if added {
+        JUST.set((path.to_string(), unsafe { now_ms() }));
     }
-    start_toggle(path);
-    JUST.set((path.to_string(), unsafe { now_ms() }));
-    true
+    added
 }
 
 /// Adds the app to the Start panel, or removes it when it is already there.
 pub fn start_toggle(path: &str) {
-    let mut p = PINNED.lock().unwrap();
-    match p.iter().position(|x| x.eq_ignore_ascii_case(path)) {
-        Some(i) => drop(p.remove(i)),
-        None => p.push(path.to_string()),
-    }
-    PINNED_GEN.set(PINNED_GEN.get().wrapping_add(1));
-    let _ = std::fs::write(pin_file(), p.join("\n"));
+    let empty_now = {
+        let mut layout = lock_pins();
+        layout.toggle(path);
+        save_pins(&layout);
+        layout.is_empty()
+    };
+    sync_start_after_pin_change(empty_now);
 }
 
 pub(super) fn loose_worker() -> &'static (Mutex<Option<(u64, String, isize)>>, Condvar) {
@@ -840,22 +853,25 @@ fn filtered_all() -> (Vec<usize>, Seg) {
     // the tiles over the list are not recent apps a second time (asked for before APPS is held: it takes it too)
     let tiles = if recent > 0 && q.is_empty() && cfg.favorites { favorites() } else { vec![] };
     let mut seg = Seg { at: 0, n: 0, new: 0 };
-    let mut apps = APPS.lock().unwrap();
+    let mut apps = lock_apps();
     let res: Vec<usize> = if q.is_empty() {
-        let pinned = PINNED.lock().unwrap();
-        // nothing typed: what the user pinned (an app that is not a Start menu shortcut joins the list on demand), then the
-        // rest, so one pinned app does not hide all the others (#273)
-        let v: Vec<usize> = pinned
-            .iter()
-            .filter(|p| !crate::mac() || pin_alive(p))
-            .map(|p| {
-                let w = wide(p);
-                apps.iter().position(|a| a.path == w).unwrap_or_else(|| {
-                    apps.push(AppEntry::new(pin_name(p), w, false));
-                    apps.len() - 1
+        // Windows Start renders pinned apps in its dedicated Pinned grid above All; macOS/Oxid Start keeps them at the top of the list.
+        let v: Vec<usize> = if crate::mac() {
+            lock_pins()
+                .all_paths()
+                .into_iter()
+                .filter(|p| pin_alive(p))
+                .map(|p| {
+                    let w = wide(p);
+                    apps.iter().position(|a| a.path == w).unwrap_or_else(|| {
+                        apps.push(AppEntry::new(pin_name(p), w, false));
+                        apps.len() - 1
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        } else {
+            Vec::new()
+        };
         let keys: Vec<(Option<&str>, Option<&str>)> = apps.iter().map(|a| (a.group.as_deref(), a.path_str.strip_prefix(GROUP))).collect();
         let mut v = v;
         if recent > 0 {
@@ -876,7 +892,7 @@ fn filtered_all() -> (Vec<usize>, Seg) {
             seg = Seg { at: v.len(), n: first.len(), new };
             v.extend(first);
         }
-        grouped(&keys, v, &OPEN_GROUP.lock().unwrap())
+        grouped(&keys, v, &lock_open_group())
     } else {
         // typed in the wrong layout: those matches come after the direct ones
         let fq = flip_layout(&q);
