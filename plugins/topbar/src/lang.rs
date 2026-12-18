@@ -134,8 +134,90 @@ pub(crate) unsafe fn layout_names(k: HKL) -> (String, String) {
     }
 }
 
+const MENU_PICK_TIMER: usize = 11;
+const MENU_PICK_TIMEOUT_MS: u64 = 750;
+
+#[derive(Clone, Copy)]
+struct MenuTarget {
+    app: HWND,
+    thread: u32,
+    process: u32,
+}
+
+impl MenuTarget {
+    unsafe fn capture() -> Self {
+        let app = app_window();
+        let mut process = 0;
+        let thread = GetWindowThreadProcessId(app, &mut process);
+        Self { app, thread, process }
+    }
+
+    unsafe fn is_live(self) -> bool {
+        let mut process = 0;
+        self.thread != 0 && GetWindowThreadProcessId(self.app, &mut process) == self.thread && process == self.process
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MenuPick {
+    target: MenuTarget,
+    layout: HKL,
+    popup: HWND,
+    start: u64,
+}
+
+thread_local! {
+    static MENU_PICK: Cell<Option<MenuPick>> = const { Cell::new(None) };
+}
+
+unsafe fn stop_menu_pick(bar: HWND) {
+    KillTimer(bar, MENU_PICK_TIMER);
+    MENU_PICK.set(None);
+}
+
+/// The fading picker owns foreground until it is destroyed. An input-language request sent before the
+/// original app regains its keyboard focus can briefly change its layout, then be undone on activation.
+unsafe fn queue_menu_pick(bar: HWND, target: MenuTarget, layout: HKL) {
+    stop_menu_pick(bar);
+    let foreground = GetForegroundWindow();
+    if !target.is_live() || (foreground != target.app && !own_foreground()) {
+        return;
+    }
+    KillTimer(bar, 7); // an exact selection replaces any older right-click cycle fallback
+    MENU_PICK.set(Some(MenuPick { target, layout, popup: foreground, start: now_ms() }));
+    if SetTimer(bar, MENU_PICK_TIMER, 15, Some(menu_pick_tick)) == 0 {
+        MENU_PICK.set(None);
+    }
+}
+
+unsafe extern "system" fn menu_pick_tick(bar: HWND, _: u32, _: usize, _: u32) {
+    let Some(pick) = MENU_PICK.get() else {
+        stop_menu_pick(bar);
+        return;
+    };
+    let fg = GetForegroundWindow();
+    if now_ms().saturating_sub(pick.start) >= MENU_PICK_TIMEOUT_MS || !pick.target.is_live()
+        || (!fg.is_null() && fg != pick.target.app && fg != pick.popup)
+    {
+        stop_menu_pick(bar);
+        return;
+    }
+    if fg != pick.target.app {
+        return;
+    }
+    let focus = focused_window(pick.target.thread, null_mut());
+    if focus.is_null() || GetAncestor(focus, GA_ROOT) != pick.target.app {
+        return; // Windows has not restored the editor's actual focus yet
+    }
+    stop_menu_pick(bar);
+    // Unlike right click, an arbitrary Win+Space fallback would select the wrong row.
+    PostMessageW(focus, WM_INPUTLANGCHANGEREQUEST, 0, pick.layout as isize);
+    refresh_lang();
+}
+
 /// The input language picker above the language button.
 pub(crate) unsafe fn lang_menu(bar: HWND) {
+    let target = MenuTarget::capture();
     let (list, cur) = layouts();
     let mut items: Vec<fly::MItem> = list.iter().map(|&k| {
         let (name, short) = layout_names(k);
@@ -144,7 +226,7 @@ pub(crate) unsafe fn lang_menu(bar: HWND) {
     items.push(fly::MItem::new(t!("Параметры клавиатуры", "Keyboard settings", ja: "キーボード設定", pt: "Configurações do teclado", zh: "键盘设置", es: "Configuración del teclado", fr: "Paramètres du clavier")).sep());
     let head = (null_mut(), "\u{E775}", t!("Язык ввода", "Input language", ja: "入力言語", pt: "Idioma de entrada", zh: "输入语言", es: "Idioma de entrada", de: "Eingabesprache", fr: "Langue de saisie", tr: "Giriş dili", tw: "輸入語言").to_string(), t!("Win+Пробел — следующий", "Win+Space — next one", ja: "Win+Space — 次の言語", pt: "Win+Espaço — o próximo", zh: "Win+Space — 下一个", es: "Win+Espacio — el siguiente", de: "Win+Leertaste — nächste", fr: "Win+Espace — suivante", tr: "Win+Space - sonraki dil", tw: "Win+Space — 下一個").to_string());
     fly::menu(tip_cx(&bar_layout(bar), LANG), Some(head), items, move |i| match list.get(i) {
-        Some(&k) => set_lang(bar, k),
+        Some(&k) => queue_menu_pick(bar, target, k),
         None if winrust_common::settings::explorer_shell() => open(&wide("ms-settings:keyboard-advanced")),
         // without Explorer the page needs the shell borrowed and could open a file window instead (#328): the classic
         // input languages dialog needs no shell
