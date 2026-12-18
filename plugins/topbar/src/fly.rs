@@ -799,6 +799,21 @@ unsafe fn begin_state_reads(hw: HWND, k: Kind) {
 }
 
 pub fn toggle(k: Kind) {
+    open_panel(k, None);
+}
+
+/// A standalone preview has no sign-in scan. Prepare the hidden flyout in
+/// parallel with that scan, but always finish loading before its first paint.
+pub fn preview_start(mut catalog: Option<std::thread::JoinHandle<()>>) {
+    if catalog.is_none() { load_apps(); }
+    if crate::mac() {
+        // Glass sizes the window by its favorites, which need the catalog.
+        if let Some(job) = catalog.take() { job.join().unwrap(); }
+    }
+    open_panel(Kind::Start, catalog);
+}
+
+fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
     // The panel counts as open only while its window is alive: Alt+F4 (or anything else destroying the window behind our
     // back) leaves the state saying "open", and then every Win press would only "close" a dead window and never open a new
     // one — the button looks dead until the bar restarts.
@@ -821,8 +836,10 @@ pub fn toggle(k: Kind) {
         NOTE.set(String::new());
         CONFIRM.set(-1);
         OVER.set(None);
-        let t = display_now();
-        CAL.set((t.wYear as i32, t.wMonth as i32));
+        if k == Kind::Cal {
+            let t = display_now();
+            CAL.set((t.wYear as i32, t.wMonth as i32));
+        }
         SELDAY.set((0, 0, 0)); // each opening starts on today
         REM_TEXT.set(String::new());
         REM_PAST.set(false);
@@ -843,7 +860,7 @@ pub fn toggle(k: Kind) {
                 pinned_load(); // the search card (rs-launcher) can add to this list from another process
                 let empty = APPS.lock().unwrap().is_empty();
                 let stale = now_ms().saturating_sub(LAST_APPS_LOAD.load(Relaxed)) >= 60_000;
-                if empty || stale {
+                if catalog.is_none() && (empty || stale) {
                     // refresh at most once a minute, never blocking Start open and not while it slides in
                     std::thread::spawn(move || {
                         if !empty {
@@ -856,7 +873,8 @@ pub fn toggle(k: Kind) {
             _ => {}
         }
         crate::liquid::note("open: state read");
-        let (w, h) = (sc(size(k).0), sc(size(k).1));
+        let (w, h) = size(k);
+        let (w, h) = (sc(w), sc(h));
         let sw = GetSystemMetrics(SM_CXSCREEN);
         let x = if vert() { side_x(w) } else { match k {
             Kind::Start => if i18n::style::start_left() || i18n::style::align_left() { sc(8) } else { (sw - w) / 2 },
@@ -890,8 +908,10 @@ pub fn toggle(k: Kind) {
                 ChangeWindowMessageFilterEx(hw, m, MSGFLT_ALLOW, null_mut());
             }
             START_HW.store(hw as isize, Relaxed);
-            drain_ready_icons(); // absorb any icons pre-warmed at startup before the first paint
-            enqueue_missing_icons(); // ...and warm whatever is left, so a scroll never shows a blank row
+            if catalog.is_none() {
+                drain_ready_icons(); // absorb icons pre-warmed at startup before the first paint
+                enqueue_missing_icons();
+            }
         }
         FIN.set((x, fy));
         FIN_TOP.set(at_top());
@@ -909,6 +929,12 @@ pub fn toggle(k: Kind) {
         crate::liquid::note("open: window made");
         ShowWindow(hw, SW_SHOW);
         crate::liquid::note("open: shown");
+        if let Some(job) = catalog {
+            job.join().unwrap();
+            drain_ready_icons();
+            enqueue_missing_icons();
+            T0.set(now_ms()); // start the fade with the complete list
+        }
         if k == Kind::Start || glass {
             // The fade changes only opacity and position. Draw Start before it begins.
             // Glass: a layered window gets no paint message for being shown, so every panel but Start stayed empty

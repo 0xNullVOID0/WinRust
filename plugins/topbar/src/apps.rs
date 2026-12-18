@@ -99,9 +99,21 @@ pub(super) fn expand_env(s: &str) -> String {
 
 /// Target exe of a shortcut, as written in the link, "" if it has none (e.g. Store apps).
 pub(super) unsafe fn lnk_path(lnk: &[u16]) -> String {
+    read_link(lnk, None, None)
+}
+
+/// Start needs both fields. Load the shortcut once and share the result across its list passes.
+pub(super) unsafe fn read_link(lnk: &[u16], has_args: Option<&mut bool>, factory: Option<&windows::Win32::System::Com::IClassFactory>) -> String {
     (|| -> Option<String> {
-        let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let sl: IShellLinkW = match factory {
+            Some(f) => f.CreateInstance(None),
+            None => CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER),
+        }.ok()?;
         sl.cast::<IPersistFile>().ok()?.Load(PCWSTR(lnk.as_ptr()), STGM(0)).ok()?;
+        if let Some(args) = has_args {
+            let mut buf = [0u16; 2048];
+            *args = sl.GetArguments(&mut buf).is_ok() && buf[0] != 0;
+        }
         let mut b = [0u16; 520];
         sl.GetPath(&mut b, null_mut(), 0).ok()?;
         let path = String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0)?]);
