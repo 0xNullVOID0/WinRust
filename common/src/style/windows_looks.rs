@@ -2,7 +2,6 @@
 use super::{Style, Theme, themes};
 use std::{
     io,
-    path::PathBuf,
     sync::{LazyLock, Mutex},
 };
 
@@ -63,12 +62,8 @@ impl Selection {
 
 static STATE: LazyLock<Mutex<Selection>> = LazyLock::new(|| Mutex::new(Selection::read()));
 
-fn preference_file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("windows-looks.txt"))
-}
-
 pub fn windows_looks() -> WindowsLooks {
-    let text = preference_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    let text = super::read_file("windows-looks.txt").unwrap_or_default();
     WindowsLooks::parse(&text)
 }
 
@@ -107,9 +102,7 @@ pub fn refresh_windows_look() -> bool {
 }
 
 fn save(names: &WindowsLooks) -> io::Result<()> {
-    let file = preference_file().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ProgramData"))?;
-    std::fs::create_dir_all(file.parent().unwrap())?;
-    std::fs::write(file, format!("light={}\ndark={}\n", names.light, names.dark))
+    super::write_file("windows-looks.txt", &format!("light={}\ndark={}\n", names.light, names.dark))
 }
 
 pub fn set_windows_looks(names: &WindowsLooks) -> io::Result<()> {

@@ -9,7 +9,7 @@ use windows_sys::Win32::{
 };
 
 pub fn file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("icons.txt"))
+    crate::style::data_file("icons.txt")
 }
 
 fn parse(s: &str) -> u8 {
@@ -22,15 +22,16 @@ fn parse(s: &str) -> u8 {
 
 /// 0 = A, 1 = B, 2 = C (the default, as the exe icons are).
 pub fn variant() -> u8 {
-    parse(&file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default())
+    parse(&crate::style::read_file("icons.txt").unwrap_or_default())
 }
 
 /// The caller announces it with `style::broadcast()`.
+pub fn try_set_variant(v: u8) -> std::io::Result<()> {
+    crate::style::write_file("icons.txt", ["a", "b", "c"][v.min(2) as usize])
+}
+
 pub fn set_variant(v: u8) {
-    if let Some(f) = file() {
-        let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = std::fs::write(f, ["a", "b", "c"][v.min(2) as usize]);
-    }
+    let _ = try_set_variant(v);
 }
 
 // the order of LOOKS in scripts/make-icons.mjs
