@@ -6,6 +6,11 @@ Each item says how far it was checked: **tests** (unit tests), **built** (compil
 
 ## Done
 
+### v0.8.6
+
+- **New** (*built, tests; only partly run on a live system*): live wallpapers (your own videos or Wallpaper Engine video subscriptions) with a wallpaper preview in Settings; a new Settings home page and the WinRust look in Personalization; new app icons; Ctrl+Z for file operations in rust-explorer; Win+Q search; screenshot settings.
+- **Fixes** (*built, tests; not run on a live system*): the Oxid dock settings are saved; larger Start, search and Task View marks; the input layout applies after focus returns (#846); a window without an app id joins its pin again (#687); Open with works without Explorer (#814).
+
 ### v0.8.5
 
 - **New** (*built, tests; not run on a live system*): a Win+V clipboard panel with images and pins (#661); Oxid, a Liquid Glass theme (BETA), with its own settings (#735, #802); search inside files with `text:`; a Security page in Settings; rust-explorer: F3, Alt+D, Shift+drag, view size with Ctrl+wheel, date groups in the icon view, draggable Quick access pins; Start lists apps like Windows'; per-process network in Task Manager is on by default.

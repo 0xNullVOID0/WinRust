@@ -6,6 +6,11 @@ Chaque élément indique le niveau de vérification : **tests** (tests unitaires
 
 ## Terminé
 
+### v0.8.6
+
+- **Nouveautés** (*compilé, tests ; partiellement essayé sur un système réel*) : fonds d’écran animés (vos vidéos ou les vidéos Wallpaper Engine auxquelles vous êtes abonné) avec aperçu dans les Paramètres ; nouvelle page d’accueil des Paramètres et apparence WinRust dans Personnalisation ; nouvelles icônes ; Ctrl+Z pour les opérations sur les fichiers dans rust-explorer ; recherche avec Win+Q ; réglages des captures d’écran.
+- **Corrections** (*compilé, tests ; jamais exécuté sur un système réel*) : les réglages du dock Oxid sont enregistrés ; icônes Démarrer, recherche et vue des tâches plus grandes ; la disposition du clavier s’applique au retour du focus (#846) ; une fenêtre sans app id rejoint de nouveau son épingle (#687) ; « Ouvrir avec » fonctionne sans l’Explorateur (#814).
+
 ### v0.8.5
 
 - **Nouveautés** (*compilé, tests ; jamais exécuté sur un système réel*) : panneau du presse-papiers sur Win+V avec images et épingles (#661) ; thème Oxid « Liquid Glass » (BETA) avec ses réglages (#735, #802) ; recherche dans les fichiers avec `text:` ; page Sécurité dans les Paramètres ; rust-explorer : F3, Alt+D, Maj+glisser, taille d'affichage avec Ctrl+molette, groupes par date en vue icônes, épingles d'accès rapide déplaçables ; Démarrer liste les applications comme celui de Windows ; le réseau par processus du gestionnaire des tâches est activé par défaut.
