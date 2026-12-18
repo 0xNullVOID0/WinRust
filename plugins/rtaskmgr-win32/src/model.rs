@@ -77,7 +77,7 @@ pub fn columns(p: Page) -> Vec<Col> {
             mcol(t!("ЦП", "CPU", ja: "CPU", pt: "CPU", zh: "CPU", fr: "Processeur"), Cpu),
             mcol(t!("Память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存", es: "Memoria", de: "Arbeitsspeicher", fr: "Mémoire", tr: "Bellek", tw: "記憶體"), Mem),
             mcol(t!("Диск", "Disk", ja: "ディスク", pt: "Disco", zh: "磁盘", es: "Disco", de: "Datenträger", fr: "Disque", tw: "磁碟"), Disk),
-            mcol(t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络", es: "Red", de: "Netzwerk", fr: "Réseau", tr: "Ağ", tw: "網路", ko: "네트워크"), Net),
+            Col { w: 120.0, ..mcol(t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络", es: "Red", de: "Netzwerk", fr: "Réseau", tr: "Ağ", tw: "網路", ko: "네트워크"), Net) }, // the header holds a speed, not a percent
             mcol("GPU", Gpu),
             col(t!("Подозрительное", "Suspicious", ja: "不審", pt: "Suspeito", zh: "可疑", es: "Sospechoso", de: "Verdächtig", fr: "Suspect", tr: "Şüpheli", tw: "可疑"), 140.0, Left),
         ],
@@ -87,7 +87,7 @@ pub fn columns(p: Page) -> Vec<Col> {
             mcol(t!("ЦП", "CPU", ja: "CPU", pt: "CPU", zh: "CPU", fr: "Processeur"), Cpu),
             mcol(t!("Память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存", es: "Memoria", de: "Arbeitsspeicher", fr: "Mémoire", tr: "Bellek", tw: "記憶體"), Mem),
             mcol(t!("Диск", "Disk", ja: "ディスク", pt: "Disco", zh: "磁盘", es: "Disco", de: "Datenträger", fr: "Disque", tw: "磁碟"), Disk),
-            mcol(t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络", es: "Red", de: "Netzwerk", fr: "Réseau", tr: "Ağ", tw: "網路", ko: "네트워크"), Net),
+            Col { w: 120.0, ..mcol(t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络", es: "Red", de: "Netzwerk", fr: "Réseau", tr: "Ağ", tw: "網路", ko: "네트워크"), Net) }, // the header holds a speed, not a percent
             mcol("GPU", Gpu),
         ],
         Page::Details => vec![col(t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称", es: "Nombre", fr: "Nom", tr: "Ad", tw: "名稱", ko: "이름"), 220.0, Left), col("PID", 70.0, Right), col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态", es: "Estado", fr: "État", tr: "Durum", tw: "狀態"), 100.0, Left), col(t!("ЦП", "CPU", ja: "CPU", pt: "CPU", zh: "CPU", fr: "Processeur"), 70.0, Right), col(t!("Память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存", es: "Memoria", de: "Arbeitsspeicher", fr: "Mémoire", tr: "Bellek", tw: "記憶體"), 110.0, Right), col(t!("Выделено", "Commit size", ja: "コミット サイズ", pt: "Tamanho da confirmação", zh: "提交大小", es: "Tamaño de confirmación", fr: "Taille de validation"), 110.0, Right), col(t!("Диск", "Disk", ja: "ディスク", pt: "Disco", zh: "磁盘", es: "Disco", de: "Datenträger", fr: "Disque", tw: "磁碟"), 100.0, Right), col(t!("Командная строка", "Command line", ja: "コマンド ライン", pt: "Linha de comando", zh: "命令行", es: "Línea de comandos", de: "Befehlszeile", fr: "Ligne de commande", tr: "Komut satırı", tw: "命令列"), 0.0, Left)],
@@ -464,6 +464,32 @@ fn sort_pairs(v: &mut [(Row, Vec<Row>)], sort: (usize, bool)) {
     }
 }
 
+/// Keeps the rows in the order the user is looking at (and pointing at / selecting) while the numbers keep
+/// refreshing, so the list does not jump under the cursor every tick. Rows that appeared meanwhile go right
+/// after their group head (keys are `group#pid`) or, for brand-new groups, at the end.
+pub fn keep_order(rows: Vec<Row>, order: &[String]) -> Vec<Row> {
+    let pos: HashMap<&str, usize> = order.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
+    let tail = (order.len() * 2) as f64 + 2.0;
+    let mut ranked: Vec<(f64, usize, Row)> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let rank = if let Some(&p) = pos.get(r.key.as_str()) {
+                p as f64 * 2.0
+            } else if let Some((parent, _)) = r.key.split_once('#')
+                && let Some(&p) = pos.get(parent)
+            {
+                p as f64 * 2.0 + 1.0
+            } else {
+                tail
+            };
+            (rank, i, r)
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    ranked.into_iter().map(|(_, _, r)| r).collect()
+}
+
 /// Путь к исполняемому файлу из команды автозагрузки (в кавычках или до первого пробела после «.exe»).
 pub fn exe_from_command(cmd: &str) -> Option<String> {
     let c = cmd.trim();
@@ -606,6 +632,22 @@ mod tests {
         exp.insert(mine.key.clone());
         let rows2 = build_rows(&d, &BuildCtx { page: Page::Users, search: "", expanded: &exp, sort: default_sort(Page::Users) });
         assert!(rows2.iter().filter(|r| r.depth == 1).count() == mine.pids.len());
+    }
+
+    fn r(key: &str, depth: u8) -> Row {
+        Row { key: key.into(), depth, ..Default::default() }
+    }
+
+    #[test]
+    fn keep_order_stabilises_rows_while_the_list_refreshes() {
+        let old: Vec<String> = ["b", "a", "c"].iter().map(|s| s.to_string()).collect();
+        let rows = vec![r("a", 0), r("c", 0), r("b", 0)];
+        let keys = |v: Vec<Row>| v.into_iter().map(|r| r.key).collect::<Vec<_>>();
+        assert_eq!(keys(keep_order(rows, &old)), ["b", "a", "c"]);
+        // an expanded group inserts its new child right under the head, not at the bottom
+        let old: Vec<String> = ["b", "a", "c"].iter().map(|s| s.to_string()).collect();
+        let rows = vec![r("a", 0), r("a#2", 1), r("c", 0), r("b", 0), r("new", 0), r("new2", 0)];
+        assert_eq!(keys(keep_order(rows, &old)), ["b", "a", "a#2", "c", "new", "new2"]);
     }
 
     #[test]

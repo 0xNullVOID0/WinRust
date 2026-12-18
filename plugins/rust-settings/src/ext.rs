@@ -354,9 +354,9 @@ fn ramp(k: u32) -> [[u16; 256]; 3] {
     r
 }
 
-fn apply_ramp(k: u32) {
-    use windows_sys::Win32::{Graphics::Gdi::*, UI::ColorSystem::SetDeviceGammaRamp};
-    let r = ramp(k);
+/// Calls `f` with a device context of each display on the desktop.
+fn each_display(mut f: impl FnMut(windows_sys::Win32::Graphics::Gdi::HDC)) {
+    use windows_sys::Win32::Graphics::Gdi::*;
     for i in 0.. {
         let mut dd: DISPLAY_DEVICEW = unsafe { std::mem::zeroed() };
         dd.cb = size_of::<DISPLAY_DEVICEW>() as u32;
@@ -369,15 +369,32 @@ fn apply_ramp(k: u32) {
         unsafe {
             let dc = CreateDCW(wide("DISPLAY").as_ptr(), dd.DeviceName.as_ptr(), null(), null());
             if !dc.is_null() {
-                SetDeviceGammaRamp(dc, r.as_ptr() as _);
+                f(dc);
                 DeleteDC(dc);
             }
         }
     }
 }
 
-/// The helper process: re-applies the filter every few seconds (a mode change or sleep resets it) and leaves, with the colours
-/// back, once the setting is off. A second copy exits at once.
+fn apply_ramp(k: u32) {
+    let r = ramp(k);
+    each_display(|dc| unsafe { _ = windows_sys::Win32::UI::ColorSystem::SetDeviceGammaRamp(dc, r.as_ptr() as _) });
+}
+
+/// The ramp each display shows now; zeros for one that cannot be read.
+fn shown_ramps() -> Vec<[[u16; 256]; 3]> {
+    let mut v = vec![];
+    each_display(|dc| unsafe {
+        let mut r = [[0u16; 256]; 3];
+        windows_sys::Win32::UI::ColorSystem::GetDeviceGammaRamp(dc, r.as_mut_ptr() as _);
+        v.push(r);
+    });
+    v
+}
+
+/// The helper process: keeps the filter on and leaves, with the colours back, once the setting is off. A game going fullscreen
+/// or back (Alt+Tab), a mode change or sleep resets the ramps, so they are checked 4 times a second and put back as soon as
+/// they changed; every 3 s anyway, for a display whose ramp cannot be read. A second copy exits at once.
 pub fn night_helper() {
     use windows_sys::Win32::System::Threading::CreateMutexW;
     unsafe {
@@ -386,13 +403,18 @@ pub fn night_helper() {
             return;
         }
     }
+    let (mut on, mut at, mut shown) = (None, std::time::Instant::now(), vec![]);
     loop {
         let k = night_kelvin();
-        apply_ramp(k);
+        if on != Some(k) || at.elapsed() >= Duration::from_secs(3) || shown_ramps() != shown {
+            apply_ramp(k);
+            // what the displays took, not what was asked: a driver may round it
+            (on, at, shown) = (Some(k), std::time::Instant::now(), shown_ramps());
+        }
         if k == 0 {
             return;
         }
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 
@@ -401,6 +423,7 @@ pub fn night_helper() {
 #[derive(Clone)]
 pub struct App {
     pub name: String,
+    pub search_name: String,
     pub version: String,
     pub uninstall: String,
     pub date: String, // "YYYYMMDD", empty when the program did not say
@@ -500,24 +523,33 @@ fn app_icon(root: HKEY, key: &str, sub: &str, cmd: &str) -> Option<(String, i32)
 
 /// The programs of the classic list (HKLM 64/32-bit and HKCU), by name; components and updates are left out.
 pub fn programs() -> Vec<App> {
+    use windows_sys::Win32::System::Registry::{KEY_QUERY_VALUE, RegCloseKey, RegOpenKeyExW};
+    // Read all fields through one handle per program, including early exits for hidden entries.
+    struct Key(HKEY);
+    impl Drop for Key {
+        fn drop(&mut self) { unsafe { RegCloseKey(self.0) }; }
+    }
     let base = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
     let wow = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
     let mut out: Vec<App> = vec![];
     for (root, path) in [(HKEY_LOCAL_MACHINE, base), (HKEY_LOCAL_MACHINE, wow), (HKEY_CURRENT_USER, base)] {
         for sub in sys::subkeys(root, path) {
-            let key = format!(r"{path}\{sub}");
-            let Some(name) = sys::string_long(root, &key, "DisplayName").filter(|n| !n.trim().is_empty()) else { continue };
-            let Some(cmd) = sys::string_long(root, &key, "UninstallString").filter(|c| !c.trim().is_empty()) else { continue };
-            if sys::dword(root, &key, "SystemComponent") == Some(1) || sys::string_long(root, &key, "ParentKeyName").is_some() {
+            let mut h = null_mut();
+            let path = wide(&format!(r"{path}\{sub}"));
+            if unsafe { RegOpenKeyExW(root, path.as_ptr(), 0, KEY_QUERY_VALUE, &mut h) } != ERROR_SUCCESS { continue; }
+            let key = Key(h);
+            let Some(name) = sys::string_long(key.0, "", "DisplayName").filter(|n| !n.trim().is_empty()) else { continue };
+            let Some(cmd) = sys::string_long(key.0, "", "UninstallString").filter(|c| !c.trim().is_empty()) else { continue };
+            if sys::dword(key.0, "", "SystemComponent") == Some(1) || sys::string_long(key.0, "", "ParentKeyName").is_some() {
                 continue;
             }
             if !out.iter().any(|a| a.name == name) {
-                let icon = app_icon(root, &key, &sub, &cmd);
-                out.push(App { date: sys::string(root, &key, "InstallDate").unwrap_or_default(), kb: sys::dword(root, &key, "EstimatedSize").unwrap_or(0), version: sys::string_long(root, &key, "DisplayVersion").unwrap_or_default(), name, uninstall: cmd, icon });
+                let icon = app_icon(key.0, "", &sub, &cmd);
+                out.push(App { date: sys::string(key.0, "", "InstallDate").unwrap_or_default(), kb: sys::dword(key.0, "", "EstimatedSize").unwrap_or(0), version: sys::string_long(key.0, "", "DisplayVersion").unwrap_or_default(), search_name: name.to_lowercase(), name, uninstall: cmd, icon });
             }
         }
     }
-    out.sort_by_key(|a| a.name.to_lowercase());
+    out.sort_by(|a, b| a.search_name.cmp(&b.search_name));
     out
 }
 

@@ -555,7 +555,19 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         // left: the language picker; right: straight to the next one (Win+Space is explorer's, gone under rs-shell)
         LANG if left => lang_menu(BAR.load(Relaxed) as HWND),
         LANG => next_lang(BAR.load(Relaxed) as HWND, false),
-        WIFI_I => fly::toggle_click(if left { fly::Kind::Quick } else { fly::Kind::Wifi }), // right click: the network list
+        WIFI_I if left => fly::toggle_click(fly::Kind::Quick),
+        WIFI_I => match net_right_click(quick::has_wifi()) {
+            NetRightClick::WifiFlyout => fly::toggle_click(fly::Kind::Wifi),
+            NetRightClick::SettingsMenu => {
+                // right click with no wireless adapter: only Network settings (like Windows 11's Ethernet icon)
+                let items = vec![
+                    fly::MItem::new(t!("Параметры сети", "Network settings", ja: "ネットワーク設定", pt: "Configurações de rede", zh: "网络设置", es: "Configuración de red", de: "Netzwerkeinstellungen", fr: "Paramètres réseau", tr: "Ağ ayarları", tw: "網路設定")),
+                ];
+                fly::menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), WIFI_I), None, items, |_| {
+                    open(&wide("ms-settings:network"));
+                });
+            }
+        },
         // right click on the speaker: straight to the list of sound outputs
         VOL_I if !left => {
             fly::close_now();
@@ -563,21 +575,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         }
         VOL_I | BAT_I => fly::toggle_click(fly::Kind::Quick),
         CLOCK | BELL if left => fly::toggle_click(fly::Kind::Cal), // the notifications are under the calendar
-        CLOCK => {
-            // right click: like Windows 11, a menu with the date and time and notification settings (#126)
-            let items = vec![
-                fly::MItem::new(t!("Настройка даты и времени", "Adjust date and time", ja: "日付と時刻を調整する", pt: "Ajustar data e hora", es: "Ajustar fecha y hora", de: "Datum und Uhrzeit anpassen", fr: "Régler la date et l’heure", tr: "Tarih ve saati ayarla", tw: "調整日期和時間")),
-                fly::MItem::new(t!("Параметры уведомлений", "Notification settings", ja: "通知の設定", pt: "Configurações de notificação", es: "Configuración de notificaciones", de: "Benachrichtigungseinstellungen", fr: "Paramètres des notifications", tr: "Bildirim ayarları", tw: "通知設定")),
-            ];
-            fly::menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), CLOCK), None, items, |i| {
-                if i == 0 {
-                    // the classic applet opens at once with or without Explorer; the Settings page needs Explorer started first
-                    let _ = Command::new("control.exe").arg("timedate.cpl").creation_flags(NO_WINDOW).spawn();
-                } else {
-                    open(&wide("ms-settings:notifications"));
-                }
-            });
-        }
+        CLOCK => clock_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), CLOCK)), // right click: date and time and notifications (#126)
         SHOWDESK if left => winrust_common::desktop::toggle(),
         POW_R | POW_S if left => power_click(h),
         POW_R => restart_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), POW_R)),
@@ -602,7 +600,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
             }
         }
         0 if left => fly::toggle_click(fly::Kind::Start),
-        0 => start_menu(),
+        0 => start_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), 0)),
         1.. => {
             let (wins, pin) = BTNS.with_borrow(|b| b.get(h as usize).map(|b| (b.wins.clone(), b.pin))).unwrap_or_default();
             match (wins.first(), left) {
@@ -692,6 +690,16 @@ unsafe fn min_rect(info: *mut ShellHookInfo, bar: HWND) {
     (*info).rc = RECT { left: x, top, right: x + bw, bottom: top + bar_h() - sc(8) };
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NetRightClick {
+    WifiFlyout,
+    SettingsMenu,
+}
+
+fn net_right_click(has_wifi: bool) -> NetRightClick {
+    if has_wifi { NetRightClick::WifiFlyout } else { NetRightClick::SettingsMenu }
+}
+
 /// Screen x of the middle of a bar element, for its tooltip and menus.
 unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
     // along the bar: screen x for a bottom bar, screen y for a side bar
@@ -731,6 +739,7 @@ unsafe fn appbar_new(hwnd: HWND) {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_SETTINGCHANGE { clear_clock_date(); } // regional formats can change during the day
     if (msg == WM_THEMECHANGED || (msg == WM_SETTINGCHANGE && wp == 0)) && i18n::style::refresh_windows_look() {
         // A saved look can change the bar's shape and opacity too, not just its RGB palette.
         if BAR.load(Relaxed) != 0 { relook(true); }
@@ -864,7 +873,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WIN_START => fly::toggle(fly::Kind::Start),
         ALT_TAB => alt_tab(wp == 1),
         WIN_NUM => win_num(wp),
-        WIN_X => start_menu(),
+        WIN_X => start_menu(tip_cx(&bar_layout(hwnd), 0)),
         WIN_V => {
             let (x, w) = bar_x_w();
             hist::show(hwnd, x + w / 2);
@@ -1103,6 +1112,7 @@ fn main() {
         }
         if let Some(p) = std::env::args().skip_while(|a| a != "--preview").nth(1) {
             SetProcessDPIAware();
+            let catalog = (p == "start").then(|| thread::Builder::new().spawn(fly::load_apps));
             winrust_common::style::load_private_fonts();
             let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, zeroed());
             inp.GdiplusVersion = 1;
@@ -1129,8 +1139,7 @@ fn main() {
                 fly::menu(GetSystemMetrics(SM_CXSCREEN) / 2, Some((null_mut(), "\u{E8A5}", "Notepad".into(), sub)), items, |_| {});
                 fly::menu_closer(|_| {});
             } else if p == "start" {
-                fly::load_apps();
-                fly::toggle(fly::Kind::Start);
+                fly::preview_start(catalog.and_then(|r| r.ok()));
                 if let Ok(q) = std::env::var("OXID_PREVIEW_TYPE") {
                     fly::preview_type(&q); // as if this had been typed into the search
                 }
@@ -1139,6 +1148,7 @@ fn main() {
             }
             let mut msg: MSG = zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                if fly::start_admin_key(&msg) { continue; }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -1170,11 +1180,11 @@ fn main() {
         let dc = GetDC(null_mut());
         SCALE.set(GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0);
         ReleaseDC(null_mut(), dc);
+        thread::spawn(fly::load_apps); // overlap the shortcut scan with reading tray preferences and pins
         // our own list once the user moved an icon; before that, what Windows 11 shows on its taskbar
         SHOWN.set(std::fs::read_to_string(appdata_file("topbar-tray.txt")).ok().map(|s| s.lines().map(str::to_string).collect()).or_else(windows_promoted));
         load_pins();
         fly::init(GetModuleHandleW(null()));
-        thread::spawn(fly::load_apps);
         thread::spawn(winrust_common::eco::auto_loop); // efficiency mode for background CPU hogs while the Game profile is on
         thread::spawn(winrust_common::mem::auto_loop); // standby purge when memory runs short, switched on from the task manager's Speed page
         let hi = GetModuleHandleW(null());
@@ -1231,6 +1241,7 @@ fn main() {
         place(hwnd);
         refresh();
         update_remote_fg(GetForegroundWindow());
+        quick::refresh();
         announce(); // apps already running re-add their icons to us
         SetTimer(hwnd, 1, 1000, None); // status poll; windows come from win_event
         SetTimer(hwnd, LANG_TIMER, 80, None); // Shift can change IME mode without changing the layout or focus
@@ -1271,6 +1282,7 @@ fn main() {
         });
         let mut m: MSG = zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+            if fly::start_admin_key(&m) { continue; }
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
@@ -1612,8 +1624,9 @@ mod tests {
             SCALE.set(2.0); // the 200 % case, the tightest one: everything else scales with it
             let [_, f_date, _, f_time] = bar_fonts(); // the fonts the bar paints the clock with
             let dc = CreateCompatibleDC(null_mut());
-            for (locale, name) in LOCALES {
-                let (tm, dt) = clock_texts_of(locale);
+            for (locale, name, seconds) in LOCALES.into_iter().flat_map(|(l, n)| [(l, n, false), (l, n, true)]) {
+                let (tm, dt) = clock_texts_of(locale, seconds);
+                assert!(!tm.is_empty() && !dt.is_empty(), "{name}: empty clock");
                 let (tw, dw) = (text_size(dc, f_time, &tm).0, text_size(dc, f_date, &dt).0);
                 let w = clock_cell_w(tw, dw);
                 assert!(tw <= w - 2 * sc(CLOCK_PAD), "{name}: the time {tm} does not fit its cell");
@@ -1725,6 +1738,12 @@ mod tests {
         assert!(at(-1, false, false) == Link::Offline); // nothing at all: the crossed-out wifi icon
         assert!(at(80, true, true) == Link::Cable); // a cable in use outranks connected wifi (#555)
         assert_eq!((arcs_lit(0), arcs_lit(40), arcs_lit(100)), (1, 2, 3));
+    }
+
+    #[test]
+    fn network_right_click_opens_wifi_only_when_wireless_present() {
+        assert_eq!(super::net_right_click(true), super::NetRightClick::WifiFlyout);
+        assert_eq!(super::net_right_click(false), super::NetRightClick::SettingsMenu);
     }
 
     #[test]

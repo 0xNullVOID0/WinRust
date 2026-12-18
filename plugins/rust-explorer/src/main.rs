@@ -155,6 +155,7 @@ const MENU_DELETE: u32 = 0x9015;
 const MENU_PROPERTIES: u32 = 0x9016;
 const MENU_MORE: u32 = 0x9017;
 const MENU_WALLPAPER: u32 = 0x9018;
+const MENU_LOCATION: u32 = 0x9019;
 
 
 #[cfg(test)]
@@ -1323,16 +1324,31 @@ mod desk {
         (-vx + desk_sides().0, -vy + desk_top())
     }
 
+    /// How far right of its cell an icon-view item's position lies: the list view puts the item's icon, not its cell, where
+    /// it is told, and centres the cell on the icon. Without this the cells of the primary's first column start left of
+    /// the monitor, and the tile and the label are drawn on the monitor next to it.
+    pub(super) fn cell_inset(cell_w: i32, icon_w: i32) -> i32 { ((cell_w - icon_w) / 2).max(0) }
+
+    fn inset(list: HWND) -> i32 {
+        let cell_w = (put(list, LVM_GETITEMSPACING, 0, 0) as u32 & 0xFFFF) as i32;
+        let il = put(list, LVM_GETIMAGELIST, LVSIL_NORMAL as usize, 0);
+        let (mut iw, mut ih) = (0, 0);
+        // no image list yet: the list view sizes its icons like the system does
+        if il == 0 || unsafe { ImageList_GetIconSize(il as _, &mut iw, &mut ih) } == 0 { iw = unsafe { GetSystemMetrics(SM_CXICON) }; }
+        cell_inset(cell_w, iw)
+    }
+
+    /// The cell an item is on, relative to the primary monitor's icon area.
     fn pos(list: HWND, i: usize) -> (i32, i32) {
         let mut p = POINT { x: 0, y: 0 };
         put(list, LVM_GETITEMPOSITION, i, &mut p as *mut _ as isize);
         let o = origin();
-        (p.x - o.0, p.y - o.1)
+        (p.x - o.0 - inset(list), p.y - o.1)
     }
 
     fn set_pos(list: HWND, i: usize, (x, y): (i32, i32)) {
         let o = origin();
-        let p = POINT { x: x + o.0, y: y + o.1 };
+        let p = POINT { x: x + o.0 + inset(list), y: y + o.1 };
         put(list, LVM_SETITEMPOSITION32, i, &p as *const _ as isize);
     }
 
@@ -1669,6 +1685,19 @@ mod desk {
                 taken.insert(want);
             }
         }
+
+        #[test]
+        fn first_column_tiles_stay_on_the_primary() {
+            // a monitor left of the primary: the primary's icon area starts at list x 1920, and nothing clips at that edge
+            let left = 1920;
+            for (icon, cell) in [(32, 76), (40, 76), (48, 78), (64, 92), (72, 117), (96, 156)] {
+                // the list view puts the icon where it is told and centres the tile on it
+                let cx = left + super::cell_inset(cell, icon) + icon / 2;
+                let (tile, ..) = crate::desk_alpha::compute_tile_rect(cx, 100, icon, cell, 98, 20, 6, 5, 6, 10_000, 10_000);
+                assert!(tile.left >= left, "{icon}px icon in a {cell}px cell: tile starts at {}, left of {left}", tile.left);
+                assert!(tile.right <= left + cell, "{icon}px icon in a {cell}px cell: tile ends past its cell");
+            }
+        }
     }
 }
 
@@ -1779,7 +1808,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     load(h, dir);
                     if let Some(n) = name { select_row(&n); }
                     if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); }
-                    SetForegroundWindow(h);
+                    winrust_common::fg::force(h); // a plain SetForegroundWindow is refused when the asking app is not in front (#272)
                 }
                 0
             }
@@ -1921,7 +1950,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             // Alt+F4 on the desktop or its icon list (Windows passes it up to us) ends up here. Like Explorer's desktop it
             // offers to shut down; DefWindowProcW would destroy the desktop, wallpaper and icons included (#189)
             WM_CLOSE if desk() => { power::ask(); 0 }
-            WM_DESTROY => { if !desk() { save_place(h); } windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(h); shellwin::revoke(); PostQuitMessage(0); 0 }
+            WM_DESTROY => { GEN.fetch_add(1, Relaxed); if !desk() { save_place(h); } windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(h); shellwin::revoke(); PostQuitMessage(0); 0 }
             _ => DefWindowProcW(h, m, wp, lp),
         }
     }
@@ -1965,8 +1994,17 @@ fn main() {
         }
         return;
     }
+    let desktop = env::args().nth(1).as_deref() == Some("--desktop");
+    let _desktop_guard = if desktop {
+        match claim_desktop_instance() {
+            Some(g) => Some(g),
+            None => return,
+        }
+    } else {
+        None
+    };
     let new_window = env::args().skip(1).any(|arg| arg == "--new-window");
-    if !bin && !new_window && env::args().nth(1).as_deref() != Some("--desktop") && single_marker().exists() && give_to_open_window() { return; }
+    if !bin && !new_window && !desktop && single_marker().exists() && give_to_open_window() { return; }
     sh::init();
     unsafe {
         // DPI awareness is declared in the manifest. The screen DPI is just the startup default.
@@ -1977,7 +2015,6 @@ fn main() {
         if bin { sh::init(); return recycle::run(); } // OLE: for dragging out
         let inst = GetModuleHandleW(ptr::null());
         let cls = w("RustExplorer");
-        let desktop = env::args().nth(1).as_deref() == Some("--desktop");
         if desktop {
             // a Progman window of ours up before Explorer's kept a sign-in Explorer from becoming the shell (no Settings, no Win+I)
             winrust_common::settings::wait_for_explorer(std::time::Duration::from_secs(45));
@@ -2020,6 +2057,8 @@ fn main() {
                 }
                 None => { ShowWindow(win, SW_SHOWNORMAL); }
             }
+            // a folder opened from another app came up behind the window in front: Windows refused it the foreground (#272)
+            if IsIconic(win) == 0 && GetForegroundWindow() != win { winrust_common::fg::force(win); }
             win
         };
         let mut msg = std::mem::zeroed();
