@@ -30,6 +30,9 @@ $manifest = Join-Path $dir 'manifest.txt'
 if ($LASTEXITCODE) { throw 'signing failed: is the key in %USERPROFILE%\.winrust\update-signing.key?' }
 $assets = @(Get-ChildItem $dir | ForEach-Object FullName)
 & "$PSScriptRoot\publish.ps1" -Message "Release $Version"
+# publish.ps1 fails without stopping this script (main moved while we built): never tag a commit main does not have
+$remote = "$(git ls-remote origin refs/heads/main)".Split("`t")[0]
+if ($remote -ne (git rev-parse HEAD)) { throw "main on GitHub is not this commit: merge origin/main and run the release again" }
 git tag $Version
 git push origin $Version
 if ($Notes) {
