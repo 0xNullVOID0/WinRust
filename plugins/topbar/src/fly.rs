@@ -747,6 +747,28 @@ pub(crate) fn move_to_bar(k: Kind, bar: RECT, top: bool) {
     unsafe { SetWindowPos(FH.get(), null_mut(), x, y + rise, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
 }
 
+/// Moves the just opened menu next to another monitor's bar (`bar`, screen coordinates) and centres it on screen x `cx`:
+/// a right click on that bar opens its menu over the click, the way a right click on the primary bar does.
+pub(crate) fn move_menu(cx: i32, bar: RECT, top: bool) {
+    if !is_open(Kind::Menu) {
+        return;
+    }
+    let (w, h) = (sc(size(Kind::Menu).0), sc(size(Kind::Menu).1));
+    let mut mi: MONITORINFO = unsafe { zeroed() };
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    let (lo, hi, mtop) = if unsafe { GetMonitorInfoW(MonitorFromRect(&bar, MONITOR_DEFAULTTONEAREST), &mut mi) } != 0 {
+        (mi.rcMonitor.left, mi.rcMonitor.right, mi.rcMonitor.top)
+    } else {
+        (bar.left, bar.right, bar.top)
+    };
+    let x = (cx - w / 2).min(hi - w - sc(8)).max(lo + sc(8));
+    let y = if top { bar.bottom + sc(8) } else { bar.top - sc(8) - h }.max(mtop + sc(8));
+    FIN.set((x, y));
+    FIN_TOP.set(top);
+    let rise = if crate::mac() { 0 } else { sc(14) };
+    unsafe { SetWindowPos(FH.get(), null_mut(), x, y + rise, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+}
+
 /// Preserve the monitor and the edge the flyout was attached to, including during its slide-in.
 unsafe fn resize_state_panel(hw: HWND, k: Kind) {
     let (w, h) = (sc(size(k).0), sc(size(k).1));
