@@ -197,10 +197,7 @@ fn run_shell() {
     thread::spawn(set_wallpaper); // the first conversion takes a second or two; do not hold up autostart
     let list = autostart();
     log(&format!("autostart: {} entries", list.len()));
-    for c in list {
-        let r = quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn();
-        log(&format!("start {c} -> {:?}", r.map(|_| ())));
-    }
+    list.iter().for_each(|c| launch(c));
     thread::sleep(Duration::from_secs(4)); // topbar may already have been started by its own Run entry
     set_wallpaper();
     // no bar yet (its logon task is gone in user mode): start it and its hotkey helper from our folder, with our normal rights
@@ -297,11 +294,30 @@ const AUTOSTART_QUIET: Duration = Duration::from_secs(8);
 /// just before its pass, not after it (StartupHasBeenRun 30 ms before the first Startup folder app), so a marker alone
 /// does not mean the programs are running: `may_end_explorer` also waits until Explorer stops starting new ones.
 fn startup_run() -> bool {
-    let mut sid = 0;
-    unsafe { windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut sid) };
-    let k = format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{sid}");
+    let k = format!(r"HKCU\{}", session_info());
     // read in place: this runs every 3 s during logon (it started two reg.exe processes each time)
     ["RunStuffHasBeenRun", "StartupHasBeenRun"].iter().all(|n| winrust_common::reg::exists(&format!(r"{k}\{n}"), None))
+}
+
+fn session_info() -> String {
+    let mut sid = 0;
+    unsafe { windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut sid) };
+    format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{sid}")
+}
+
+/// Tells ShellAppRuntime this session's Run keys are done. Without the marker it runs them itself, including the entries
+/// turned off in Task Manager. Volatile like Explorer's own: it must be gone at the next sign-in.
+fn mark_autostart_done() {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_VOLATILE, RegCloseKey, RegCreateKeyExW};
+    let key = wide(&format!(r"{}\RunStuffHasBeenRun", session_info()));
+    let mut h = ptr::null_mut();
+    let rc = unsafe { RegCreateKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, ptr::null(), REG_OPTION_VOLATILE, KEY_WRITE, ptr::null(), &mut h, ptr::null_mut()) };
+    if rc == 0 { unsafe { RegCloseKey(h) }; } else { log(&format!("autostart marker not written: {rc}")); }
+}
+
+fn launch(c: &str) {
+    let r = quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn();
+    log(&format!("start {c} -> {:?}", r.map(|_| ())));
 }
 
 /// What Explorer's autostart should leave running: the exe names (lowercase) of the entries we can recognise, and how many
@@ -355,6 +371,7 @@ fn last_start(seen: &mut Vec<u32>, kids: Vec<u32>, last: Instant, now: Instant) 
 /// registered" or a hidden window (#242). ShellAppRuntime provides them without an Explorer shell. Once, after Explorer is gone.
 fn start_app_runtime() {
     if unsafe { !GetShellWindow().is_null() } { return; }
+    mark_autostart_done(); // whoever calls this has run the autostart
     let Some(root) = std::env::var_os("SystemRoot") else { return };
     let runtime = PathBuf::from(root).join(r"System32\ShellAppRuntime.exe");
     if !runtime.exists() || winrust_common::proc::list().iter().any(|(_, n)| n.eq_ignore_ascii_case("ShellAppRuntime.exe")) { return; }
@@ -437,6 +454,15 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
                 log(&format!("autostart done (markers: {}, after {} s, last start {} s ago, not running: {:?})", startup_run(), began.elapsed().as_secs(), last.elapsed().as_secs(), missing));
                 kill_shell_explorer();
                 killed = true;
+                // Explorer never got to the Run keys (no marker): start what is not running ourselves.
+                // shortcut: entries without a recognisable exe are skipped here (could start twice); track them when one is missed
+                if !startup_run() {
+                    let running = winrust_common::proc::list();
+                    for c in autostart() {
+                        let (exe, _) = expected_autostart(std::slice::from_ref(&c));
+                        if !exe.is_empty() && !missing_autostart(&exe, &running).is_empty() { launch(&c); }
+                    }
+                }
             }
         }
         // once Explorer's shell window is really gone (TerminateProcess is asynchronous), also when an earlier rs-shell ended it
