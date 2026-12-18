@@ -2,6 +2,7 @@
 //! (split out of main.rs; shares its items through `super::*`).
 
 use super::*;
+use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 
 /// `a` -> `b` by `t` (0..1), per channel.
 pub(super) fn mix(a: u32, b: u32, t: f32) -> u32 {
@@ -13,7 +14,7 @@ pub(super) fn theme() -> Theme {
     let p = winrust_common::style::pal();
     let up = |t: f32| mix(p.bg, p.text, t);
     let card = winrust_common::style::card();
-    Theme { bg: p.bg, side: up(0.03), card, sep: up(0.1), hover: mix(card, p.text, 0.045), sel: up(0.1), accent: p.accent, fg: p.text, dim: p.dim, off: up(0.2), square: winrust_common::style::style().square() }
+    Theme { bg: p.bg, side: up(0.03), card, sep: up(0.1), hover: mix(card, p.text, 0.045), accent: p.accent, fg: p.text, dim: p.dim, off: up(0.2), square: winrust_common::style::style().square() }
 }
 
 /// Fills `r`; `d` is the corner diameter (0 = square corners). Rounded shapes go through GDI+ for smooth edges;
@@ -76,9 +77,8 @@ pub(super) unsafe fn text_width(dc: HDC, font: isize, s: &str) -> i32 {
 /// Left and right edge of the content column (device px): at most `COL_MAX` wide, centred in the space beside the sidebar.
 pub(super) fn col(cw: i32, dpi: i32) -> (i32, i32) {
     let p = |v: i32| v * dpi / 96;
-    let avail = cw - p(SIDE);
-    let w = (avail - p(64)).min(p(COL_MAX)).max(p(200));
-    let l = p(SIDE) + ((avail - w) / 2).max(p(16));
+    let w = (cw - p(64)).min(p(COL_MAX)).max(p(200));
+    let l = ((cw - w) / 2).max(p(16));
     (l, l + w)
 }
 
@@ -182,45 +182,28 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         let (mem, bmp) = (CreateCompatibleDC(dc), CreateCompatibleBitmap(dc, cw, ch));
         let old = SelectObject(mem, bmp);
         let t = theme();
+        home::FX.with_borrow_mut(|f| f.begin());
         APP.with_borrow(|a| {
             let p = |v: i32| (v as f64 * (a.dpi as f64 / 96.0)) as i32;
             let rd = |v: i32| if t.square { 0 } else { p(v) };
             let inset = |r: RECT, n: i32| RECT { left: r.left + n, top: r.top + n, right: r.right - n, bottom: r.bottom - n };
             let [body, title, icon, small, section, icon_s] = a.fonts;
             // a switch at the right end of `inner`: None is drawn disabled
-            let switch = |inner: RECT, r: RECT, on: Option<bool>| {
+            let switch = |i: usize, inner: RECT, r: RECT, on: Option<bool>| {
                 let (w, h) = (p(42), p(24));
+                let at = home::FX.with_borrow_mut(|f| f.knob(i, on == Some(true))); // the knob glides
                 let (l, tp) = (inner.right - w, r.top + (r.bottom - r.top - h) / 2);
-                let lit = on == Some(true);
-                let track = if lit { t.accent } else if on.is_none() { mix(t.card, t.off, 0.5) } else { t.off };
+                let track = if on.is_none() { mix(t.card, t.off, 0.5) } else { mix(t.off, t.accent, at) };
                 shape(mem, RECT { left: l, top: tp, right: l + w, bottom: tp + h }, track, rd(h));
                 let k = h - p(4);
-                let kx = if lit { l + w - k - p(2) } else { l + p(2) };
+                let kx = l + p(2) + ((w - k - p(4)) as f32 * at) as i32;
                 shape(mem, RECT { left: kx, top: tp + p(2), right: kx + k, bottom: tp + p(2) + k }, if on.is_none() { mix(t.fg, t.card, 0.5) } else { rgb(255, 255, 255) }, rd(k));
             };
             shape(mem, rc, t.bg, 0);
-            // sidebar: one surface with the title bar, a hairline to the content
-            winrust_common::style::backdrop(mem, RECT { left: p(SIDE), ..rc }, a.dpi as f32 / 96.0);
-            shape(mem, RECT { left: 0, top: 0, right: p(SIDE), bottom: ch }, t.side, 0);
-            shape(mem, RECT { left: p(SIDE), top: 0, right: p(SIDE) + 1, bottom: ch }, t.sep, 0);
-            for (i, pg) in a.pages.iter().enumerate() {
-                let r = RECT { left: p(10), top: p(NAV_TOP + NAV_H * i as i32), right: p(SIDE - 10), bottom: p(NAV_TOP + NAV_H * (i as i32 + 1) - 2) };
-                let sel = i == a.page;
-                if sel {
-                    shape(mem, r, t.sel, rd(8));
-                }
-                let (glyph, tile) = ICONS.get(i).copied().unwrap_or(("", t.dim));
-                let s = p(26);
-                let tr = RECT { left: r.left + p(8), top: (r.top + r.bottom - s) / 2, right: r.left + p(8) + s, bottom: (r.top + r.bottom + s) / 2 };
-                if t.square {
-                    text(mem, icon_s, glyph, tr, if sel { t.accent } else { t.dim }, DT_CENTER);
-                } else {
-                    shape(mem, tr, tile, p(14));
-                    text(mem, icon_s, glyph, tr, rgb(255, 255, 255), DT_CENTER);
-                }
-                text(mem, body, &pg.title, RECT { left: tr.right + p(12), ..r }, if sel { t.fg } else { mix(t.dim, t.fg, 0.55) }, DT_LEFT);
-            }
-            let Some(pg) = a.pages.get(a.page) else { return };
+            winrust_common::style::backdrop(mem, rc, a.dpi as f32 / 96.0);
+            if a.home {
+                paint_home(mem, a, &t, cw);
+            } else if let Some(pg) = a.pages.get(a.page) {
             let (cl, cr) = col(cw, a.dpi);
             let mut title_right = cr;
             if a.page == APPS_PAGE && !GetDlgItem(hwnd, APP_SEARCH).is_null() {
@@ -234,21 +217,35 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 }
                 shape(mem, RECT { left: box_r.left + p(6), top: box_r.bottom - p(2), right: box_r.right - p(6), ..box_r }, t.accent, 0);
             }
-            text(mem, title, &pg.title, RECT { left: cl + p(4), top: p(18), right: title_right, bottom: p(70) }, t.fg, DT_LEFT);
+            // back to the grid, then the page's own icon and title
+            let lit = home::FX.with_borrow_mut(|f| f.back());
+            let b = home::back_rect(cw, a.dpi);
+            shape(mem, b, mix(t.card, t.fg, 0.12 * lit), rd(40));
+            let nudge = (p(3) as f32 * lit) as i32;
+            text(mem, icon_s, "\u{E72B}", RECT { left: b.left - nudge, right: b.right - nudge, ..b }, t.fg, DT_CENTER);
+            let (ix, iy, is) = title_icon(cw, a.dpi);
+            home::icon(mem, a.page, ix, iy, is, 1.0, t.square.then_some(t.accent));
+            text(mem, title, &pg.title, RECT { left: cl + p(100), top: p(18), right: title_right, bottom: p(70) }, t.fg, DT_LEFT);
             // rows scroll under the title: nothing is drawn above their top edge
             let saved = SaveDC(mem);
-            IntersectClipRect(mem, p(SIDE) + 1, p(ROWS_TOP - 8), cw, ch);
-            let scroll = a.scroll.min(max_scroll(pg.rows.len(), ch * 96 / a.dpi.max(1)));
+            IntersectClipRect(mem, 0, p(ROWS_TOP - 8), cw, ch);
+            let target = a.scroll.min(max_scroll(pg.rows.len(), ch * 96 / a.dpi.max(1)));
+            let scroll = home::FX.with_borrow_mut(|f| f.scroll(target));
+            let top_row = (target / ROW_H) as usize;
             let n = pg.rows.len();
             let is_head = |i: usize| matches!(pg.rows.get(i), Some(Row::Header(_)));
             for (i, row) in pg.rows.iter().enumerate().skip(((scroll - 8) / ROW_H).max(0) as usize) {
                 let y = p(ROWS_TOP + ROW_H * i as i32 - scroll);
-                let r = RECT { left: cl, top: y, right: cr, bottom: y + p(ROW_H) };
-                if r.top > ch {
+                if y > ch {
                     break;
                 }
+                // rows slide up and fade in, one after another
+                let ap = home::FX.with_borrow_mut(|f| f.appear(i.saturating_sub(top_row), 0.3));
+                let y = y + ((1.0 - home::ease_out(ap)) * p(26) as f32) as i32;
+                let r = RECT { left: cl, top: y, right: cr, bottom: y + p(ROW_H) };
                 if let Row::Header(s) = row {
                     text(mem, section, s, RECT { left: cl + p(16), top: r.bottom - p(30), right: cr, bottom: r.bottom - p(8) }, t.dim, DT_LEFT);
+                    home::veil(mem, r, t.bg, 1.0 - ap, 0);
                     continue;
                 }
                 // grouped card: rounded at the top of a group and at its bottom, hairlines between its rows
@@ -267,27 +264,28 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                     shape(mem, RECT { left: r.left + p(16), top: r.top, right: r.right - p(16), bottom: r.top + 1 }, t.sep, 0);
                 }
                 if a.hover == Some(i) {
-                    shape(mem, inset(r, p(4)), t.hover, rd(9) * 2);
+                    let k = home::FX.with_borrow_mut(|f| f.row_hover(a.hover));
+                    shape(mem, inset(r, p(4) + ((1.0 - k) * p(6) as f32) as i32), mix(t.card, t.hover, k), rd(9) * 2);
                 }
                 let inner = RECT { left: r.left + p(16), right: r.right - p(16), ..r };
                 match row {
                     Row::Header(_) => {}
                     Row::Menu(e) => {
                         text(mem, body, &e.name, RECT { right: inner.right - p(60), ..inner }, t.fg, DT_LEFT);
-                        switch(inner, r, Some(e.on));
+                        switch(i, inner, r, Some(e.on));
                     }
                     Row::Optional(_, title, on) => {
                         text(mem, body, title, RECT { right: inner.right - p(60), ..inner }, t.fg, DT_LEFT);
-                        switch(inner, r, Some(*on));
+                        switch(i, inner, r, Some(*on));
                     }
                     Row::Toggle { label, key, name, on_when, default } => {
                         text(mem, body, label, inner, t.fg, DT_LEFT);
-                        switch(inner, r, Some(is_on(sys::dword(HKEY_CURRENT_USER, key, name), *on_when, *default)));
+                        switch(i, inner, r, Some(is_on(sys::dword(HKEY_CURRENT_USER, key, name), *on_when, *default)));
                     }
                     Row::Switch(label, value, _) => {
                         let v = value();
                         text(mem, body, label, inner, if v.is_some() { t.fg } else { t.dim }, DT_LEFT);
-                        switch(inner, r, v);
+                        switch(i, inner, r, v);
                     }
                     Row::Info(label, value) => {
                         // the label keeps what it needs (up to half the row), the value gets the rest
@@ -412,8 +410,10 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                         text(mem, body, &pct, RECT { right: l - p(16), ..inner }, t.dim, DT_RIGHT);
                     }
                 }
+                home::veil(mem, r, t.bg, 1.0 - ap, 0);
             }
             RestoreDC(mem, saved);
+            }
             // the floating bar at the bottom: a display change to confirm, a prompt, or a Wi-Fi message
             let (r, e) = bar(cw, ch, a.dpi);
             let rad = rd(14) * 2;
@@ -483,12 +483,70 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 }
                 RestoreDC(mem, saved);
             }
+            // a tile growing into its page, or a page shrinking back into its tile
+            if let Some((i, k, solid)) = home::FX.with_borrow_mut(|f| f.morph())
+                && let Some(&from) = home::tiles(a.pages.len(), cw, a.dpi).get(i)
+            {
+                home::veil(mem, home::lerp_rect(from, rc, k), t.card, solid, (p(32) as f32 * (1.0 - k)) as i32);
+                let (tx, ty, ts) = title_icon(cw, a.dpi);
+                let (fx, fy) = ((from.left + from.right) as f32 / 2.0, (from.top + p(48)) as f32);
+                home::icon(mem, i, fx + (tx - fx) * k, fy + (ty - fy) * k, p(54) as f32 + (ts - p(54) as f32) * k, solid, t.square.then_some(t.accent));
+            }
         });
         BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
         SelectObject(mem, old);
         DeleteObject(bmp as _);
         DeleteDC(mem);
         EndPaint(hwnd, &ps);
+        // the next frame, at the display's own rate, only while something moves
+        if home::FX.with_borrow(|f| f.moving()) {
+            DwmFlush();
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+}
+
+/// Centre and size of the icon beside a page's title (device px).
+fn title_icon(cw: i32, dpi: i32) -> (f32, f32, f32) {
+    let p = |v: i32| v * dpi / 96;
+    let b = home::back_rect(cw, dpi);
+    ((b.right + p(34)) as f32, (b.top + b.bottom) as f32 / 2.0, p(38) as f32)
+}
+
+/// The grid of pages: tiles rise in one after another, lift under the pointer and sink when pressed.
+unsafe fn paint_home(mem: HDC, a: &App, t: &Theme, cw: i32) {
+    unsafe {
+        let p = |v: i32| (v as f64 * (a.dpi as f64 / 96.0)) as i32;
+        let [body, title, ..] = a.fonts;
+        let rd = |v: i32| if t.square { 0 } else { p(v) };
+        let scroll = home::FX.with_borrow_mut(|f| f.scroll(a.scroll));
+        let head = home::FX.with_borrow_mut(|f| f.appear(0, 0.4));
+        let top = p(22 - scroll) - ((1.0 - home::ease_out(head)) * p(16) as f32) as i32;
+        let name = t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定");
+        let hr = RECT { left: 0, top, right: cw, bottom: top + p(56) };
+        text(mem, title, name, hr, mix(t.bg, t.fg, head), DT_CENTER);
+        for (i, (pg, r)) in a.pages.iter().zip(home::tiles(a.pages.len(), cw, a.dpi)).enumerate() {
+            let (ap, (lit, press)) = home::FX.with_borrow_mut(|f| (f.appear(i, 0.42), f.tile(i, a.hover == Some(i) || a.focus == Some(i))));
+            let e = home::ease_out(ap);
+            let dy = p(-scroll) + ((1.0 - e) * p(40) as f32 - lit * p(6) as f32 + press * p(4) as f32) as i32;
+            let grow = (lit * p(3) as f32 - press * p(7) as f32 - (1.0 - e) * p(12) as f32) as i32;
+            let c = RECT { left: r.left - grow, top: r.top + dy - grow, right: r.right + grow, bottom: r.bottom + dy + grow };
+            let d = rd(18) * 2;
+            // the shadow deepens as the tile lifts
+            for k in [3, 2, 1] {
+                let s = p(4 * k);
+                home::veil(mem, RECT { left: c.left - s / 3, top: c.top + s, right: c.right + s / 3, bottom: c.bottom + s }, 0, 0.09 * lit, d + s);
+            }
+            if a.focus == Some(i) {
+                shape(mem, RECT { left: c.left - p(2), top: c.top - p(2), right: c.right + p(2), bottom: c.bottom + p(2) }, t.accent, d + p(4));
+            }
+            shape(mem, c, mix(t.card, t.fg, 0.055 * lit), d);
+            let size = p(54) as f32 * (1.0 + 0.13 * lit) * (0.6 + 0.4 * home::ease_back(ap));
+            let mx = (c.left + c.right) as f32 / 2.0;
+            home::icon(mem, i, mx, (c.top + p(48)) as f32 - lit * p(2) as f32, size, 1.0, t.square.then_some(mix(t.dim, t.accent, lit)));
+            text(mem, body, &pg.title, RECT { left: c.left + p(8), top: c.bottom - p(40), right: c.right - p(8), bottom: c.bottom - p(12) }, mix(mix(t.dim, t.fg, 0.75), t.fg, lit), DT_CENTER);
+            home::veil(mem, c, t.bg, 1.0 - e, d);
+        }
     }
 }
 

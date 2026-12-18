@@ -1,0 +1,365 @@
+//! rust-settings: the home grid of pages, the glossy page icons and the animations.
+//! Values move towards their targets once per painted frame; `paint` asks for the next one while something still moves.
+
+use super::*;
+use crate::glyphs::{GLYPHS, Seg};
+use std::{collections::HashMap, time::Instant};
+use windows_sys::Win32::Graphics::GdiPlus::*;
+
+const OPEN: f32 = 0.34; // seconds a tile takes to grow into its page
+const STAGGER: f32 = 0.035;
+
+#[derive(Default)]
+pub(super) struct Fx {
+    frame: Option<Instant>,
+    /// When the view on screen appeared (None until its first paint, so a slow start does not eat the animation).
+    shown: Option<Instant>,
+    /// The page a tile is growing into (true) or shrinking back from (false).
+    morph: Option<(Instant, usize, bool)>,
+    morph_start: bool,
+    tiles: [f32; 11],   // hover / focus, 0..1
+    press: f32,         // the tile under a held button
+    pub pressed: Option<usize>,
+    row: (Option<usize>, f32),
+    back: f32,
+    pub back_hover: bool,
+    switches: HashMap<usize, f32>,
+    scroll: f32,
+    moving: bool,
+    dt: f32,
+    still: bool, // Windows' "animation effects" are off
+}
+
+thread_local! { pub(super) static FX: RefCell<Fx> = RefCell::new(Fx::default()) }
+
+pub(super) fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+/// Overshoots a little before settling.
+pub(super) fn ease_back(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0) - 1.0;
+    1.0 + 2.2 * t * t * t + 1.2 * t * t
+}
+
+/// `v` closer to `target`, by the same amount per second at any frame rate; snaps when close.
+pub(super) fn approach(v: f32, target: f32, dt: f32, speed: f32) -> f32 {
+    let n = v + (target - v) * (1.0 - (-speed * dt).exp());
+    if (target - n).abs() < 0.004 { target } else { n }
+}
+
+fn animations() -> bool {
+    let mut on: i32 = 1;
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as _, 0) };
+    on != 0
+}
+
+impl Fx {
+    pub(super) fn begin(&mut self) {
+        let now = Instant::now();
+        // after a pause the first step is one ordinary frame, not the whole pause
+        self.dt = self.frame.map_or(0.008, |f| (now - f).as_secs_f32().min(0.033));
+        self.frame = Some(now);
+        self.moving = false;
+        self.still = !animations();
+        self.shown.get_or_insert(now);
+        if std::mem::take(&mut self.morph_start) && let Some(m) = self.morph.as_mut() {
+            m.0 = now;
+        }
+    }
+    pub(super) fn moving(&self) -> bool {
+        self.moving
+    }
+    fn step(&mut self, v: f32, target: f32, speed: f32) -> f32 {
+        let n = if self.still { target } else { approach(v, target, self.dt, speed) };
+        self.moving |= n != target;
+        n
+    }
+    /// A new view appears; with `morph` a tile grows into its page or shrinks back.
+    pub(super) fn enter(&mut self, morph: Option<(usize, bool)>) {
+        self.shown = None;
+        self.morph = morph.map(|(i, opening)| (Instant::now(), i, opening));
+        self.morph_start = true;
+        self.row = (None, 0.0);
+        self.switches.clear();
+        (self.scroll, self.back_hover, self.pressed) = (0.0, false, None);
+    }
+    /// How far the `k`-th thing of the view has come in, 0..1 (linear).
+    pub(super) fn appear(&mut self, k: usize, length: f32) -> f32 {
+        if self.still {
+            return 1.0;
+        }
+        let delay = if self.morph.is_some() { OPEN * 0.45 } else { 0.0 } + STAGGER * k.min(12) as f32;
+        let t = self.shown.map_or(0.0, |s| (s.elapsed().as_secs_f32() - delay) / length);
+        self.moving |= t < 1.0;
+        t.clamp(0.0, 1.0)
+    }
+    pub(super) fn tile(&mut self, i: usize, over: bool) -> (f32, f32) {
+        self.tiles[i] = self.step(self.tiles[i], over as u8 as f32, 16.0);
+        let held = self.pressed == Some(i);
+        if held {
+            self.press = self.step(self.press, 1.0, 30.0);
+        }
+        (self.tiles[i], if held { self.press } else { 0.0 })
+    }
+    pub(super) fn release(&mut self) {
+        (self.pressed, self.press) = (None, 0.0);
+    }
+    pub(super) fn row_hover(&mut self, i: Option<usize>) -> f32 {
+        if self.row.0 != i {
+            self.row = (i, 0.0);
+        }
+        self.row.1 = self.step(self.row.1, i.is_some() as u8 as f32, 18.0);
+        self.row.1
+    }
+    pub(super) fn back(&mut self) -> f32 {
+        self.back = self.step(self.back, self.back_hover as u8 as f32, 16.0);
+        self.back
+    }
+    /// Where the knob of the switch in row `i` is, 0 (off) .. 1 (on).
+    pub(super) fn knob(&mut self, i: usize, on: bool) -> f32 {
+        let target = on as u8 as f32;
+        let v = *self.switches.get(&i).unwrap_or(&target);
+        let v = self.step(v, target, 18.0);
+        self.switches.insert(i, v);
+        v
+    }
+    pub(super) fn scroll(&mut self, target: i32) -> i32 {
+        self.scroll = self.step(self.scroll, target as f32, 20.0);
+        self.scroll.round() as i32
+    }
+    /// The running tile/page morph: (page, how far the card is from tile (0) to window (1), how solid it is).
+    pub(super) fn morph(&mut self) -> Option<(usize, f32, f32)> {
+        let (t0, page, opening) = self.morph?;
+        let t = if self.still { 1.0 } else { t0.elapsed().as_secs_f32() / if opening { OPEN } else { OPEN * 0.85 } };
+        if t >= 1.0 {
+            self.morph = None;
+            return None;
+        }
+        self.moving = true;
+        let k = ease_out(t);
+        Some(if opening { (page, k, 1.0 - t * t) } else { (page, 1.0 - k, 1.0 - t * t) })
+    }
+}
+
+/// The tiles of the home grid (device px, not scrolled): four, three or two in a line.
+pub(super) fn tiles(n: usize, cw: i32, dpi: i32) -> Vec<RECT> {
+    let p = |v: i32| v * dpi / 96;
+    let cols = columns(cw, dpi) as i32;
+    let w = ((cw - p(48)) / cols).min(p(232));
+    let left = (cw - w * cols) / 2;
+    (0..n as i32)
+        .map(|i| {
+            let (x, y) = (left + (i % cols) * w, p(98) + (i / cols) * p(136));
+            RECT { left: x + p(7), top: y + p(7), right: x + w - p(7), bottom: y + p(129) }
+        })
+        .collect()
+}
+
+pub(super) fn columns(cw: i32, dpi: i32) -> usize {
+    let w = cw * 96 / dpi.max(1);
+    if w >= 800 { 4 } else if w >= 560 { 3 } else { 2 }
+}
+
+/// The most the home grid can be scrolled (logical px).
+pub(super) fn home_max_scroll(n: usize, cw: i32, ch: i32, dpi: i32) -> i32 {
+    let end = tiles(n, cw, dpi).last().map_or(0, |r| r.bottom * 96 / dpi.max(1));
+    (end + 24 - ch * 96 / dpi.max(1)).max(0)
+}
+
+pub(super) fn tile_at(n: usize, cw: i32, dpi: i32, scroll: i32, x: i32, y: i32) -> Option<usize> {
+    let y = y + scroll * dpi / 96;
+    tiles(n, cw, dpi).iter().position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+}
+
+/// The back button of a page (device px).
+pub(super) fn back_rect(cw: i32, dpi: i32) -> RECT {
+    let p = |v: i32| v * dpi / 96;
+    let l = col(cw, dpi).0;
+    RECT { left: l, top: p(24), right: l + p(40), bottom: p(64) }
+}
+
+pub(super) fn lerp_rect(a: RECT, b: RECT, t: f32) -> RECT {
+    let l = |a: i32, b: i32| a + ((b - a) as f32 * t) as i32;
+    RECT { left: l(a.left, b.left), top: l(a.top, b.top), right: l(a.right, b.right), bottom: l(a.bottom, b.bottom) }
+}
+
+fn argb(color: u32, a: f32) -> u32 {
+    ((a.clamp(0.0, 1.0) * 255.0) as u32) << 24 | (color & 255) << 16 | (color & 0xFF00) | (color >> 16 & 255)
+}
+
+unsafe fn rounded(x: f32, y: f32, w: f32, h: f32, d: f32) -> *mut GpPath {
+    unsafe {
+        let mut path = null_mut();
+        GdipCreatePath(FillModeAlternate, &mut path);
+        let d = d.min(w).min(h).max(0.1);
+        GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+        GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+        GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+        GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+        GdipClosePathFigure(path);
+        path
+    }
+}
+
+unsafe fn fill(g: *mut GpGraphics, path: *mut GpPath, color: u32) {
+    unsafe {
+        let mut br = null_mut();
+        GdipCreateSolidFill(color, &mut br);
+        GdipFillPath(g, br as *mut GpBrush, path);
+        GdipDeleteBrush(br as *mut GpBrush);
+    }
+}
+
+/// A top-to-bottom gradient over `y0..y1`.
+unsafe fn shade(g: *mut GpGraphics, path: *mut GpPath, y0: f32, y1: f32, top: u32, bottom: u32) {
+    unsafe {
+        let mut br = null_mut();
+        let (a, b) = (PointF { X: 0.0, Y: y0 }, PointF { X: 0.0, Y: y1 });
+        if GdipCreateLineBrush(&a, &b, top, bottom, WrapModeTileFlipXY, &mut br) == Ok {
+            GdipFillPath(g, br as *mut GpBrush, path);
+            GdipDeleteBrush(br as *mut GpBrush);
+        }
+    }
+}
+
+unsafe fn glyph_path(segs: &[Seg], x: f32, y: f32, k: f32) -> *mut GpPath {
+    unsafe {
+        let mut path = null_mut();
+        GdipCreatePath(FillModeAlternate, &mut path);
+        let at = |px: f32, py: f32| (x + px * k, y + py * k);
+        let mut pen = (0.0, 0.0);
+        for s in segs {
+            match *s {
+                Seg::M(px, py) => {
+                    GdipStartPathFigure(path);
+                    pen = at(px, py);
+                }
+                Seg::L(px, py) => {
+                    let to = at(px, py);
+                    GdipAddPathLine(path, pen.0, pen.1, to.0, to.1);
+                    pen = to;
+                }
+                Seg::C(ax, ay, bx, by, px, py) => {
+                    let (a, b, to) = (at(ax, ay), at(bx, by), at(px, py));
+                    GdipAddPathBezier(path, pen.0, pen.1, a.0, a.1, b.0, b.1, to.0, to.1);
+                    pen = to;
+                }
+                Seg::Z => {
+                    GdipClosePathFigure(path);
+                }
+            }
+        }
+        path
+    }
+}
+
+/// The glyph of page `i` in one colour, `k` px per grid unit; strokes in `lines`.
+unsafe fn glyph(g: *mut GpGraphics, i: usize, x: f32, y: f32, k: f32, ink: u32, lines: u32) {
+    unsafe {
+        let Some(gl) = GLYPHS.get(i) else { return };
+        let width = if gl.body.is_empty() { 2.3 } else { 1.8 } * k;
+        for (segs, color, filled) in [(gl.body, ink, true), (gl.detail, lines, false)] {
+            if segs.is_empty() {
+                continue;
+            }
+            let path = glyph_path(segs, x, y, k);
+            if filled {
+                fill(g, path, color);
+            }
+            let mut pen = null_mut();
+            GdipCreatePen1(color, width, UnitPixel, &mut pen);
+            GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, DashCapRound);
+            GdipSetPenLineJoin(pen, LineJoinRound);
+            GdipDrawPath(g, pen, path);
+            GdipDeletePen(pen);
+            GdipDeletePath(path);
+        }
+    }
+}
+
+/// The icon of page `i`, `s` px wide around (cx, cy): a glossy raised tile; square styles get the bare glyph in `mono`.
+pub(super) unsafe fn icon(dc: HDC, i: usize, cx: f32, cy: f32, s: f32, alpha: f32, mono: Option<u32>) {
+    unsafe {
+        let mut g = null_mut();
+        if GdipCreateFromHDC(dc, &mut g) != Ok {
+            return;
+        }
+        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+        let (x, y) = (cx - s / 2.0, cy - s / 2.0);
+        let k = s * 0.62 / 24.0;
+        let (gx, gy) = (cx - 12.0 * k, cy - 12.0 * k);
+        if let Some(ink) = mono {
+            let c = argb(ink, alpha);
+            glyph(g, i, gx, gy, k, c, c);
+        } else {
+            let tile = ICONS.get(i).map_or(0x808080, |t| t.1);
+            let d = s * 0.62;
+            // two soft layers of shadow under the tile
+            for (grow, down, a) in [(0.08, 0.11, 0.05), (0.05, 0.09, 0.07), (0.02, 0.07, 0.09), (0.0, 0.05, 0.12)] {
+                let p = rounded(x - s * grow, y + s * down - s * grow, s * (1.0 + 2.0 * grow), s * (1.0 + 2.0 * grow), d);
+                fill(g, p, argb(0, a * alpha));
+                GdipDeletePath(p);
+            }
+            let body = rounded(x, y, s, s, d);
+            fill(g, body, argb(tile, alpha));
+            shade(g, body, y - 1.0, y + s + 1.0, argb(0xFFFFFF, 0.22 * alpha), argb(0, 0.26 * alpha));
+            let gloss = rounded(x + s * 0.06, y + s * 0.03, s * 0.88, s * 0.46, s * 0.5);
+            shade(g, gloss, y, y + s * 0.5, argb(0xFFFFFF, 0.42 * alpha), argb(0xFFFFFF, 0.02 * alpha));
+            GdipDeletePath(gloss);
+            GdipDeletePath(body);
+            let cut = GLYPHS.get(i).is_some_and(|gl| gl.cut);
+            glyph(g, i, gx, gy + s * 0.035, k, argb(0, 0.22 * alpha), argb(0, if cut { 0.0 } else { 0.22 * alpha }));
+            let white = argb(0xFFFFFF, alpha);
+            glyph(g, i, gx, gy, k, white, if cut { argb(tile, alpha) } else { white });
+        }
+        GdipDeleteGraphics(g);
+    }
+}
+
+/// Lays `color` over `r` with opacity `a`: fading what is under it, GDI text included.
+pub(super) unsafe fn veil(dc: HDC, r: RECT, color: u32, a: f32, d: i32) {
+    unsafe {
+        let mut g = null_mut();
+        if a <= 0.0 || GdipCreateFromHDC(dc, &mut g) != Ok {
+            return;
+        }
+        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        GdipSetPixelOffsetMode(g, PixelOffsetModeHalf); // no seams at the edges of a square veil
+        let p = rounded(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, d as f32);
+        fill(g, p, argb(color, a));
+        GdipDeletePath(p);
+        GdipDeleteGraphics(g);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_tiles_are_hit_where_they_are_drawn() {
+        for (cw, dpi, cols) in [(940, 96, 4), (700, 96, 3), (1410, 144, 4), (400, 96, 2)] {
+            let t = tiles(11, cw, dpi);
+            assert_eq!(columns(cw, dpi), cols);
+            for (i, r) in t.iter().enumerate() {
+                assert!(r.left >= 0 && r.right <= cw);
+                assert_eq!(tile_at(11, cw, dpi, 0, (r.left + r.right) / 2, (r.top + r.bottom) / 2), Some(i));
+                assert!(t[i + 1..].iter().all(|o| o.left >= r.right || o.top >= r.bottom || o.right <= r.left));
+            }
+        }
+        assert_eq!(home_max_scroll(11, 940, 620, 96), 0);
+        assert!(home_max_scroll(11, 400, 620, 96) > 0);
+    }
+
+    #[test]
+    fn values_reach_their_target() {
+        let mut v = 0.0;
+        for _ in 0..200 {
+            v = approach(v, 1.0, 0.008, 16.0);
+        }
+        assert_eq!(v, 1.0);
+        assert!(ease_out(0.0) == 0.0 && ease_out(2.0) == 1.0 && (ease_back(1.0) - 1.0).abs() < 1e-6 && ease_back(0.0).abs() < 1e-6);
+    }
+}

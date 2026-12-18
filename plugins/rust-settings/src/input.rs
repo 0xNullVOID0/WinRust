@@ -18,8 +18,12 @@ pub(super) fn row_at_scrolled(a: &App, y: i32) -> Option<usize> {
 pub(super) fn click(x: i32, y: i32, cw: i32) -> Option<Act> {
     APP.with_borrow(|a| {
         let p = |v: i32| (v as f64 * (a.dpi as f64 / 96.0)) as i32;
-        if x < p(SIDE) {
-            return row_at(y, p(NAV_TOP), p(NAV_H), a.pages.len()).map(Act::Page);
+        if a.home {
+            return None; // tiles open on button release, see `release_tile`
+        }
+        let b = home::back_rect(cw, a.dpi);
+        if x >= b.left && x < b.right && y >= b.top && y < b.bottom {
+            return Some(Act::Home);
         }
         let rows = &a.pages.get(a.page)?.rows;
         match rows.get(row_at_scrolled(a, y)?)? {
@@ -152,8 +156,8 @@ pub(super) unsafe fn goto(hwnd: HWND, i: usize) {
             DestroyWindow(search);
         }
         APP.with_borrow_mut(|a| {
-            (a.pick, a.armed) = (None, None);
-            (a.page, a.scroll, a.hover) = (i, 0, None);
+            (a.pick, a.armed, a.focus) = (None, None, None);
+            (a.page, a.scroll, a.hover, a.home) = (i, 0, None, false);
             a.app_query.clear();
             if i == APPS_PAGE {
                 a.apps = None; // read the programs again
@@ -177,7 +181,57 @@ pub(super) unsafe fn goto(hwnd: HWND, i: usize) {
             }
             _ => {}
         }
+        home::FX.with_borrow_mut(|f| f.enter(None));
         refresh_page(hwnd);
+    }
+}
+
+/// Grows tile `i` into its page.
+pub(super) unsafe fn open_tile(hwnd: HWND, i: usize) {
+    unsafe {
+        goto(hwnd, i);
+        home::FX.with_borrow_mut(|f| f.enter(Some((i, true))));
+    }
+}
+
+/// The button came up: the tile it went down on opens, unless the pointer left it.
+pub(super) unsafe fn release_tile(hwnd: HWND, lp: LPARAM) {
+    unsafe {
+        let Some(i) = home::FX.with_borrow_mut(|f| {
+            let i = f.pressed;
+            f.release();
+            i
+        }) else { return };
+        let mut rc: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut rc);
+        if tile_under(rc.right, (lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32) == Some(i) {
+            open_tile(hwnd, i);
+        }
+        InvalidateRect(hwnd, null(), 0);
+    }
+}
+
+pub(super) fn tile_under(cw: i32, x: i32, y: i32) -> Option<usize> {
+    APP.with_borrow(|a| if a.home { home::tile_at(a.pages.len(), cw, a.dpi, a.scroll, x, y) } else { None })
+}
+
+/// The page shrinks back into its tile.
+pub(super) unsafe fn go_home(hwnd: HWND) {
+    unsafe {
+        close_prompt(hwnd);
+        let search = GetDlgItem(hwnd, APP_SEARCH);
+        if !search.is_null() {
+            SetFocus(hwnd);
+            DestroyWindow(search);
+        }
+        let from = APP.with_borrow_mut(|a| {
+            (a.pick, a.armed) = (None, None);
+            (a.scroll, a.hover, a.home) = (0, None, true);
+            a.app_query.clear();
+            a.page
+        });
+        home::FX.with_borrow_mut(|f| f.enter(Some((from, false))));
+        InvalidateRect(hwnd, null(), 0);
     }
 }
 
@@ -291,8 +345,12 @@ pub(super) unsafe fn clamp_scroll(hwnd: HWND, by: i32) {
         let mut rc: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut rc);
         APP.with_borrow_mut(|a| {
-            let n = a.pages.get(a.page).map_or(0, |p| p.rows.len());
-            a.scroll = (a.scroll + by).clamp(0, max_scroll(n, rc.bottom * 96 / a.dpi.max(1)));
+            let max = if a.home {
+                home::home_max_scroll(a.pages.len(), rc.right, rc.bottom, a.dpi.max(1))
+            } else {
+                max_scroll(a.pages.get(a.page).map_or(0, |p| p.rows.len()), rc.bottom * 96 / a.dpi.max(1))
+            };
+            a.scroll = (a.scroll + by).clamp(0, max);
         });
     }
 }
