@@ -115,7 +115,7 @@ pub(super) fn orient_names() -> [&'static str; 4] {
 
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 pub(super) fn listed(op: Op) -> bool {
-    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang)
+    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::Look(_))
         || (matches!(op, Op::Topology) && display::connected() > 1)
 }
 
@@ -123,6 +123,7 @@ pub(super) fn listed(op: Op) -> bool {
 pub(super) fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
     let list = match op {
         Op::UiLang => (LANGS.iter().map(|l| l.name().to_string()).collect(), LANGS.iter().position(|l| *l == lang!())),
+        Op::Look(id) => look::choices(id),
         Op::Res => {
             let (modes, c) = (display::modes(), display::current()?);
             let r = display::resolutions(&modes);
@@ -182,6 +183,7 @@ pub(super) unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
         (Op::Orient, _) if display::orientation() != Some(i as u32) && display::set_orientation(i as u32, false) => confirm(),
         (Op::Scale, _) => drop(display::set_scale_index(i)),
         (Op::Monitor, _) => display::select_monitor(i),
+        (Op::Look(id), _) => look::choose(id, i),
         (Op::UiLang, _) => {
             if let Some(&l) = LANGS.get(i) {
                 if l != lang!() {

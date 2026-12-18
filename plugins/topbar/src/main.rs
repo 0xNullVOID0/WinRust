@@ -43,6 +43,7 @@ mod shotcfg; // screenshot settings, names, upload arguments (pure: host-tested)
 mod shot;
 mod lang;
 mod settings;
+mod shared; // the look files other programs may write
 mod second; // a bar on every other monitor
 mod workarea; // the strip a monitor's bar reserves: pure geometry, testable on the host
 mod pinmatch; // which pin a window belongs to: pure, testable on the host
@@ -749,6 +750,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if !popup.is_null() && IsWindowVisible(popup) != 0 { InvalidateRect(popup, null(), 0); }
         }
     }
+    // another program (Settings) changed the look: the bar moves, resizes and repaints at once
+    if msg == i18n::style::msg() && BAR.load(Relaxed) == hwnd as isize {
+        i18n::style::reload();
+        reload_icons();
+        relook(true);
+        second::invalidate();
+    }
     if msg != 0 && msg == SH_MSG.get() {
         if wp == 5 && lp != 0 {
             min_rect(lp as *mut ShellHookInfo, hwnd); // HSHELL_GETMINRECT
@@ -1246,6 +1254,7 @@ fn main() {
         SetTimer(hwnd, 1, 1000, None); // status poll; windows come from win_event
         SetTimer(hwnd, LANG_TIMER, 80, None); // Shift can change IME mode without changing the layout or focus
         BAR.store(hwnd as isize, Relaxed);
+        shared::let_users_write();
         hist::init(hwnd);
         island::update(); // the Dynamic Island, when it is switched on
         bar_anim(hwnd); // the bar slides in (it starts hidden above the screen)

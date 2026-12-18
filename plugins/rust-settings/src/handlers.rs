@@ -50,7 +50,7 @@ pub(super) unsafe fn on_mousemove(hwnd: HWND, lp: LPARAM) -> LRESULT {
             let now = if a.home {
                 tile
             } else {
-                a.pages.get(a.page).and_then(|pg| row_at_scrolled(a, y).filter(|&i| !matches!(pg.rows[i], Row::Info(..) | Row::Header(_) | Row::Arrange(_))))
+                a.pages.get(a.page).and_then(|pg| row_at_scrolled(a, y).filter(|&i| !matches!(pg.rows[i], Row::Info(..) | Row::Header(_) | Row::Arrange(_) | Row::Styles(_) | Row::Swatches(_))))
             };
             if a.home && now.is_some() {
                 a.focus = None; // the pointer takes over from the arrow keys
@@ -117,6 +117,16 @@ pub(super) unsafe fn on_lbuttondown(hwnd: HWND, lp: LPARAM) -> LRESULT {
                     _ => None,
                 }));
                 run_cmd(hwnd, &label.unwrap_or_default(), cmd);
+            }
+            Some(Act::Gallery(x, slot)) => {
+                let (l, r) = col(rc.right, APP.with_borrow(|a| a.dpi));
+                look::pick_style(x, l, r, slot);
+                InvalidateRect(hwnd, null(), 0);
+            }
+            Some(Act::Swatch(x)) => {
+                let (l, r) = col(rc.right, APP.with_borrow(|a| a.dpi));
+                look::pick_color(hwnd, x, l, r);
+                InvalidateRect(hwnd, null(), 0);
             }
             Some(Act::Arr(x, y)) => {
                 let started = APP.with_borrow_mut(|a| {

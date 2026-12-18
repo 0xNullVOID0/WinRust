@@ -42,6 +42,22 @@ impl Style {
             Style::Mac => "oxid",
         }
     }
+    /// The name the user sees.
+    pub fn title(self) -> &'static str {
+        match self {
+            Style::Normal => crate::t!("Обычный", "Normal", ja: "通常", pt: "Normal", zh: "正常", tw: "標準", ko: "기본"),
+            Style::Terminal => crate::t!("Терминал", "Terminal", ja: "ターミナル", pt: "Terminal", zh: "终端", tw: "終端機", ko: "터미널"),
+            Style::Dock => crate::t!("Плавающий док", "Floating dock", ja: "フローティング ドック", pt: "Dock flutuante", zh: "悬浮停靠", es: "Dock flotante", de: "Schwebendes Dock", fr: "Dock flottant", tr: "Yüzen dock", tw: "懸浮停靠列", ko: "플로팅 도크"),
+            Style::Tiling => crate::t!("Тайлинг", "Tiling", ja: "タイル表示", pt: "Lado a lado", zh: "平铺", es: "Mosaico", de: "Kacheln", fr: "Mosaïque", tr: "Döşeme", tw: "並排", ko: "창 타일링"),
+            Style::Road => crate::t!("Белая дорога", "White road", ja: "白い道", pt: "Estrada branca", zh: "白色道路", es: "Camino blanco", de: "Weiße Straße", fr: "Route blanche", tr: "Beyaz yol", tw: "白色道路", ko: "화이트 로드"),
+            Style::Ruby => crate::t!("Рубин", "Ruby", ja: "ルビー", pt: "Rubi", zh: "红宝石", es: "Rubí", de: "Rubin", fr: "Rubis", tr: "Yakut", tw: "紅寶石", ko: "루비"),
+            Style::Win98 => "Windows 98",
+            Style::Win7 => "Windows 7",
+            Style::Win11Light => crate::t!("Windows 11 (светлая)", "Windows 11 Light", ja: "Windows 11 ライト", pt: "Windows 11 claro", zh: "Windows 11 浅色"),
+            Style::Win11Dark => crate::t!("Windows 11 (тёмная)", "Windows 11 Dark", ja: "Windows 11 ダーク", pt: "Windows 11 escuro", zh: "Windows 11 深色"),
+            Style::Mac => "Oxid",
+        }
+    }
     /// Unknown or empty text (no file yet, a hand edit) is the normal style.
     pub fn parse(s: &str) -> Style {
         if s.trim().eq_ignore_ascii_case("macos") {
@@ -89,6 +105,10 @@ fn store(s: Style) {
 
 /// Reads the file again now (on the "style changed" broadcast).
 pub fn reload() {
+    // another program changed something: every cached value is read again, not after its second
+    for at in [&HIDE_AT, &FLOATING_AT, &LEFT_AT, &SIDE_AT, &SIZE_AT, &ICON_SIZE_AT, &COLORS_AT, &OPACITY_AT, &START_LEFT_AT] {
+        at.store(0, Relaxed);
+    }
     reload_manual_style();
     if windows_looks::reload() {
         COLORS_AT.store(0, Relaxed);
@@ -783,7 +803,7 @@ fn save_colors(c: [u32; 7]) {
     let text = colors_text(&c, "\n");
     if let Some(f) = colors_file() {
         let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = if text.is_empty() { std::fs::remove_file(f) } else { std::fs::write(f, text) };
+        let _ = if text.is_empty() && !f.exists() { Ok(()) } else { std::fs::write(f, text) };
     }
     *COLORS.lock().unwrap() = c;
     COLORS_AT.store(now_ms(), Relaxed);

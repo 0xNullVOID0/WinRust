@@ -308,7 +308,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 if last {
                     shape(mem, RECT { top: mid, bottom: r.bottom - rad, ..r }, t.card, 0);
                 }
-                if !first {
+                if !first && !matches!(row, Row::Styles(_) | Row::Swatches(_)) {
                     shape(mem, RECT { left: r.left + p(16), top: r.top, right: r.right - p(16), bottom: r.top + 1 }, t.sep, 0);
                 }
                 if hover == Some(i) {
@@ -414,6 +414,22 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                         let ink = if armed { winrust_common::style::BAD } else if matches!(cmd, Cmd::Vpn(v) if v.on) || value == t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線") { t.accent } else { t.dim };
                         text(mem, body, &value, RECT { left: inner.left + lw + p(16), right: inner.right - p(22), ..inner }, ink, DT_RIGHT);
                         text(mem, icon_s, "\u{E76C}", inner, t.dim, DT_RIGHT);
+                    }
+                    Row::Styles(k) | Row::Swatches(k) => {
+                        // drawn whole in each of its two rows, clipped to it
+                        let top = r.top - p(ROW_H * (*k % 2) as i32);
+                        let sv = SaveDC(mem);
+                        IntersectClipRect(mem, r.left, r.top, r.right, r.bottom);
+                        if matches!(row, Row::Swatches(_)) {
+                            look::swatches(mem, RECT { top, ..r }, small, &t, a.dpi);
+                        } else {
+                            let w = (r.right - r.left) / look::GALLERY_COLS as i32;
+                            for c in 0..look::GALLERY_COLS {
+                                let x = r.left + w * c as i32;
+                                look::card(mem, RECT { left: x, top, right: x + w, bottom: top + p(ROW_H * 2) }, *k as usize / 2 * look::GALLERY_COLS + c, small, &t, a.dpi);
+                            }
+                        }
+                        RestoreDC(mem, sv);
                     }
                     Row::Arrange(k) => {
                         // the whole picture is drawn in every slot, clipped to it: scrolling shows the right part of it

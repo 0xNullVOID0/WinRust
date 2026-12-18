@@ -33,6 +33,7 @@ mod sys;
 mod wifi;
 mod wu;
 mod labels;
+mod look;
 mod rows;
 mod security;
 mod draw;
@@ -90,6 +91,10 @@ enum Row {
     Menu(menu::Entry),
     /// An optional Windows update (id, title, picked): its switch picks it for "Install selected".
     Optional(String, String, bool),
+    /// One row of the style gallery; like `Arrange`, every row draws its part of a two-row line of cards.
+    Styles(u8),
+    /// The colour circles, over two rows.
+    Swatches(u8),
 }
 
 #[derive(Clone, Copy)]
@@ -122,6 +127,7 @@ enum Op {
     HotName, // asks for the hotspot's network name
     HotPass, // asks for the hotspot's password
     UiLang, // the language of every WinRust program
+    Look(u8), // a setting of the WinRust bar, see look.rs
     WinRustAutoUpdate, // turns WinRust's scheduled auto-update on/off
 }
 
@@ -145,6 +151,7 @@ enum Cmd {
     InstallPicked,
     PickUpdate(String),
     Wallpaper,
+    ResetColors,
     DefaultApps,
     /// Defender's command line tool with these arguments.
     Defender(&'static [&'static str]),
@@ -304,6 +311,8 @@ enum Act {
     Volume(f32, audio::Src),
     Cmd(Cmd),
     Arr(i32, i32),
+    Gallery(i32, u8), // x and the gallery row
+    Swatch(i32),
     Wifi(wifi::Net),
     Adapter(String),
 }

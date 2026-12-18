@@ -35,6 +35,8 @@ pub(super) fn click(x: i32, y: i32, cw: i32) -> Option<Act> {
             }
             Row::Item(_, _, cmd) => Some(Act::Cmd(cmd.clone())),
             Row::Arrange(_) => Some(Act::Arr(x, y)),
+            Row::Styles(k) => Some(Act::Gallery(x, *k)),
+            Row::Swatches(_) => Some(Act::Swatch(x)),
             Row::Toggle { key, name, on_when, default, .. } => {
                 let on = is_on(sys::dword(HKEY_CURRENT_USER, key, name), *on_when, *default);
                 Some(Act::Flip(key, name, if on { 1 - on_when } else { *on_when }))
@@ -280,7 +282,11 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         say(t!("Очистка…", "Cleaning…", ja: "クリーンアップ中…", pt: "Limpando…", zh: "正在清理…", es: "Limpiando…", de: "Bereinigung läuft …", fr: "Nettoyage…", tr: "Temizleniyor…", tw: "正在清理…").into());
                         ext::clean_temp(note);
                     }
-                    Cmd::Wallpaper => {
+                    Cmd::ResetColors => {
+            look::reset_colors();
+            InvalidateRect(hwnd, null(), 0);
+        }
+        Cmd::Wallpaper => {
                         if sys::pick_wallpaper(hwnd).is_ok() {
                             say(t!("Обои изменены", "Wallpaper changed", ja: "壁紙を変更しました", pt: "Plano de fundo alterado", es: "Fondo de pantalla cambiado", de: "Hintergrundbild geändert", fr: "Fond d’écran modifié", tr: "Duvar kâğıdı değiştirildi", tw: "桌布已變更").into());
                         }
