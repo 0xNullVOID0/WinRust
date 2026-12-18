@@ -6,6 +6,8 @@ mod radio;
 mod calendar;
 mod tiles;
 mod menus;
+mod admin;
+pub(super) use admin::start_admin_key;
 mod draw;
 pub(crate) use appicons::*;
 pub(crate) use start::*;
@@ -967,6 +969,16 @@ unsafe fn slide(a: Act, x: i32, rect: RECT) {
             set_brightness(v);
         }
     }
+}
+
+// Keep plain and elevated Enter on the same result, including the initial favourites view.
+fn enter_target() -> Act {
+    if SEL.get() == 0 && QUERY.with_borrow(|q| q.is_empty()) && fav_on()
+        && let Some(&ai) = favorites().first()
+    {
+        return Act::Fav(ai);
+    }
+    Act::App(SEL.get())
 }
 
 /// Starts the i-th app of the filtered Start list and counts the launch (search ranks by it). false = no such row.
@@ -1999,15 +2011,8 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 }
             } else if k == Kind::Start {
                 if c == 13 {
-                    // nothing typed in the macOS style: Enter opens the first favourite
-                    let first_fav = if QUERY.with_borrow(|q| q.is_empty()) && fav_on() { favorites().first().copied() } else { None };
-                    if let Some(ai) = first_fav {
-                        run_act(Act::Fav(ai), zeroed(), 0);
-                        return 0;
-                    } else if launch(SEL.get()) {
-                        close();
-                        return 0;
-                    }
+                    run_act(enter_target(), zeroed(), 0);
+                    return 0;
                 } else {
                     let mut changed = false;
                     QUERY.with_borrow_mut(|q| {
