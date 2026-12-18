@@ -525,15 +525,17 @@ unsafe fn press_button(hwnd: HWND, i: i32, msg: u32) {
             if crate::opt(crate::Opt::OwnMonitor) != 0 {
                 wins.retain(|&w| MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
             }
-            let at = wins.iter().position(|&w| w == GetForegroundWindow());
             match msg {
-                // several windows: the next one each click (the list menu belongs to the primary bar)
+                // several windows: honor GroupClick if set, otherwise cycle (the list menu belongs to the primary bar)
                 WM_LBUTTONDOWN if wins.len() > 1 => {
-                    let w = wins[at.map_or(0, |a| (a + 1) % wins.len())];
-                    if IsIconic(w) != 0 {
-                        ShowWindow(w, SW_RESTORE);
+                    if !crate::click_group(&wins) {
+                        let at = wins.iter().position(|&w| w == GetForegroundWindow());
+                        let w = wins[at.map_or(0, |a| (a + 1) % wins.len())];
+                        if IsIconic(w) != 0 {
+                            ShowWindow(w, SW_RESTORE);
+                        }
+                        SetForegroundWindow(w);
                     }
-                    SetForegroundWindow(w);
                 }
                 // idle here but maybe open elsewhere: launch, and never touch that monitor's windows
                 WM_LBUTTONDOWN | WM_MBUTTONDOWN if wins.is_empty() && crate::opt(crate::Opt::OwnMonitor) != 0 => {

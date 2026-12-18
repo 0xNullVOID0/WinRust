@@ -82,6 +82,46 @@ pub(crate) unsafe fn bring(w: HWND) {
     }
 }
 
+/// Most recently active window in `wins`, using a Z-order snapshot with normal windows tiered before topmost overlays.
+unsafe fn last_active_in(wins: &[HWND], fg: Option<HWND>) -> Option<HWND> {
+    let mut v: Vec<HWND> = Vec::new();
+    EnumWindows(Some(collect), &mut v as *mut _ as LPARAM);
+    let with_topmost: Vec<(HWND, bool)> = v
+        .into_iter()
+        .filter(|w| wins.contains(w))
+        .map(|w| (w, GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0))
+        .collect();
+    alt_order::switcher_order(&with_topmost, fg).into_iter().next()
+}
+
+/// Handles left-click on a grouped taskbar button when `Opt::GroupClick` is enabled.
+/// Returns `true` if handled, or `false` to fall back to the default preview/menu behavior.
+pub(crate) unsafe fn click_group(wins: &[HWND]) -> bool {
+    let Some(mode) = grouping::GroupClickMode::from_opt(opt(Opt::GroupClick)) else {
+        return false;
+    };
+    let fg = GetForegroundWindow();
+    let fg_opt = (!fg.is_null()).then_some(fg);
+    let active_fg = fg_opt.filter(|&w| IsIconic(w) == 0);
+    let last = last_active_in(wins, fg_opt);
+    // Pinned app buttons populate `wins` in EnumWindows Z-order, which shifts after every foreground change;
+    // sort a local copy by HWND so Cycle visits every window instead of alternating between the top two.
+    let mut ordered: Vec<HWND> = wins.to_vec();
+    ordered.sort_unstable_by_key(|&w| w as usize);
+    match grouping::group_click_action(mode, &ordered, active_fg, last) {
+        None => false,
+        Some(grouping::GroupClickAction::Minimize(w)) => {
+            note_minimize(w);
+            ShowWindowAsync(w, SW_MINIMIZE);
+            true
+        }
+        Some(grouping::GroupClickAction::Focus(w)) => {
+            bring(w);
+            true
+        }
+    }
+}
+
 /// Releases a Win key with an unassigned key tap before it (so no Start opens): one SendInput call, so no real key lands in
 /// between. false = Windows took nothing or only a part.
 pub(super) unsafe fn win_release(vk: u16) -> bool {
