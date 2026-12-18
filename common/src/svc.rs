@@ -22,6 +22,10 @@ fn with<T>(name: &str, access: u32, f: impl FnOnce(SC_HANDLE) -> T) -> Option<T>
     }
 }
 
+pub fn exists(name: &str) -> bool {
+    crate::reg::exists(&format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{name}"), None)
+}
+
 /// "auto", "delayed-auto", "demand" or "disabled". None = no such service, or a boot/system driver (never touched).
 pub fn start_mode(name: &str) -> Option<&'static str> {
     with(name, SERVICE_QUERY_CONFIG, |s| unsafe {
