@@ -34,14 +34,19 @@ pub(super) fn windows_ru(n: usize) -> String {
 
 /// Right-click menu of the clock: the date and time and the notification settings (#126), opening at screen x `cx`.
 pub(super) unsafe fn clock_menu(cx: i32) {
-    let items = vec![
+    let mut items = vec![
         fly::MItem::new(t!("Настройка даты и времени", "Adjust date and time", ja: "日付と時刻を調整する", pt: "Ajustar data e hora", es: "Ajustar fecha y hora", de: "Datum und Uhrzeit anpassen", fr: "Régler la date et l’heure", tr: "Tarih ve saati ayarla", tw: "調整日期和時間")),
         fly::MItem::new(t!("Параметры уведомлений", "Notification settings", ja: "通知の設定", pt: "Configurações de notificação", es: "Configuración de notificaciones", de: "Benachrichtigungseinstellungen", fr: "Paramètres des notifications", tr: "Bildirim ayarları", tw: "通知設定")),
     ];
+    if !mac() {
+        items.push(fly::MItem::new(t!("Показывать секунды", "Show seconds", ja: "秒を表示", pt: "Mostrar segundos", zh: "显示秒数", es: "Mostrar segundos", de: "Sekunden anzeigen", fr: "Afficher les secondes", tr: "Saniyeleri göster", tw: "顯示秒數", ko: "초 표시")).on(SHOW_SECONDS.get()));
+    }
     fly::menu(cx, None, items, |i| {
         if i == 0 {
             // the classic applet opens at once with or without Explorer; the Settings page needs Explorer started first
             let _ = Command::new("control.exe").arg("timedate.cpl").creation_flags(NO_WINDOW).spawn();
+        } else if i == 2 {
+            toggle_seconds();
         } else {
             open(&wide("ms-settings:notifications"));
         }
