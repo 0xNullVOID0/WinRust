@@ -889,19 +889,19 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     // Start
     let start_w = l.btn_width(0);
     wash(dc, tile(l.start_x, start_w), lit(0, hot == 0 || fly::is_open(fly::Kind::Start)), sc(9));
-    start_mark(dc, l.start_x as f32 + start_w as f32 / 2.0, mid as f32, (rest * 0.56).round(), ink, 0.9 - 0.3 * press_t(0));
+    start_mark(dc, l.start_x as f32 + start_w as f32 / 2.0, mid as f32, (rest * 0.68).round(), ink, 0.9 - 0.3 * press_t(0));
 
     // search: a pill, or just the magnifier
     let (sx, sw, pill) = search();
     if sw > 0 && !pill {
         wash(dc, tile(sx - sc(2), sw + sc(4)), lit(SEARCH, hot == SEARCH), sc(9));
-        magnifier(dc, (sx + sw / 2) as f32, mid as f32, sc(16) as f32, ink, 0.9 - 0.3 * press_t(SEARCH));
+        magnifier(dc, (sx + sw / 2) as f32, mid as f32, (rest * 0.6).round(), ink, 0.9 - 0.3 * press_t(SEARCH));
     }
     // Task View: two windows, one behind the other
     let (tx, tw) = taskview();
     if tw > 0 {
         wash(dc, tile(tx - sc(2), tw + sc(4)), lit(TASKVIEW, hot == TASKVIEW || IsWindowVisible(SWWND.get()) != 0), sc(9));
-        windows_mark(dc, (tx + tw / 2) as f32, mid as f32, sc(18) as f32, ink, 0.9 - 0.3 * press_t(TASKVIEW));
+        windows_mark(dc, (tx + tw / 2) as f32, mid as f32, (rest * 0.62).round(), ink, 0.9 - 0.3 * press_t(TASKVIEW));
     }
     if sw > 0 && pill {
         let r = RECT { left: sx, top: sc(6), right: sx + sw, bottom: h - sc(6) };
