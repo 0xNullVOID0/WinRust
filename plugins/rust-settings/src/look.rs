@@ -24,12 +24,13 @@ fn writable(file: &str) -> bool {
     ok
 }
 
-/// The rows of the bar's settings, `Op::Look(N)`.
+/// The icons' variant and the rows of the bar's settings, `Op::Look(N)`.
 pub(super) fn bar_rows() -> Vec<Row> {
     fn row(label: &str, value: fn() -> String, id: u8) -> Row {
         Row::Cycle(label.into(), value, Op::Look(id))
     }
     vec![
+        row(t!("Значки программ", "App icons", ja: "アプリのアイコン", pt: "Ícones dos aplicativos", zh: "应用图标", es: "Iconos de las apps", de: "App-Symbole", fr: "Icônes des applications", tr: "Uygulama simgeleri", tw: "應用程式圖示", ko: "앱 아이콘"), value::<7>, 7),
         Row::Header(t!("Панель задач WinRust", "WinRust taskbar", ja: "WinRust タスクバー", pt: "Barra de tarefas WinRust", zh: "WinRust 任务栏", es: "Barra de WinRust", de: "WinRust-Taskleiste", fr: "Barre WinRust", tr: "WinRust görev çubuğu", tw: "WinRust 工作列", ko: "WinRust 작업 표시줄").into()),
         row(t!("Положение", "Position", ja: "位置", pt: "Posição", zh: "位置", es: "Posición", tr: "Konum", tw: "位置", ko: "위치"), value::<0>, 0),
         row(t!("Прятать панель, пока она не нужна", "Hide the bar until needed", ja: "必要なときだけバーを表示", pt: "Esconder a barra até ser necessária", zh: "不用时隐藏任务栏", es: "Ocultar la barra hasta que haga falta", de: "Leiste ausblenden, bis sie gebraucht wird", fr: "Masquer la barre jusqu’à ce qu’elle soit nécessaire", tr: "Gerekene kadar çubuğu gizle", tw: "不使用時自動隱藏工作列", ko: "필요할 때까지 작업 표시줄 숨기기"), value::<1>, 1),
@@ -67,12 +68,17 @@ pub(super) fn choices(id: u8) -> (Vec<String>, Option<usize>) {
         3 => (pct(&ICON_SIZES), ICON_SIZES.iter().position(|&v| v == st::icon_size())),
         4 => (pct(&OPACITY), OPACITY.iter().position(|&v| v == st::bar_opacity())),
         5 => (vec![t!("По центру", "Centered", ja: "中央", pt: "No centro", zh: "居中", es: "Al centro", de: "Zentriert", fr: "Au centre", tr: "Ortada", tw: "置中", ko: "가운데").into(), t!("Слева", "Left", ja: "左", pt: "Esquerda", zh: "左侧", es: "Izquierda", de: "Links", fr: "Gauche", tr: "Sol", tw: "左側", ko: "왼쪽").into()], Some(st::align_left() as usize)),
+        7 => (vec![
+            t!("A: стекло", "A: glass", ja: "A: ガラス", pt: "A: vidro", zh: "A：玻璃", es: "A: cristal", de: "A: Glas", fr: "A : verre", tr: "A: cam", tw: "A：玻璃", ko: "A: 유리").into(),
+            t!("B: плитки", "B: tiles", ja: "B: タイル", pt: "B: blocos", zh: "B：磁贴", es: "B: mosaicos", de: "B: Kacheln", fr: "B : tuiles", tr: "B: karolar", tw: "B：磚", ko: "B: 타일").into(),
+            t!("C: грани", "C: bevel", ja: "C: 面取り", pt: "C: chanfro", zh: "C：斜角", es: "C: bisel", de: "C: Fase", fr: "C : biseau", tr: "C: pah", tw: "C：斜角", ko: "C: 베벨").into(),
+        ], Some(winrust_common::icons::variant() as usize)),
         _ => (vec![t!("Вместе с программами", "With the apps", ja: "アプリと一緒", pt: "Com os aplicativos", zh: "与应用在一起", es: "Con las apps", de: "Bei den Apps", fr: "Avec les applications", tr: "Uygulamalarla", tw: "與應用程式一起", ko: "앱과 함께").into(), t!("В самом углу", "In the corner", ja: "隅に配置", pt: "No canto", zh: "放在角落", es: "En la esquina", de: "In der Ecke", fr: "Dans le coin", tr: "Köşede", tw: "放在角落", ko: "모서리").into()], Some(st::start_left() as usize)),
     }
 }
 
 pub(super) fn choose(id: u8, i: usize) {
-    const FILES: [&str; 7] = ["side.txt", "autohide.txt", "bar-size.txt", "icon-size.txt", "bar-opacity.txt", "align-left.txt", "start-left.txt"];
+    const FILES: [&str; 8] = ["side.txt", "autohide.txt", "bar-size.txt", "icon-size.txt", "bar-opacity.txt", "align-left.txt", "start-left.txt", "icons.txt"];
     if !FILES.get(id as usize).is_some_and(|f| writable(f)) {
         return;
     }
@@ -83,6 +89,7 @@ pub(super) fn choose(id: u8, i: usize) {
         3 => ICON_SIZES.get(i).copied().into_iter().for_each(st::set_icon_size),
         4 => OPACITY.get(i).copied().into_iter().for_each(st::set_bar_opacity),
         5 => st::set_align_left(i == 1),
+        7 => winrust_common::icons::set_variant(i as u8),
         _ => st::set_start_left(i == 1),
     }
     st::broadcast();

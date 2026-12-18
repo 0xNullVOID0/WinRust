@@ -179,6 +179,83 @@ unsafe fn program_icon(src: &Option<(String, i32)>, px: i32) -> HICON {
     }
 }
 
+type WallKey = ((Option<std::path::PathBuf>, Option<std::time::SystemTime>), i32, i32);
+
+thread_local! {
+    /// The scaled pictures (the wallpaper, the video previews): decoding them on every repaint would make hovering crawl.
+    static THUMBS: RefCell<std::collections::HashMap<WallKey, HBITMAP>> = RefCell::new(std::collections::HashMap::new());
+}
+
+/// The picture scaled to `w`x`h`; the desktop colour where there is none (or GDI+ cannot read it).
+unsafe fn scaled_wallpaper(dc: HDC, path: Option<&std::path::Path>, w: i32, h: i32) -> HBITMAP {
+    use windows_sys::Win32::Graphics::GdiPlus::*;
+    unsafe {
+        let (mem, bmp) = (CreateCompatibleDC(dc), CreateCompatibleBitmap(dc, w, h));
+        let old = SelectObject(mem, bmp);
+        FillRect(mem, &RECT { left: 0, top: 0, right: w, bottom: h }, GetSysColorBrush(COLOR_DESKTOP));
+        if let Some(path) = path.filter(|p| live::is_video(p)) {
+            if let Some(frame) = live::thumbnail(path, w.max(h) * 2) {
+                let mut info: BITMAP = std::mem::zeroed();
+                GetObjectW(frame as _, size_of::<BITMAP>() as i32, &mut info as *mut _ as _);
+                let src = CreateCompatibleDC(dc);
+                let was = SelectObject(src, frame as _);
+                let (x, y, cw, ch) = winrust_common::live_wallpaper::fill_crop(info.bmWidth, info.bmHeight, w, h);
+                SetStretchBltMode(mem, HALFTONE);
+                StretchBlt(mem, 0, 0, w, h, src, x, y, cw, ch, SRCCOPY);
+                SelectObject(src, was);
+                DeleteDC(src);
+                DeleteObject(frame as _);
+            }
+        } else if let Some(path) = path {
+            let (mut img, mut g) = (null_mut(), null_mut());
+            if GdipLoadImageFromFile(wide(&path.to_string_lossy()).as_ptr(), &mut img) == Ok {
+                let (mut iw, mut ih) = (0, 0);
+                GdipGetImageWidth(img, &mut iw);
+                GdipGetImageHeight(img, &mut ih);
+                if GdipCreateFromHDC(mem, &mut g) == Ok {
+                    let (x, y, cw, ch) = winrust_common::live_wallpaper::fill_crop(iw as i32, ih as i32, w, h);
+                    GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
+                    GdipDrawImageRectRectI(g, img, 0, 0, w, h, x, y, cw, ch, UnitPixel, null(), 0, null_mut());
+                    GdipDeleteGraphics(g);
+                }
+                GdipDisposeImage(img); // releases the file
+            }
+        }
+        SelectObject(mem, old);
+        DeleteDC(mem);
+        bmp
+    }
+}
+
+/// The picture `source` (path, time it was written) in `r`, corners of diameter `d`.
+unsafe fn picture(dc: HDC, r: RECT, d: i32, source: (Option<std::path::PathBuf>, Option<std::time::SystemTime>)) {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let key = (source, w, h);
+    unsafe {
+        let bmp = THUMBS.with_borrow_mut(|m| match m.get(&key) {
+            Some(&b) => b,
+            None => {
+                let b = scaled_wallpaper(dc, key.0 .0.as_deref(), w, h);
+                m.insert(key.clone(), b);
+                b
+            }
+        });
+        let mem = CreateCompatibleDC(dc);
+        let old = SelectObject(mem, bmp);
+        let saved = SaveDC(dc);
+        let rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, d, d);
+        ExtSelectClipRgn(dc, rgn, RGN_AND);
+        BitBlt(dc, r.left, r.top, w, h, mem, 0, 0, SRCCOPY);
+        RestoreDC(dc, saved);
+        DeleteObject(rgn as _);
+        SelectObject(mem, old);
+        DeleteDC(mem);
+    }
+}
+
 pub(super) unsafe fn paint(hwnd: HWND) {
     unsafe {
         refresh_fonts();
@@ -279,6 +356,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             let top_row = (target / ROW_H) as usize;
             let n = pg.rows.len();
             let is_head = |i: usize| matches!(pg.rows.get(i), Some(Row::Header(_)));
+            let playing = winrust_common::live_wallpaper::Live::load();
             for (i, row) in pg.rows.iter().enumerate().skip(((scroll - p(8)) / p(ROW_H).max(1)).max(0) as usize) {
                 let y = p(ROWS_TOP + ROW_H * i as i32) - scroll;
                 if y > band.1 {
@@ -308,7 +386,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 if last {
                     shape(mem, RECT { top: mid, bottom: r.bottom - rad, ..r }, t.card, 0);
                 }
-                if !first && !matches!(row, Row::Styles(_) | Row::Swatches(_)) {
+                if !first && !matches!(row, Row::Styles(_) | Row::Swatches(_) | Row::Preview(1..)) {
                     shape(mem, RECT { left: r.left + p(16), top: r.top, right: r.right - p(16), bottom: r.top + 1 }, t.sep, 0);
                 }
                 if hover == Some(i) {
@@ -407,6 +485,16 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                             DrawIconEx(mem, inner.left, (inner.top + inner.bottom - sz) / 2, ic, sz, sz, 0, null_mut(), DI_NORMAL);
                             inner.left += sz + p(12);
                         }
+                        if let Cmd::Video(v) = cmd {
+                            let (w, h) = (p(64), p(36));
+                            let top = (inner.top + inner.bottom - h) / 2;
+                            picture(mem, RECT { left: inner.left, top, right: inner.left + w, bottom: top + h }, rd(8), (v.preview.clone(), None));
+                            let chosen = live::chosen(&playing, &v.path);
+                            text(mem, body, label, RECT { left: inner.left + w + p(14), right: inner.right - p(30), ..inner }, if chosen { t.accent } else { t.fg }, DT_LEFT);
+                            if chosen {
+                                text(mem, icon_s, "\u{E73E}", inner, t.accent, DT_RIGHT);
+                            }
+                        } else {
                         let armed = a.armed.as_deref() == Some(label.as_str());
                         let lw = text_width(mem, body, label).min((inner.right - inner.left) * 3 / 5);
                         text(mem, body, label, RECT { right: inner.left + lw, ..inner }, if armed { winrust_common::style::BAD } else { t.fg }, DT_LEFT);
@@ -414,6 +502,16 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                         let ink = if armed { winrust_common::style::BAD } else if matches!(cmd, Cmd::Vpn(v) if v.on) || value == t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線") { t.accent } else { t.dim };
                         text(mem, body, &value, RECT { left: inner.left + lw + p(16), right: inner.right - p(22), ..inner }, ink, DT_RIGHT);
                         text(mem, icon_s, "\u{E76C}", inner, t.dim, DT_RIGHT);
+                        }
+                    }
+                    Row::Preview(k) => {
+                        let top = r.top - p(ROW_H * *k as i32);
+                        let (h, mid) = (p(ROW_H * 4 - 20), (r.left + r.right) / 2);
+                        let w = (h * GetSystemMetrics(SM_CXSCREEN) / GetSystemMetrics(SM_CYSCREEN).max(1)).min(r.right - r.left - p(32));
+                        let sv = SaveDC(mem);
+                        IntersectClipRect(mem, r.left, r.top, r.right, r.bottom);
+                        picture(mem, RECT { left: mid - w / 2, top: top + p(10), right: mid - w / 2 + w, bottom: top + p(10) + h }, rd(12), live::shown(&playing).unwrap_or_else(winrust_common::wallpaper::stamp));
+                        RestoreDC(mem, sv);
                     }
                     Row::Styles(k) | Row::Swatches(k) => {
                         // drawn whole in each of its two rows, clipped to it

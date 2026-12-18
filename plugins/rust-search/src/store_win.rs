@@ -335,6 +335,7 @@ unsafe fn restyle(h: HWND) {
     DwmSetWindowAttribute(h, 33, &round as *const _ as _, 4);
     DwmSetWindowAttribute(h, 20, &dark as *const _ as _, 4);
     DwmSetWindowAttribute(h, 34, &border as *const _ as _, 4);
+    winrust_common::icons::apply(h, 1);
 }
 
 unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {

@@ -255,6 +255,7 @@ fn main() {
         AdjustWindowRect(&mut r, style, 0);
         let title = wide("WinRust");
         let hwnd = CreateWindowExW(0, cls.as_ptr(), title.as_ptr(), style | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, null_mut(), null_mut(), hi, null());
+        winrust_common::icons::apply(hwnd, 1);
         let h = hwnd as isize;
         thread::spawn(move || {
             if update::look_for_update().is_some() {

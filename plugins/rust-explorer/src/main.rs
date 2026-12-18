@@ -1881,7 +1881,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         if style_changed || windows_changed {
             // the topbar switched the WinRust style: take it now (the desktop's list keeps its see-through colours)
             if style_changed { winrust_common::style::reload(); }
-            if desk() { InvalidateRect(h, ptr::null(), 1); } else { ui::restyle(h); }
+            if desk() { InvalidateRect(h, ptr::null(), 1); } else { ui::restyle(h); winrust_common::icons::apply(h, 1); }
             return 0;
         }
         match m {
@@ -2224,6 +2224,7 @@ fn main() {
             // where it was last closed, maximized again if it was (#71); a first start gets the default size
             let p = winrust_common::place::centered(ui::sc(1000), ui::sc(660));
             let win = CreateWindowExW(0, cls.as_ptr(), ptr::null(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, p.x, p.y, p.w, p.h, 0 as _, 0 as _, inst, ptr::null());
+            winrust_common::icons::apply(win, 1);
             match saved_place() {
                 // the same API that saved it: rcNormalPosition is in work-area coordinates, which CreateWindow does not use
                 Some((max, r)) => {

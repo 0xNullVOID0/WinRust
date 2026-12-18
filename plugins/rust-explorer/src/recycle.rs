@@ -465,6 +465,7 @@ pub fn run() {
         let p = winrust_common::place::centered(ui::sc(1040), ui::sc(640));
         let h = CreateWindowExW(0, cls.as_ptr(), w(title()).as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, p.x, p.y, p.w, p.h, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
         ui::dark_title(h);
+        winrust_common::icons::apply(h, 1);
         ShowWindow(h, SW_SHOWNORMAL);
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
@@ -629,6 +630,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         for f in old.into_iter().filter(|&f| f != 0) { DeleteObject(f as _); }
         style_edit(EDIT.get());
         ui::restyle(h);
+        winrust_common::icons::apply(h, 1);
         layout(h);
         return 0;
     }

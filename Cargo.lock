@@ -2405,6 +2405,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rs-wallpaper"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-core",
+ "windows-sys 0.61.2",
+ "winrust-common",
+]
+
+[[package]]
 name = "rtaskmgr-win32"
 version = "0.1.0"
 dependencies = [

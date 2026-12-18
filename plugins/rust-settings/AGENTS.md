@@ -19,6 +19,7 @@ shell, no strings run as commands.
 | `net.rs`, `wifi.rs`, `hotspot.rs`, `bt.rs` | adapters, WLAN API, mobile hotspot, Bluetooth and airplane mode |
 | `power.rs` | battery, power plan, drive space |
 | `security.rs`, `wu.rs` | Security Center and Defender; Windows Update Agent |
+| `live.rs` | video wallpapers from the Wallpaper Engine Workshop (played by `plugins/rs-wallpaper`) |
 | `ext.rs`, `menu.rs` | proxy, VPN, disk cleanup; the right-click menu extensions |
 
 A page that has no own implementation opens Windows' Settings page (`common::settings`), which works only while Explorer is the shell.

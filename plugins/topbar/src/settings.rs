@@ -671,6 +671,7 @@ pub(crate) unsafe fn bar_settings() {
     }
     WIN.set(h);
     frame(h);
+    winrust_common::icons::apply(h, 1);
     ShowWindow(h, SW_SHOW);
     SetForegroundWindow(h);
 }
@@ -1015,6 +1016,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             i18n::style::reload(); // the bar's own window procedure may not have run yet
             SetWindowTextW(h, wide(title()).as_ptr());
             frame(h);
+            winrust_common::icons::apply(h, 1);
             InvalidateRect(h, null(), 0);
         }
         _ => return DefWindowProcW(h, msg, wp, lp),

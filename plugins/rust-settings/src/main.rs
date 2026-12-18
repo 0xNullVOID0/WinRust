@@ -33,6 +33,7 @@ mod sys;
 mod wifi;
 mod wu;
 mod labels;
+mod live;
 mod look;
 mod rows;
 mod security;
@@ -95,6 +96,8 @@ enum Row {
     Styles(u8),
     /// The colour circles, over two rows.
     Swatches(u8),
+    /// One of the four slots of the wallpaper's picture, drawn like `Arrange`.
+    Preview(u8),
 }
 
 #[derive(Clone, Copy)]
@@ -129,6 +132,11 @@ enum Op {
     UiLang, // the language of every WinRust program
     Look(u8), // a setting of the WinRust bar, see look.rs
     WinRustAutoUpdate, // turns WinRust's scheduled auto-update on/off
+    LiveScreen, // which display the video rows below act on
+    LiveVolume,
+    LiveSpeed,
+    LiveFit,
+    LivePause,
 }
 
 /// The languages the drop-down offers, in the order it shows them.
@@ -151,6 +159,11 @@ enum Cmd {
     InstallPicked,
     PickUpdate(String),
     Wallpaper,
+    /// A video from the Workshop: a click plays it.
+    Video(live::Video),
+    LiveOff,
+    /// Asks for a video of the user's own and plays it.
+    AddVideo,
     ResetColors,
     DefaultApps,
     /// Defender's command line tool with these arguments.
@@ -331,6 +344,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         if msg == winrust_common::style::msg() {
             winrust_common::style::reload(); // the style changed in the topbar menu: repaint in it
             frame(hwnd);
+            winrust_common::icons::apply(hwnd, 1);
             InvalidateRect(hwnd, null(), 0);
             return 0;
         }
@@ -544,6 +558,7 @@ fn main() {
         let p = winrust_common::place::centered(940 * dpi / 96, 620 * dpi / 96);
         let hwnd = CreateWindowExW(0, class.as_ptr(), wide(t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定")).as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, p.x, p.y, p.w, p.h, null_mut(), null_mut(), inst, null());
         frame(hwnd);
+        winrust_common::icons::apply(hwnd, 1);
         MAIN.store(hwnd as isize, std::sync::atomic::Ordering::Relaxed);
         wifi::watch(hwnd);
         if arg.is_some() {

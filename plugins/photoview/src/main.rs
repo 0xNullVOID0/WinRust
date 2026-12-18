@@ -188,6 +188,9 @@ fn delete_current(hwnd: HWND) {
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        if msg == winrust_common::style::msg() {
+            winrust_common::icons::apply(hwnd, 1);
+        }
         let client = || {
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
@@ -332,6 +335,7 @@ fn main() {
         RegisterClassW(&wc);
         let p = winrust_common::place::centered(1280, 800);
         let hwnd = CreateWindowExW(0, class.as_ptr(), wide(winrust_common::t!("Просмотр фото", "Photo viewer", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器", es: "Visor de fotos", de: "Fotoanzeige", fr: "Visionneuse de photos", tr: "Fotoğraf görüntüleyici", tw: "相片檢視器")).as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, p.x, p.y, p.w, p.h, null_mut(), null_mut(), inst, null());
+        winrust_common::icons::apply(hwnd, 1);
         // the window is dark inside: the title bar too (DWMWA_USE_IMMERSIVE_DARK_MODE)
         let dark = 1i32;
         windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, 20, &dark as *const i32 as _, 4);

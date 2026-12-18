@@ -99,6 +99,7 @@ Chaque élément indique le niveau de vérification : **tests** (tests unitaires
 - **Styles** : Normal, Terminal, Dock flottant, Mosaïque ; actualisation barre, rust-explorer et recherche via style.txt. *exécuté*
 - **topbar, apparence :** icône réseau, panneau Wi-Fi, menus avec raccourcis, choix de langue de saisie, animation notifications. *exécuté*
 - **rust-explorer** : gestionnaire onglets, icônes, opérations IFileOperation, menus shell, glisser-déposer, bureau ; rs-shell remplace Explorer et ajuste services. *tests, exécuté*
+- **Nouvelles icônes** (dessins de [theguy000](https://github.com/theguy000/prototype)) : l’icône de chaque programme est redessinée (`node scripts\make-icons.mjs`), et les icônes des fenêtres suivent le style et l’une de trois variantes (A verre, B tuiles, C biseau), au choix dans Paramètres, Personnalisation. *compilé, tests ; icônes des fenêtres vérifiées sur Paramètres et la visionneuse de photos dans trois styles*
 - **rs-du** : nettoyage disque (MFT, caches, `target`/`node_modules`, Corbeille, quarantaine 30 j). *tests*
 - **wiztree** : carte d’occupation MFT. *tests de mise en page ; disque réel non testé*
 - **photoview** : visionneuse WIC, rotation EXIF, entrée « Ouvrir avec ». *exécuté ; orientations 5 et 7 non vérifiées*
