@@ -3,6 +3,7 @@
 
 use super::*;
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+use winrust_common::style::Style;
 
 /// `a` -> `b` by `t` (0..1), per channel.
 pub(super) fn mix(a: u32, b: u32, t: f32) -> u32 {
@@ -149,6 +150,13 @@ pub(super) fn refresh_fonts() {
 }
 
 thread_local! {
+    /// The window's picture, kept between paints: (bitmap, width, height).
+    static SURFACE: std::cell::Cell<Option<(HBITMAP, i32, i32)>> = const { std::cell::Cell::new(None) };
+    /// (page, scroll in device px) of the rows in that picture.
+    static SCROLLED: std::cell::Cell<Option<(usize, i32)>> = const { std::cell::Cell::new(None) };
+}
+
+thread_local! {
     /// Program icons of the Apps page by (file, index, size): loaded when a row is first drawn, then kept for the
     /// process (null: the file has no such icon).
     static PROGRAM_ICONS: RefCell<std::collections::HashMap<(String, i32, i32), HICON>> = RefCell::new(std::collections::HashMap::new());
@@ -179,10 +187,22 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         let mut rc: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut rc);
         let (cw, ch) = (rc.right, rc.bottom);
-        let (mem, bmp) = (CreateCompatibleDC(dc), CreateCompatibleBitmap(dc, cw, ch));
+        let mem = CreateCompatibleDC(dc);
+        let (bmp, kept) = SURFACE.with(|c| match c.get() {
+            Some((bmp, w, h)) if (w, h) == (cw, ch) => (bmp, true),
+            _ => {
+                if let Some((old, ..)) = c.get() {
+                    DeleteObject(old as _);
+                }
+                let bmp = CreateCompatibleBitmap(dc, cw, ch);
+                c.set(Some((bmp, cw, ch)));
+                (bmp, false)
+            }
+        });
         let old = SelectObject(mem, bmp);
         let t = theme();
         home::FX.with_borrow_mut(|f| f.begin());
+        let mut fast = false; // only the scroll moved
         APP.with_borrow(|a| {
             let p = |v: i32| (v as f64 * (a.dpi as f64 / 96.0)) as i32;
             let rd = |v: i32| if t.square { 0 } else { p(v) };
@@ -199,12 +219,36 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 let kx = l + p(2) + ((w - k - p(4)) as f32 * at) as i32;
                 shape(mem, RECT { left: kx, top: tp + p(2), right: kx + k, bottom: tp + p(2) + k }, if on.is_none() { mix(t.fg, t.card, 0.5) } else { rgb(255, 255, 255) }, rd(k));
             };
-            shape(mem, rc, t.bg, 0);
-            winrust_common::style::backdrop(mem, rc, a.dpi as f32 / 96.0);
+            let rows_top = p(ROWS_TOP - 8);
+            // scroll position of this frame (device px), and how far it moved if nothing but the scroll is changing
+            let target = a.pages.get(a.page).map_or(0, |pg| if a.home { a.scroll } else { a.scroll.min(max_scroll(pg.rows.len(), ch * 96 / a.dpi.max(1))) });
+            let scroll = home::FX.with_borrow_mut(|f| f.scroll(p(target)));
+            let plain = !matches!(winrust_common::style::style(), Style::Road | Style::Ruby | Style::Win98); // no backdrop to smear
+            let shift = SCROLLED.get().filter(|&(page, _)| {
+                kept && plain && !a.home && page == a.page && a.pick.is_none() && a.msg.is_none() && a.prompt.is_none() && a.pending == 0 && a.drag.is_none() && a.arr.is_none() && home::FX.with_borrow(|f| f.settled())
+            });
+            let shift = shift.map(|(_, was)| scroll - was).filter(|&d| d != 0 && d.abs() < ch - rows_top);
+            // no highlight while rows move: half a highlight would travel with the blitted picture
+            let hover = a.hover.filter(|_| !a.home && scroll == p(target));
+            SCROLLED.set((!a.home && hover.is_none()).then_some((a.page, scroll)));
+            fast = shift.is_some();
+            // the band of the window that has to be drawn
+            let band = match shift {
+                Some(d) => {
+                    BitBlt(mem, 0, rows_top + (-d).max(0), cw, ch - rows_top - d.abs(), mem, 0, rows_top + d.max(0), SRCCOPY);
+                    if d > 0 { (ch - d, ch) } else { (rows_top, rows_top - d) }
+                }
+                None => (0, ch),
+            };
+            shape(mem, RECT { top: band.0, bottom: band.1, ..rc }, t.bg, 0);
+            if shift.is_none() {
+                winrust_common::style::backdrop(mem, rc, a.dpi as f32 / 96.0);
+            }
             if a.home {
                 paint_home(mem, a, &t, cw);
             } else if let Some(pg) = a.pages.get(a.page) {
             let (cl, cr) = col(cw, a.dpi);
+            if shift.is_none() {
             let mut title_right = cr;
             if a.page == APPS_PAGE && !GetDlgItem(hwnd, APP_SEARCH).is_null() {
                 let (box_r, ed) = search_rect(cw, a.dpi);
@@ -224,25 +268,29 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             let nudge = (p(3) as f32 * lit) as i32;
             text(mem, icon_s, "\u{E72B}", RECT { left: b.left - nudge, right: b.right - nudge, ..b }, t.fg, DT_CENTER);
             let (ix, iy, is) = title_icon(cw, a.dpi);
-            home::icon(mem, a.page, ix, iy, is, 1.0, t.square.then_some(t.accent));
+            // while its cube is breaking the small one beside the title is not there yet
+            let whole = home::FX.with_borrow_mut(|f| f.morph()).map_or(1.0, |(_, k, _)| ((k - 0.6) / 0.4).max(0.0));
+            home::icon(mem, a.page, ix, iy, is, whole, 0.0, t.square.then_some(t.accent));
             text(mem, title, &pg.title, RECT { left: cl + p(100), top: p(18), right: title_right, bottom: p(70) }, t.fg, DT_LEFT);
+            }
             // rows scroll under the title: nothing is drawn above their top edge
             let saved = SaveDC(mem);
-            IntersectClipRect(mem, 0, p(ROWS_TOP - 8), cw, ch);
-            let target = a.scroll.min(max_scroll(pg.rows.len(), ch * 96 / a.dpi.max(1)));
-            let scroll = home::FX.with_borrow_mut(|f| f.scroll(target));
+            IntersectClipRect(mem, 0, band.0.max(rows_top), cw, band.1);
             let top_row = (target / ROW_H) as usize;
             let n = pg.rows.len();
             let is_head = |i: usize| matches!(pg.rows.get(i), Some(Row::Header(_)));
-            for (i, row) in pg.rows.iter().enumerate().skip(((scroll - 8) / ROW_H).max(0) as usize) {
-                let y = p(ROWS_TOP + ROW_H * i as i32 - scroll);
-                if y > ch {
+            for (i, row) in pg.rows.iter().enumerate().skip(((scroll - p(8)) / p(ROW_H).max(1)).max(0) as usize) {
+                let y = p(ROWS_TOP + ROW_H * i as i32) - scroll;
+                if y > band.1 {
                     break;
                 }
                 // rows slide up and fade in, one after another
                 let ap = home::FX.with_borrow_mut(|f| f.appear(i.saturating_sub(top_row), 0.3));
                 let y = y + ((1.0 - home::ease_out(ap)) * p(26) as f32) as i32;
                 let r = RECT { left: cl, top: y, right: cr, bottom: y + p(ROW_H) };
+                if r.bottom <= band.0 {
+                    continue;
+                }
                 if let Row::Header(s) = row {
                     text(mem, section, s, RECT { left: cl + p(16), top: r.bottom - p(30), right: cr, bottom: r.bottom - p(8) }, t.dim, DT_LEFT);
                     home::veil(mem, r, t.bg, 1.0 - ap, 0);
@@ -263,8 +311,8 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 if !first {
                     shape(mem, RECT { left: r.left + p(16), top: r.top, right: r.right - p(16), bottom: r.top + 1 }, t.sep, 0);
                 }
-                if a.hover == Some(i) {
-                    let k = home::FX.with_borrow_mut(|f| f.row_hover(a.hover));
+                if hover == Some(i) {
+                    let k = home::FX.with_borrow_mut(|f| f.row_hover(hover));
                     shape(mem, inset(r, p(4) + ((1.0 - k) * p(6) as f32) as i32), mix(t.card, t.hover, k), rd(9) * 2);
                 }
                 let inner = RECT { left: r.left + p(16), right: r.right - p(16), ..r };
@@ -483,24 +531,29 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 }
                 RestoreDC(mem, saved);
             }
-            // a tile growing into its page, or a page shrinking back into its tile
-            if let Some((i, k, solid)) = home::FX.with_borrow_mut(|f| f.morph())
+            // the cube of the tile breaks apart over its page, or flies back together on the grid
+            if let Some((i, k, opening)) = home::FX.with_borrow_mut(|f| f.morph())
                 && let Some(&from) = home::tiles(a.pages.len(), cw, a.dpi).get(i)
             {
-                home::veil(mem, home::lerp_rect(from, rc, k), t.card, solid, (p(32) as f32 * (1.0 - k)) as i32);
-                let (tx, ty, ts) = title_icon(cw, a.dpi);
-                let (fx, fy) = ((from.left + from.right) as f32 / 2.0, (from.top + p(48)) as f32);
-                home::icon(mem, i, fx + (tx - fx) * k, fy + (ty - fy) * k, p(54) as f32 + (ts - p(54) as f32) * k, solid, t.square.then_some(t.accent));
+                let (cx, cy) = ((from.left + from.right) as f32 / 2.0, (from.top + p(48)) as f32);
+                let apart = home::burst(if opening { k } else { 1.0 - k });
+                if opening {
+                    home::veil(mem, rc, t.bg, 1.0 - home::ease_out((k - 0.15) / 0.6), 0);
+                }
+                home::shatter(mem, i, cx, cy, p(54) as f32 * (1.0 + 1.6 * apart), apart);
             }
         });
         BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
         SelectObject(mem, old);
-        DeleteObject(bmp as _);
         DeleteDC(mem);
         EndPaint(hwnd, &ps);
         // the next frame, at the display's own rate, only while something moves
+        // a scroll that has just stopped gets one full frame (hover, values that changed meanwhile)
         if home::FX.with_borrow(|f| f.moving()) {
             DwmFlush();
+            InvalidateRect(hwnd, null(), 0);
+        } else if fast {
+            SCROLLED.set(None);
             InvalidateRect(hwnd, null(), 0);
         }
     }
@@ -519,16 +572,18 @@ unsafe fn paint_home(mem: HDC, a: &App, t: &Theme, cw: i32) {
         let p = |v: i32| (v as f64 * (a.dpi as f64 / 96.0)) as i32;
         let [body, title, ..] = a.fonts;
         let rd = |v: i32| if t.square { 0 } else { p(v) };
-        let scroll = home::FX.with_borrow_mut(|f| f.scroll(a.scroll));
+        let scroll = home::FX.with_borrow_mut(|f| f.scroll(p(a.scroll)));
+        // the cube being glued back is drawn by the pieces, not by its tile
+        let glued = home::FX.with_borrow_mut(|f| f.morph()).filter(|m| !m.2).map(|m| m.0);
         let head = home::FX.with_borrow_mut(|f| f.appear(0, 0.4));
-        let top = p(22 - scroll) - ((1.0 - home::ease_out(head)) * p(16) as f32) as i32;
+        let top = p(22) - scroll - ((1.0 - home::ease_out(head)) * p(16) as f32) as i32;
         let name = t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定");
         let hr = RECT { left: 0, top, right: cw, bottom: top + p(56) };
         text(mem, title, name, hr, mix(t.bg, t.fg, head), DT_CENTER);
         for (i, (pg, r)) in a.pages.iter().zip(home::tiles(a.pages.len(), cw, a.dpi)).enumerate() {
             let (ap, (lit, press)) = home::FX.with_borrow_mut(|f| (f.appear(i, 0.42), f.tile(i, a.hover == Some(i) || a.focus == Some(i))));
             let e = home::ease_out(ap);
-            let dy = p(-scroll) + ((1.0 - e) * p(40) as f32 - lit * p(6) as f32 + press * p(4) as f32) as i32;
+            let dy = -scroll + ((1.0 - e) * p(40) as f32 - lit * p(6) as f32 + press * p(4) as f32) as i32;
             let grow = (lit * p(3) as f32 - press * p(7) as f32 - (1.0 - e) * p(12) as f32) as i32;
             let c = RECT { left: r.left - grow, top: r.top + dy - grow, right: r.right + grow, bottom: r.bottom + dy + grow };
             let d = rd(18) * 2;
@@ -543,7 +598,9 @@ unsafe fn paint_home(mem: HDC, a: &App, t: &Theme, cw: i32) {
             shape(mem, c, mix(t.card, t.fg, 0.055 * lit), d);
             let size = p(54) as f32 * (1.0 + 0.13 * lit) * (0.6 + 0.4 * home::ease_back(ap));
             let mx = (c.left + c.right) as f32 / 2.0;
-            home::icon(mem, i, mx, (c.top + p(48)) as f32 - lit * p(2) as f32, size, 1.0, t.square.then_some(mix(t.dim, t.accent, lit)));
+            if glued != Some(i) {
+                home::icon(mem, i, mx, (c.top + p(48)) as f32 - lit * p(2) as f32, size, 1.0, press, t.square.then_some(mix(t.dim, t.accent, lit)));
+            }
             text(mem, body, &pg.title, RECT { left: c.left + p(8), top: c.bottom - p(40), right: c.right - p(8), bottom: c.bottom - p(12) }, mix(mix(t.dim, t.fg, 0.75), t.fg, lit), DT_CENTER);
             home::veil(mem, c, t.bg, 1.0 - e, d);
         }

@@ -429,7 +429,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_MOUSEWHEEL => {
-                clamp_scroll(hwnd, -((wp >> 16) as i16 as i32) / 120 * ROW_H);
+                let by = home::FX.with_borrow_mut(|f| f.wheel((wp >> 16) as i16));
+                APP.with_borrow_mut(|a| a.hover = None);
+                clamp_scroll(hwnd, by);
                 InvalidateRect(hwnd, null(), 0);
                 0
             }
@@ -444,7 +446,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 if page == BT_PAGE {
                     bt::refresh(ping);
                 }
-                if page != APPS_PAGE && !APP.with_borrow(|a| a.home) {
+                // not in the middle of a scroll: reading the rows would stall a frame
+                if page != APPS_PAGE && !APP.with_borrow(|a| a.home) && !home::FX.with_borrow(|f| f.moving()) {
                     refresh_page(hwnd); // the pages whose values change by themselves
                 }
                 SetTimer(hwnd, 2, 4000, None);
