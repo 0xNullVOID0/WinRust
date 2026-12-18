@@ -7,7 +7,7 @@ mod calendar;
 mod tiles;
 mod menus;
 mod admin;
-pub(super) use admin::start_admin_key;
+pub(super) use admin::{Launcher, start_admin_key};
 mod draw;
 pub(crate) use appicons::*;
 pub(crate) use start::*;
@@ -615,8 +615,10 @@ fn mhead_h() -> i32 { if crate::mac() { 50 } else { MHEAD_H } }
 /// Starts the fade-out of the open flyout (it stays as a ghost window until the fade ends).
 pub fn close() {
     let h = FH.replace(null_mut());
-    if FLY.replace(None) == Some(Kind::Start) {
-        start_changed();
+    match FLY.replace(None) {
+        Some(Kind::Start) => start_changed(),
+        Some(Kind::Menu) => { MPICK.take(); } // release a pin's shell context menu even on dismissal
+        _ => {}
     }
     START_HW.store(0, Relaxed);
     READ_TARGET.store(0, Relaxed);
@@ -1089,17 +1091,9 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         }
         Act::Mute => toggle_mute(),
         Act::Outputs => output_menu(true),
-        Act::Menu(i) => {
-            close();
-            MCLOSE.take();
-            MHEAD_ACT.take();
-            if let Some(pick) = MPICK.take() {
-                pick(i as usize);
-            }
-        }
+        Act::Menu(i) => pick_menu(i as usize),
         Act::MenuClose(i) => {
             close();
-            MPICK.take();
             MHEAD_ACT.take();
             if let Some(shut) = MCLOSE.take() {
                 shut(i as usize);
@@ -1107,7 +1101,6 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         }
         Act::MenuHead => {
             close_now(); // drop the menu at once so its fade does not sit over what the header opens (#713)
-            MPICK.take();
             MCLOSE.take();
             if let Some(act) = MHEAD_ACT.take() {
                 act();
@@ -2002,11 +1995,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     hit
                 });
                 if let Some(i) = hit {
-                    close();
-                    MHEAD_ACT.take();
-                    if let Some(pick) = MPICK.take() {
-                        pick(i);
-                    }
+                    pick_menu(i);
                     return 0;
                 }
             } else if k == Kind::Start {
@@ -2235,6 +2224,22 @@ mod tests {
         }
         assert!(at(Act::MenuClose(2)).is_none(), "only window rows");
         MITEMS.set(Vec::new());
+    }
+
+    #[test]
+    fn dismissing_a_menu_drops_its_launcher_and_picking_runs_once() {
+        use super::{close, pick_menu, MPICK};
+        use std::rc::Rc;
+        let seen = Rc::new(std::cell::Cell::new(0));
+        for choose in [false, true] {
+            let value = seen.clone();
+            FLY.set(Some(Kind::Menu));
+            MPICK.set(Some(Box::new(move |i| value.set(i))));
+            if choose { pick_menu(1); } else { close(); }
+            assert_eq!(Rc::strong_count(&seen), 1);
+            assert_eq!(seen.get(), usize::from(choose));
+            assert!(MPICK.take().is_none());
+        }
     }
 
     #[test]
