@@ -29,6 +29,7 @@ mod handlers;
 use handlers::*;
 mod zipx; // our own ZIP engine (deflate, inflate, container)
 mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress in the status line)
+mod progress; // the Windows 11 style file-operation dialog: percentage, speed, remaining time, Pause / Resume and Cancel
 mod shellwin; // registers the window as a shell window: "Show in folder" from other apps selects the file
 mod classic; // the desktop hands Explorer's own folder windows (explorer.exe /select) over to us (#342)
 mod menu; // the folder's own menu, painted in our colours
@@ -320,6 +321,24 @@ mod sh {
     struct DeleteSink {
         new_items: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
         deleted: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, // set by the dialog's Cancel button
+        pause: std::sync::Arc<std::sync::atomic::AtomicBool>, // set by the dialog's Pause button
+        files: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        total_files: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    }
+
+    /// A sink callback that returns an error stops the shell operation: E_ABORT when Cancel was pressed; while Pause is
+    /// on the callback blocks, which holds the shell operation where it is.
+    fn wait_abort(cancel: &std::sync::atomic::AtomicBool, pause: &std::sync::atomic::AtomicBool) -> Result<()> {
+        loop {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(Error::from_hresult(E_ABORT));
+            }
+            if !pause.load(std::sync::atomic::Ordering::Relaxed) {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
     }
 
     impl IFileOperationProgressSink_Impl for DeleteSink_Impl {
@@ -331,7 +350,7 @@ mod sh {
         fn PostMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
         fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
         fn PostCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
-        fn PreDeleteItem(&self, _: u32, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
+        fn PreDeleteItem(&self, _: u32, _: Ref<IShellItem>) -> Result<()> { wait_abort(&self.cancel, &self.pause) }
         fn PostDeleteItem(&self, _: u32, psiitem: Ref<IShellItem>, hrdelete: HRESULT, psinewlycreated: Ref<IShellItem>) -> Result<()> {
             if hrdelete.is_ok() {
                 if let Ok(it) = psiitem.ok() {
@@ -341,11 +360,17 @@ mod sh {
                     if let Some(p) = unsafe { name_of(it, SIGDN_DESKTOPABSOLUTEPARSING) } { self.new_items.lock().unwrap().push(PathBuf::from(p)); }
                 }
             }
-            Ok(())
+            wait_abort(&self.cancel, &self.pause)
         }
         fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
         fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
-        fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> { Ok(()) }
+        fn UpdateProgress(&self, total: u32, done: u32) -> Result<()> {
+            if total > 0 {
+                self.total_files.store(total as u64, std::sync::atomic::Ordering::Relaxed);
+                self.files.store(done as u64, std::sync::atomic::Ordering::Relaxed);
+            }
+            wait_abort(&self.cancel, &self.pause)
+        }
         fn ResetTimer(&self) -> Result<()> { Ok(()) }
         fn PauseTimer(&self) -> Result<()> { Ok(()) }
         fn ResumeTimer(&self) -> Result<()> { Ok(()) }
@@ -602,7 +627,7 @@ mod sh {
 
     /// Delete to the Recycle Bin with a progress sink, so the undo record knows exactly which items succeeded and
     /// where the shell put them without scanning every drive twice.
-    pub fn delete_recycle(h: *mut c_void, from: &[PathBuf]) -> DeleteResult {
+    pub fn delete_recycle(h: *mut c_void, from: &[PathBuf], cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, pause: std::sync::Arc<std::sync::atomic::AtomicBool>, files: std::sync::Arc<std::sync::atomic::AtomicU64>, total_files: std::sync::Arc<std::sync::atomic::AtomicU64>) -> DeleteResult {
         let new_items = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let deleted = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         unsafe {
@@ -613,7 +638,7 @@ mod sh {
                 for p in from {
                     fo.DeleteItem(&item(p)?, None)?;
                 }
-                let sink: IFileOperationProgressSink = DeleteSink { new_items: new_items.clone(), deleted: deleted.clone() }.into();
+                let sink: IFileOperationProgressSink = DeleteSink { new_items: new_items.clone(), deleted: deleted.clone(), cancel, pause, files, total_files }.into();
                 let cookie = fo.Advise(&sink)?;
                 let outcome = perform(fo.clone());
                 let _ = fo.Unadvise(cookie);
