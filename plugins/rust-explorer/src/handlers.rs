@@ -123,7 +123,14 @@ pub(super) unsafe fn on_ui(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     _ => {}
                 }
             }
-            20 if ui::nav_path(lp as usize).is_some_and(|p| p.as_os_str() == ui::MAPDRIVE) => map_drive_dialog(h),
+            20 if ui::nav_path(lp as usize).is_some_and(|p| p.as_os_str() == ui::MAPDRIVE) => {
+                // the dialog is the shell's wizard and stays open as long as the user likes: on a worker, then refresh the pane
+                let hw = h as usize; // HWND is not Send
+                std::thread::spawn(move || {
+                    map_drive_dialog(hw as HWND);
+                    unsafe { PostMessageW(hw as HWND, ui::WM_UI, 7, 0) };
+                });
+            }
             20 => { if let Some(p) = ui::nav_path(lp as usize) { if is_bin(&p) { activate(h, p, true); } else { load(h, p); } } } // a folder in the left pane
             23 => bg_menu(h, None), // the folder menu: a long list leaves no empty spot to right-click (#320)
             21 => { if let Some(p) = ui::crumb_path(lp as usize) { load(h, p); } } // a part of the path in the address pill

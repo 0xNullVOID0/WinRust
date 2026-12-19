@@ -1441,7 +1441,6 @@ pub fn nav_init(h: HWND) {
 
 /// Not a folder: the left-pane row that opens the "Map network drive" dialog.
 pub const MAPDRIVE: &str = "::mapdrive";
-pub fn nav_wnd() -> HWND { NAVWND.get() as HWND }
 
 pub fn nav_path(i: usize) -> Option<PathBuf> {
     NAV.with_borrow(|n| n.get(i).map(|x| x.path.clone()).filter(|p| !p.as_os_str().is_empty()))

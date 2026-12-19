@@ -3,23 +3,47 @@
 
 use super::*;
 
-/// Opens `\\server\share`, asking for a login when needed. Blocks while the server answers.
-pub(super) fn net_connect(h: HWND, unc: &std::path::Path) -> bool {
+/// `\\server\share` of a UNC path (no `\\?\` or `\\.\` forms): the part Windows connects to.
+pub(super) fn unc_share(p: &Path) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    match p.components().next()? {
+        Component::Prefix(pf) => match pf.kind() {
+            Prefix::UNC(server, share) => {
+                let share = share.to_string_lossy();
+                let share = share.trim_end_matches('\\');
+                if share.is_empty() { None } else { Some(PathBuf::from(format!(r"\\{}\{}", server.to_string_lossy(), share))) }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Opens the share of `unc` (`\\server\share`), asking for a login when needed. Blocks while the server answers and
+/// the login box is open: call it on a thread of its own. True when `unc` is a folder afterwards.
+pub(super) fn net_connect(h: HWND, unc: &Path) -> bool {
     use windows_sys::Win32::NetworkManagement::WNet::{CONNECT_INTERACTIVE, CONNECT_TEMPORARY, NETRESOURCEW, RESOURCETYPE_DISK, WNetAddConnection3W};
-    let mut name = w(&unc.to_string_lossy());
+    let Some(share) = unc_share(unc) else { return false };
+    let mut name = w(&share.to_string_lossy());
     let mut rn: NETRESOURCEW = unsafe { std::mem::zeroed() };
     rn.dwType = RESOURCETYPE_DISK;
     rn.lpRemoteName = name.as_mut_ptr();
-    unsafe { WNetAddConnection3W(h as _, &rn, ptr::null(), ptr::null(), CONNECT_INTERACTIVE | CONNECT_TEMPORARY) == 0 }
+    // deviceless connection (no drive letter): the folder opens by its UNC path
+    unsafe { WNetAddConnection3W(h as _, &rn, ptr::null(), ptr::null(), CONNECT_INTERACTIVE | CONNECT_TEMPORARY); }
+    unc.is_dir()
 }
 
-/// The system "Map network drive" dialog; the left pane lists the new drive afterwards.
-pub(super) fn map_drive_dialog(h: HWND) {
-    use windows_sys::Win32::NetworkManagement::WNet::{CONNECTDLGSTRUCTW, WNetConnectionDialog1W};
-    let mut d: CONNECTDLGSTRUCTW = unsafe { std::mem::zeroed() };
-    d.cbStructure = std::mem::size_of::<CONNECTDLGSTRUCTW>() as u32;
-    d.hwndOwner = h as _;
-    if unsafe { WNetConnectionDialog1W(&mut d) } == 0 { ui::nav_init(ui::nav_wnd()); ui::nav_dirty(); }
+/// The system "Map network drive" dialog, owned by `h`. Blocks until it is closed: call it on a thread of its own.
+/// The dialog is the shell's wizard, so this thread needs COM; true when a drive was connected.
+pub(super) fn map_drive_dialog(h: HWND) -> bool {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows_sys::Win32::NetworkManagement::WNet::{RESOURCETYPE_DISK, WNetConnectionDialog};
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let ok = WNetConnectionDialog(h as _, RESOURCETYPE_DISK) == 0;
+        if com { CoUninitialize(); }
+        ok
+    }
 }
 
 /// Asks the rust-search service of drive `d` (see plugins/rust-search): terms in, one path per line out.
@@ -237,4 +261,21 @@ fn folder_sizes_yield_between_batches_and_drop_cancelled_totals() {
     assert_eq!(total, Some(5));
     assert_eq!(remaining, 31);
     assert_eq!(cancelled, None);
+}
+
+#[cfg(test)]
+mod unc_tests {
+    use super::unc_share;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn the_share_to_connect_to_is_the_server_and_share_of_a_unc_path() {
+        let share = |s: &str| unc_share(Path::new(s));
+        assert_eq!(share(r"\\nas\media"), Some(PathBuf::from(r"\\nas\media")));
+        assert_eq!(share(r"\\nas\media\films\2020"), Some(PathBuf::from(r"\\nas\media")), "a folder inside: the share is what is connected");
+        assert_eq!(share(r"\\NAS\Media\"), Some(PathBuf::from(r"\\NAS\Media")));
+        for other in [r"C:\Users", r"D:", r"\\?\C:\Users", r"\\.\COM1", r"\\nas", "", "media", r"/nas/media"] {
+            assert_eq!(share(other), None, "{other}");
+        }
+    }
 }
