@@ -68,6 +68,7 @@ pub(crate) enum Btn {
     Output,
     Shot,
     Timer,
+    Date, // the date under the clock: opens the month
 }
 
 /// A change the island shows for a moment: an icon with a level (0..100) or, when the level is -1, a line of text.
@@ -123,6 +124,9 @@ thread_local! {
         last_poll: 0, last_watch: 0, last_top: 0, burst: 0, timer_end: 0, vol: None, out: String::new(), ac: None, bright: None,
         no_lcd: false, last_bright: 0,
     }) };
+}
+thread_local! {
+    static DATE_W: Cell<i32> = const { Cell::new(0) }; // how wide the open island last drew its date line, window px (0: not drawn)
 }
 static POLLING: AtomicBool = AtomicBool::new(false);
 static HWND_ISL: AtomicIsize = AtomicIsize::new(0); // for the media events' threads and the keyboard hook
@@ -238,9 +242,14 @@ unsafe fn edge_y() -> i32 {
 
 /// The open island's buttons, in window px. With a player: its position line and previous, play / pause, next at the
 /// left of the bottom row. Always: mute, the next sound output, a screenshot and the timer (wider while it runs: it
-/// shows the time left) at the right, in the bottom row with a player and beside the clock without one.
-pub(crate) fn buttons(w: i32, h: i32, has_media: bool, timer: bool) -> Vec<(RECT, Btn)> {
-    let mut v = Vec::with_capacity(8);
+/// shows the time left) at the right, in the bottom row with a player and beside the clock without one. Without a player
+/// the date line under the clock (`date_w` px wide, 0 when it is not drawn) opens the month; it stops short of the battery.
+pub(crate) fn buttons(w: i32, h: i32, has_media: bool, timer: bool, date_w: i32) -> Vec<(RECT, Btn)> {
+    let mut v = Vec::with_capacity(9);
+    if !has_media && date_w > 0 {
+        let cy = h - sc(19);
+        v.push((RECT { left: sc(9), top: cy - sc(12), right: (sc(25) + date_w).min(w - sc(104)), bottom: cy + sc(12) }, Btn::Date));
+    }
     let cy = h - sc(if has_media { 22 } else { 57 });
     let sq = |x: i32, d: i32| RECT { left: x, top: cy - d / 2, right: x + d, bottom: cy - d / 2 + d };
     if has_media {
@@ -257,6 +266,11 @@ pub(crate) fn buttons(w: i32, h: i32, has_media: bool, timer: bool) -> Vec<(RECT
         v.push((sq(x, sc(26)), b));
     }
     v
+}
+
+/// How far below the island's top the month from its date starts, logical px: clear of the clock pill at rest.
+fn month_gap() -> i32 {
+    (COMPACT.1 + if notch() { NOTCH_EXTRA } else { 0.0 }) as i32 + 10
 }
 
 /// The open island is tall enough for its buttons (they appear once it has grown).
@@ -636,7 +650,7 @@ unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>) {
     if lh > (COMPACT.1 + EXPANDED_IDLE.1) / 2.0 {
         // open
         let y = |v: i32| top_pad + sc(v);
-        let btns = buttons(w, h, m.is_some(), timer);
+        let btns = buttons(w, h, m.is_some(), timer, DATE_W.get());
         let muted = VOL.get().1;
         // what the button under the pointer does, in the place of the second line
         let label: Option<String> = match hot {
@@ -667,7 +681,7 @@ unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>) {
             }
             None => {
                 // nothing playing: a big clock beside the buttons
-                let end = btns.iter().map(|(r, _)| r.left).min().unwrap_or(w) - sc(6);
+                let end = btns.iter().filter(|(_, b)| *b != Btn::Date).map(|(r, _)| r.left).min().unwrap_or(w) - sc(6);
                 SelectObject(dc, fonts.big);
                 text(dc, &time, RECT { left: sc(16), top: y(8), right: end, bottom: y(42) }, white, DT_LEFT);
                 // under them: the date and today's next reminder, the battery at the right
@@ -681,7 +695,14 @@ unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>) {
                             Some(r) => format!("{}   {r}", long_date()),
                             None => long_date(),
                         };
-                        text(dc, &line2, RECT { left: sc(17), top: cy - sc(10), right: w - sc(if pct >= 0 { 92 } else { 16 }), bottom: cy + sc(10) }, dim, DT_LEFT);
+                        let right = w - sc(if pct >= 0 { 92 } else { 16 });
+                        DATE_W.set(text_size(dc, fonts.small, &line2).0.min(right - sc(17)));
+                        // the date opens the month: under the pointer it lights up like a button
+                        let date_hot = hot == Some(Btn::Date);
+                        if let Some((r, _)) = btns.iter().find(|(_, b)| *b == Btn::Date).filter(|_| date_hot && has_controls(h)) {
+                            round_fill(dc, *r, wash(0.16), (r.bottom - r.top) as f32);
+                        }
+                        text(dc, &line2, RECT { left: sc(17), top: cy - sc(10), right, bottom: cy + sc(10) }, if date_hot { white } else { dim }, DT_LEFT);
                         if pct >= 0 {
                             let bat_c = if ac { rgb(48, 209, 88) } else if pct <= 15 { rgb(255, 69, 58) } else { dim };
                             battery(dc, RECT { left: w - sc(100), top: cy - sc(10), right: w - sc(16), bottom: cy + sc(10) }, pct, ac, bat_c, dim, &fonts);
@@ -696,6 +717,7 @@ unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>) {
                 let is_hot = hot == Some(*b);
                 SelectObject(dc, fonts.glyph);
                 match b {
+                    Btn::Date => {} // drawn with the date line above
                     Btn::Seek => {
                         let Some(m) = m.filter(|m| m.len > 0) else { continue };
                         let (cy, th) = ((r.top + r.bottom) / 2, sc(if is_hot { 5 } else { 3 }).max(2));
@@ -947,7 +969,7 @@ unsafe fn button_at(x: i32, y: i32) -> Option<(RECT, Btn)> {
     if !has_controls(hh) {
         return None;
     }
-    buttons(w, hh, media().is_some(), timer).into_iter().find(|(r, _)| hit(r, x, y))
+    buttons(w, hh, media().is_some(), timer, DATE_W.get()).into_iter().find(|(r, _)| hit(r, x, y))
 }
 
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1107,6 +1129,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     let t = now();
                     s.timer_end = if s.timer_end == 0 { t + 300_000 } else { (s.timer_end + 300_000).min(t + 7_200_000) };
                 }),
+                Some((_, Btn::Date)) => {
+                    // the island folds away, and the month opens under where it rests (the line or the clock pill)
+                    ST.with_borrow_mut(|s| {
+                        (s.hover, s.pinned, s.block) = (false, false, true);
+                        s.hud = None;
+                    });
+                    let mut r: RECT = zeroed();
+                    GetWindowRect(h, &mut r);
+                    crate::fly::toggle_month((r.left + r.right) / 2, top_y() + sc(month_gap()));
+                }
                 None => ST.with_borrow_mut(|s| s.pinned = !s.pinned),
             }
             ST.with_borrow_mut(|s| (s.dirty, s.moved) = (true, now())); // a click is the pointer at work, like a move
@@ -1202,10 +1234,11 @@ mod tests {
     #[test]
     fn buttons_sit_inside_the_open_island_and_apart() {
         for (size, has_media) in [(EXPANDED, true), (EXPANDED_IDLE, false)] {
-            for timer in [false, true] {
+            for (timer, date_w) in [(false, 0), (true, 0), (false, sc(140)), (true, sc(400))] {
                 let (w, h) = (sc(size.0 as i32), sc(size.1 as i32));
-                let b = buttons(w, h, has_media, timer);
-                assert_eq!(b.len(), if has_media { 8 } else { 4 });
+                let b = buttons(w, h, has_media, timer, date_w);
+                // the date is a button only without a player, and only once it has been drawn
+                assert_eq!(b.len(), if has_media { 8 } else if date_w > 0 { 5 } else { 4 });
                 assert!(b.iter().all(|(r, _)| r.left >= 0 && r.right <= w && r.top >= 0 && r.bottom <= h && r.left < r.right));
                 for (i, (a, _)) in b.iter().enumerate() {
                     for (c, _) in &b[i + 1..] {

@@ -159,13 +159,14 @@ pub(super) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_small: HFONT, f_
     let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
         let (y, m) = CAL.get();
         SelectObject(dc, f_title);
-        text(dc, &month_title(y, m), r(16, 10, w - 100, 42), pal().text, DT_LEFT);
+        // the month is laid out for CAL_W and zoomed by rm()/mz(): larger in the island's month alone
+        text(dc, &month_title(y, m), rm(16, 10, CAL_W - 100, 42), pal().text, DT_LEFT);
         SelectObject(dc, f_glyph);
-        text(dc, "\u{E70E}", r(w - 84, 10, w - 52, 42), pal().text, DT_CENTER);
-        text(dc, "\u{E70D}", r(w - 48, 10, w - 16, 42), pal().text, DT_CENTER);
+        text(dc, "\u{E70E}", rm(CAL_W - 84, 10, CAL_W - 52, 42), pal().text, DT_CENTER);
+        text(dc, "\u{E70D}", rm(CAL_W - 48, 10, CAL_W - 16, 42), pal().text, DT_CENTER);
         SelectObject(dc, f_small);
         for (i, d) in weekday_initials().iter().enumerate() {
-            text(dc, d, r(18 + 42 * i as i32, 54, 60 + 42 * i as i32, 78), pal().dim, DT_CENTER);
+            text(dc, d, rm(18 + 42 * i as i32, 54, 60 + 42 * i as i32, 78), pal().dim, DT_CENTER);
         }
         let (first, dim) = cal_grid(y, m);
         let n = crate::rem::now();
@@ -173,20 +174,25 @@ pub(super) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_small: HFONT, f_
         SelectObject(dc, f_txt);
         for d in 1..=dim {
             let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
-            let cell = r(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row);
+            let cell = rm(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row);
             let today = (n.0, n.1, n.2) == (y, m, d);
+            let round = sc(mz(18));
             if today {
-                fill(dc, cell, pal().accent, sc(18));
+                fill(dc, cell, pal().accent, round);
             } else if picked == (y, m, d) {
-                fill(dc, cell, mix(pal().bg, pal().text, 0.14), sc(18)); // the day the reminders below are for
+                fill(dc, cell, mix(pal().bg, pal().text, 0.14), round); // the day the reminders below are for
             } else {
-                g(Act::CalDay(d), cell, pal().bg, mix(pal().bg, pal().text, 0.07), sc(18));
+                g(Act::CalDay(d), cell, pal().bg, mix(pal().bg, pal().text, 0.07), round);
             }
             text(dc, &d.to_string(), cell, if today { pal().bg } else { pal().text }, DT_CENTER);
             if !crate::rem::on_day((y, m, d)).is_empty() {
-                let (cx, by) = ((cell.left + cell.right) / 2, cell.bottom - sc(7)); // a dot: something is set for this day
-                fill(dc, RECT { left: cx - sc(2), top: by, right: cx + sc(2), bottom: by + sc(4) }, if today { pal().bg } else { pal().accent }, sc(4));
+                let (cx, by) = ((cell.left + cell.right) / 2, cell.bottom - sc(mz(7))); // a dot: something is set for this day
+                let dot = sc(mz(2));
+                fill(dc, RECT { left: cx - dot, top: by, right: cx + dot, bottom: by + 2 * dot }, if today { pal().bg } else { pal().accent }, 2 * dot);
             }
+        }
+        if CAL_MINI.get() {
+            return; // the month alone, from the island's date
         }
         // reminders for the picked day
         fill(dc, r(16, CAL_H - 2, w - 16, CAL_H - 1), pal().line, 0);

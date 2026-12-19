@@ -191,6 +191,7 @@ thread_local! {
     static OVER: Cell<Option<Act>> = const { Cell::new(None) };
     static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider
     static MENU_X: Cell<i32> = const { Cell::new(0) };
+    static CAL_MINI: Cell<bool> = const { Cell::new(false) }; // the calendar shows the month alone (opened from the island's date)
     static CONFIRM: Cell<i32> = const { Cell::new(-1) }; // 0..4 (the power index) while Start asks "really?", else -1
     static FIN: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // where the open flyout rests
     static FIN_TOP: Cell<bool> = const { Cell::new(false) }; // fixed top rather than fixed bottom on resize
@@ -358,6 +359,11 @@ pub fn is_open(k: Kind) -> bool {
     FLY.get() == Some(k)
 }
 
+/// The calendar is open as the month alone, the island's: the bar's clock does not light up for it.
+pub fn month_only() -> bool {
+    FLY.get() == Some(Kind::Cal) && CAL_MINI.get()
+}
+
 pub fn has_text_input() -> bool {
     matches!(FLY.get(), Some(Kind::Start)) || FLY.get() == Some(Kind::Wifi) && PASS.with_borrow(|pass| pass.is_some())
 }
@@ -387,7 +393,19 @@ struct NetworkSnapshot {
 
 // ---------- geometry ----------
 
+const CAL_W: i32 = 330; // the calendar panel, which the month's layout is made for
 const CAL_H: i32 = 340; // the month
+const MONTH_PCT: i32 = 115; // the island's month alone is a little larger than the bar's calendar
+
+/// A length of the month, logical px: larger in the island's month alone, as it is in the bar's calendar otherwise.
+fn mz(v: i32) -> i32 {
+    if CAL_MINI.get() { v * MONTH_PCT / 100 } else { v }
+}
+
+/// r() for the month's layout (made for CAL_W), zoomed by mz().
+fn rm(l: i32, t: i32, rr: i32, b: i32) -> RECT {
+    r(mz(l), mz(t), mz(rr), mz(b))
+}
 const REM_ROWS: usize = 3; // the reminders of the picked day that fit under the month
 const REM_H: i32 = 76 + 30 * REM_ROWS as i32 + 8; // the reminders: title, input, rows
 const NOTE_Y: i32 = CAL_H + REM_H; // the notifications start below the reminders
@@ -490,13 +508,16 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v
         }
         Kind::Cal => {
-            let mut v = vec![(r(w - 84, 10, w - 52, 42), Act::CalPrev), (r(w - 48, 10, w - 16, 42), Act::CalNext), (r(16, 10, w - 100, 42), Act::CalToday)];
+            let mut v = vec![(rm(CAL_W - 84, 10, CAL_W - 52, 42), Act::CalPrev), (rm(CAL_W - 48, 10, CAL_W - 16, 42), Act::CalNext), (rm(16, 10, CAL_W - 100, 42), Act::CalToday)];
             let (y, m) = CAL.get();
             let (first, dim) = cal_grid(y, m);
             v.extend((1..=dim).map(|d| {
                 let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
-                (r(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row), Act::CalDay(d))
+                (rm(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row), Act::CalDay(d))
             }));
+            if CAL_MINI.get() {
+                return v; // the month alone: no reminders, no notifications under it
+            }
             v.push((rem_add(w), Act::RemAdd));
             v.extend((0..crate::rem::on_day(pick_day()).len().min(REM_ROWS)).map(|i| (rem_del(w, i as i32), Act::RemDel(i))));
             if let Some(list) = crate::notif::LIST.lock().unwrap().as_ref().filter(|l| !l.is_empty()) {
@@ -771,7 +792,9 @@ unsafe fn anim_step(hw: HWND) {
 /// plain toggle then opened it again with its animation (#140): a panel of this kind closed that way just now stays closed.
 pub fn toggle_click(k: Kind) {
     let (dk, t) = DEACT.replace((None, 0));
-    if dk == Some(k) && unsafe { now_ms() }.saturating_sub(t) < 400 {
+    // the island's month closed by this click is not this button's panel: the bar's clock opens the whole calendar
+    let island_month = k == Kind::Cal && CAL_MINI.get();
+    if dk == Some(k) && !island_month && unsafe { now_ms() }.saturating_sub(t) < 400 {
         return;
     }
     toggle(k);
@@ -913,7 +936,33 @@ unsafe fn begin_state_reads(hw: HWND, k: Kind) {
 }
 
 pub fn toggle(k: Kind) {
+    if k == Kind::Cal && CAL_MINI.replace(false) && FLY.get() == Some(Kind::Cal) {
+        close(); // the island's month is open: the bar's clock asks for the whole calendar instead
+    }
     open_panel(k, None);
+}
+
+/// The calendar as the month alone (no reminders, no notifications), centred under screen x `cx` with its top at screen
+/// y `top`: a click on the island's date opens it, and a second one closes it.
+pub(crate) fn toggle_month(cx: i32, top: i32) {
+    if month_only() && unsafe { IsWindow(FH.get()) } != 0 {
+        return close();
+    }
+    if is_open(Kind::Cal) {
+        close(); // the whole calendar, from the bar's clock: the month takes its place
+    }
+    CAL_MINI.set(true);
+    open_panel(Kind::Cal, None);
+    if !is_open(Kind::Cal) {
+        CAL_MINI.set(false);
+        return;
+    }
+    let w = sc(size(Kind::Cal).0);
+    let x = (cx - w / 2).min(unsafe { GetSystemMetrics(SM_CXSCREEN) } - w - sc(8)).max(sc(8));
+    FIN.set((x, top));
+    FIN_TOP.set(true);
+    let rise = if crate::mac() { 0 } else { sc(14) };
+    unsafe { SetWindowPos(FH.get(), null_mut(), x, top + rise, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
 }
 
 /// A standalone preview has no sign-in scan. Prepare the hidden flyout in
@@ -2270,8 +2319,8 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             let c = wp as u32;
             if c == 27 {
                 return 0; // handled in WM_KEYDOWN(VK_ESCAPE)
-            } else if k == Kind::Cal {
-                // typing in the calendar goes to the reminder field
+            } else if k == Kind::Cal && !CAL_MINI.get() {
+                // typing in the calendar goes to the reminder field (the month alone has none)
                 REM_PAST.set(false);
                 match c {
                     13 => rem_commit(),
