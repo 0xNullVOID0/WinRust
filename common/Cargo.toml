@@ -13,6 +13,7 @@ windows = { version = "0.62", optional = true, features = ["Win32_Devices_Functi
 
 [features]
 audio = ["dep:windows", "dep:windows-core"]
+radios = ["dep:windows", "dep:windows-core", "windows/Devices_Radios", "windows/Foundation_Collections"]
 
 [lib]
 doctest = false # there are none, and not every toolchain ships rustdoc

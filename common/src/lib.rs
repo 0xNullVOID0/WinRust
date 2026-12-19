@@ -28,6 +28,8 @@ pub mod mods;
 pub mod place;
 pub mod power;
 pub mod proc;
+#[cfg(feature = "radios")]
+pub mod radios;
 pub mod reg;
 pub mod content;
 pub mod extract;
