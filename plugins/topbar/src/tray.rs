@@ -328,8 +328,15 @@ fn icon_query(d: &[u8]) -> Option<(u32, isize, u32, [u8; 16])> {
     (d.len() >= 40).then(|| (u(4), u(16) as i32 as isize, u(20), d[24..40].try_into().unwrap()))
 }
 
+pub(super) fn tray_px() -> i32 {
+    match crate::opt(Opt::TrayIconPx) {
+        0 => 16,
+        v => v.clamp(16, 22) as i32, // the slot is 24 wide
+    }
+}
+
 pub(super) fn main_icon_bounds(client: RECT, along: i32) -> RECT {
-    let size = icon_sc(16);
+    let size = icon_sc(tray_px());
     let offset = (sc(24) - size) / 2;
     let (left, top) = if vert() {
         (client.right / 2 - size / 2, along + offset)
@@ -340,7 +347,7 @@ pub(super) fn main_icon_bounds(client: RECT, along: i32) -> RECT {
 }
 
 pub(super) fn overflow_icon_bounds(slot: usize, cols: usize) -> RECT {
-    let size = sc(16);
+    let size = sc(tray_px());
     let left = sc(8) + (slot % cols) as i32 * sc(FCELL) + sc(19) - size / 2;
     let top = sc(8) + (slot / cols) as i32 * sc(FCELL) + sc(18) - size / 2;
     RECT { left, top, right: left + size, bottom: top + size }

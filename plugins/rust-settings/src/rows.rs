@@ -435,6 +435,7 @@ pub(super) fn pages() -> Vec<Page> {
                     head("WinRust"),
                     Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本", es: "Versión", tr: "Versiyon", tw: "版本").into(), winrust_version()),
                     Row::Switch(t!("Автообновление", "Auto-update", ja: "自動更新", pt: "Atualização automática", zh: "自动更新").into(), winrust_autoupdate_on, Op::WinRustAutoUpdate),
+                    Row::Item(t!("Проверить обновления WinRust", "Check for WinRust updates", ja: "WinRust の更新を確認", pt: "Procurar atualizações do WinRust", zh: "检查 WinRust 更新", es: "Buscar actualizaciones de WinRust", de: "Nach WinRust-Updates suchen", fr: "Rechercher des mises à jour de WinRust", tr: "WinRust güncellemelerini denetle", tw: "檢查 WinRust 更新", ko: "WinRust 업데이트 확인").into(), t!("нужны права администратора", "needs administrator rights", ja: "管理者権限が必要です", pt: "requer direitos de administrador", zh: "需要管理员权限", es: "necesita permisos de administrador", de: "erfordert Administratorrechte", fr: "droits d’administrateur requis", tr: "yönetici izni gerekiyor", tw: "需要系統管理員權限").into(), Cmd::WinRustUpdate),
                 ]);
                 rows
             },
@@ -472,6 +473,11 @@ pub(super) fn winrust_autoupdate_on() -> Option<bool> {
 }
 
 pub(super) fn set_winrust_autoupdate(on: bool) {
+    run_winrust(if on { "autoupdate on" } else { "autoupdate off" });
+}
+
+/// The installed WinRust.exe with `args`, elevated.
+pub(super) fn run_winrust(args: &'static str) {
     let exe = winrust_home().join("WinRust.exe");
     if !exe.is_file() {
         return;
@@ -483,7 +489,7 @@ pub(super) fn set_winrust_autoupdate(on: bool) {
         };
         let verb = wide("runas");
         let file = wide(&exe.to_string_lossy());
-        let args = wide(if on { "autoupdate on" } else { "autoupdate off" });
+        let args = wide(args);
         let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
         sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
         sei.fMask = SEE_MASK_NOCLOSEPROCESS;

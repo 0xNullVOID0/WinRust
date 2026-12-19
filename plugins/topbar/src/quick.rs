@@ -316,7 +316,7 @@ pub fn night_light_blob(d: &[u8], on: bool) -> Option<Vec<u8>> {
 fn own_filter() -> Option<std::path::PathBuf> {
     // looked for once: the tile's arrow asks on every pointer move over the panel
     static EXE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
-    let exe = EXE.get_or_init(|| Some(std::path::PathBuf::from(std::env::var_os("ProgramFiles")?).join(r"rust-settings\rust-settings.exe")).filter(|p| p.is_file()));
+    let exe = EXE.get_or_init(crate::winrust_settings);
     exe.clone().filter(|_| !super::EXPLORER_UP.load(std::sync::atomic::Ordering::Relaxed))
 }
 

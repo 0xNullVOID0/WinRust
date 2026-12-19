@@ -147,6 +147,8 @@ enum Cmd {
     Vpn(ext::Vpn),
     CleanTemp,
     EmptyBin,
+    /// Check for a newer WinRust and install it now.
+    WinRustUpdate,
     /// The uninstall command and the program's icon (file, index).
     Uninstall(String, Option<(String, i32)>),
     BtPair(String),

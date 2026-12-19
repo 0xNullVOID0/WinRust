@@ -32,7 +32,7 @@ pub(super) unsafe extern "system" fn snap_proc(_: windows_sys::Win32::UI::Access
         }
         return;
     }
-    if GetWindowLongW(w, GWL_STYLE) as u32 & WS_THICKFRAME == 0 {
+    if crate::opt(Opt::NoDragSnap) != 0 || GetWindowLongW(w, GWL_STYLE) as u32 & WS_THICKFRAME == 0 {
         return;
     }
     let mut pt: POINT = zeroed();
@@ -76,7 +76,7 @@ pub(super) unsafe fn edge_snap(w: HWND) -> bool {
     GetCursorPos(&mut pt);
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
-    GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi) != 0
+    crate::opt(Opt::NoDragSnap) == 0 && GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi) != 0
         && GetWindowLongW(w, GWL_STYLE) as u32 & WS_THICKFRAME != 0
         && (pt.y <= mi.rcMonitor.top + 1 || pt.x <= mi.rcMonitor.left + 1 || pt.x >= mi.rcMonitor.right - 2)
 }

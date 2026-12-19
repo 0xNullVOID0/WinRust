@@ -354,7 +354,8 @@ pub(crate) unsafe fn show_preview_pinned(btn: i32, cx: i32) -> bool {
 }
 
 unsafe fn show_preview_inner(btn: i32, cx: i32, pinned: bool) -> bool {
-    let wins: Vec<HWND> = BTNS.with_borrow(|b| b.get(btn as usize).map(|b| b.wins.clone()).unwrap_or_default()).into_iter().filter(|&w| IsWindow(w) != 0).collect();
+    let mut wins: Vec<HWND> = BTNS.with_borrow(|b| b.get(btn as usize).map(|b| b.wins.clone()).unwrap_or_default()).into_iter().filter(|&w| IsWindow(w) != 0).collect();
+    crate::buttons::in_seen_order(&mut wins);
     let pv = PVWND.get();
     if wins.is_empty() || pv.is_null() || btn <= 0 {
         return false;

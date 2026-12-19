@@ -68,8 +68,9 @@ fn sweep() {
 }
 
 /// `autoupdate`: one check. Each file is on its own: a failed download leaves the others updated and itself as it was.
-pub(crate) fn autoupdate() -> Result<String, String> {
-    if !autoupdate_enabled() {
+/// `now`: a person asked, so the switch that turns the daily check off does not apply.
+pub(crate) fn autoupdate(now: bool) -> Result<String, String> {
+    if !now && !autoupdate_enabled() {
         return Ok(t!("автообновление отключено", "autoupdate: disabled", ja: "自動更新: 無効", pt: "autoupdate: desativado", zh: "自动更新：已禁用").into());
     }
     sweep();

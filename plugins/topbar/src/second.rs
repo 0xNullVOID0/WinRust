@@ -416,7 +416,7 @@ fn tray_x(width: i32, n: usize, k: usize) -> i32 {
 }
 
 fn tray_icon_bounds(client: RECT, count: usize, slot: usize) -> RECT {
-    let size = sc(16);
+    let size = sc(crate::tray::tray_px());
     let left = tray_x(client.right, count, slot + 1) + (sc(TRAY_W) - size) / 2;
     let top = client.bottom / 2 - size / 2;
     RECT { left, top, right: left + size, bottom: top + size }

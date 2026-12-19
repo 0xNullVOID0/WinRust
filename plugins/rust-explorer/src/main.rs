@@ -2456,7 +2456,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             // offers to shut down; DefWindowProcW would destroy the desktop, wallpaper and icons included (#189)
             WM_CLOSE if desk() => { power::ask(); 0 }
             WM_CLOSE if defer_move_close() => 0,
-            WM_DESTROY => { GEN.fetch_add(1, Relaxed); if !desk() { save_place(h); } windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(h); shellwin::revoke(); PostQuitMessage(0); 0 }
+            WM_DESTROY => { GEN.fetch_add(1, Relaxed); if !desk() && GetWindowLongW(h, GWL_STYLE) as u32 & WS_OVERLAPPEDWINDOW != 0 { save_place(h); } windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(h); shellwin::revoke(); PostQuitMessage(0); 0 }
             _ => DefWindowProcW(h, m, wp, lp),
         }
     }
@@ -2486,6 +2486,30 @@ fn focus_is_text_input(root: HWND) -> bool {
         cls == "edit" || cls.starts_with("richedit") || cls == "scintilla"
     }
 }
+
+/// The window over its whole monitor without caption and border; again = back where it was.
+unsafe fn toggle_fullscreen(h: HWND) { unsafe {
+    thread_local! { static WAS: std::cell::Cell<Option<WINDOWPLACEMENT>> = const { std::cell::Cell::new(None) }; }
+    let style = GetWindowLongW(h, GWL_STYLE) as u32;
+    if style & WS_OVERLAPPEDWINDOW != 0 {
+        let mut place: WINDOWPLACEMENT = std::mem::zeroed();
+        place.length = size_of::<WINDOWPLACEMENT>() as u32;
+        let mut mi: windows_sys::Win32::Graphics::Gdi::MONITORINFO = std::mem::zeroed();
+        mi.cbSize = size_of_val(&mi) as u32;
+        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+        if GetWindowPlacement(h, &mut place) == 0 || GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
+            return;
+        }
+        WAS.set(Some(place));
+        SetWindowLongW(h, GWL_STYLE, (style & !WS_OVERLAPPEDWINDOW) as i32);
+        let r = mi.rcMonitor;
+        SetWindowPos(h, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    } else if let Some(place) = WAS.take() {
+        SetWindowLongW(h, GWL_STYLE, (style | WS_OVERLAPPEDWINDOW) as i32);
+        SetWindowPlacement(h, &place);
+        SetWindowPos(h, ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+}}
 
 fn main() {
     if env::args().nth(1).as_deref() == Some("--settings") {
@@ -2589,6 +2613,13 @@ fn main() {
                 && [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].into_iter().all(|vk| GetKeyState(vk as i32) >= 0)
             {
                 if msg.lParam & (1 << 30) == 0 { tab_close(browser); } // only the first key-down, never auto-repeat
+                continue;
+            }
+            // F11: the whole screen and back, as in Explorer (#779)
+            if msg.message == WM_KEYDOWN && msg.wParam == 0x7A /* VK_F11 */ && msg.lParam & (1 << 30) == 0
+                && !browser.is_null() && GetAncestor(msg.hwnd, GA_ROOT) == browser
+            {
+                toggle_fullscreen(browser);
                 continue;
             }
             // Ctrl+wheel over the icons: bigger or smaller, as in Explorer (the list itself would only scroll)

@@ -100,17 +100,24 @@ pub(super) unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, 
 /// The buttons that share the row with Start and the apps, without the hidden ones (#277).
 pub(super) fn lead_keys() -> &'static [i32] {
     if mac_dock() {
-        return &[];
+        return &[]; // shortcut: no Recycle Bin button in the Oxid dock either, it needs a tile of its own there
     }
-    if opt(Opt::SearchPill) != 0 && opt(Opt::NoSearch) == 0 && !vert() {
-        // the wide search field takes four slots (#228)
-        return if opt(Opt::NoTaskView) == 0 { &[SEARCH, SEARCH, SEARCH, SEARCH, TASKVIEW] } else { &[SEARCH; 4] };
-    }
-    match (opt(Opt::NoSearch) == 0, opt(Opt::NoTaskView) == 0) {
-        (true, true) => &[SEARCH, TASKVIEW],
-        (true, false) => &[SEARCH],
-        (false, true) => &[TASKVIEW],
-        (false, false) => &[],
+    // the wide search field takes four slots (#228)
+    let search = match opt(Opt::NoSearch) {
+        0 if opt(Opt::SearchPill) != 0 && !vert() => 4,
+        0 => 1,
+        _ => 0,
+    };
+    lead_row(search, opt(Opt::NoTaskView) == 0, opt(Opt::RecycleBin) != 0)
+}
+
+fn lead_row(search: usize, taskview: bool, trash: bool) -> &'static [i32] {
+    const ALL: [i32; 6] = [SEARCH, SEARCH, SEARCH, SEARCH, TASKVIEW, TRASH];
+    match (taskview, trash) {
+        (true, true) => &ALL[4 - search..],
+        (true, false) => &ALL[4 - search..5],
+        (false, false) => &ALL[..search],
+        (false, true) => [&[TRASH][..], &[SEARCH, TRASH], &[], &[], &[SEARCH, SEARCH, SEARCH, SEARCH, TRASH]][search],
     }
 }
 
@@ -121,6 +128,7 @@ pub(super) unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, c
         (GEAR, (opt(Opt::NoGear) == 0).then_some(l.gear_x), sc(GEAR_X.1), "\u{E713}"),
         (SEARCH, l.lead_pos(SEARCH), l.bw, "\u{E721}"),
         (TASKVIEW, l.lead_pos(TASKVIEW), l.bw, "\u{E7C4}"),
+        (TRASH, l.lead_pos(TRASH), l.bw, "\u{E74D}"),
     ];
     for (k, at, len, glyph) in all {
         let Some(at) = at else { continue };
