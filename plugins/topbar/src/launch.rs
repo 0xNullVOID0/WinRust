@@ -70,7 +70,7 @@ pub(super) unsafe fn start_menu(cx: i32) {
         let quiet = |c: &mut Command| { let _ = c.creation_flags(NO_WINDOW).spawn(); };
         match to {
             "!term" => {
-                let wt = std::env::var_os("LOCALAPPDATA").map(|b| PathBuf::from(b).join(r"Microsoft\WindowsApps\wt.exe")).filter(|p| p.is_file());
+                let wt = std::env::var_os("LOCALAPPDATA").map(|b| PathBuf::from(b).join(r"Microsoft\WindowsApps\wt.exe")).filter(|p| std::fs::symlink_metadata(p).is_ok()); // an app alias: is_file() cannot follow it
                 open(&wide(if wt.is_some() { "wt.exe" } else { "powershell.exe" }));
             }
             "!run" => run_box(),
