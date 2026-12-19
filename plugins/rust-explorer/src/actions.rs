@@ -126,6 +126,18 @@ pub(super) fn finish_move(h: HWND) {
     else if cur_dir() == job.dest { reload(h); }
 }
 
+/// Pastes that arrived while a job was running: one job at a time (see `paste`).
+struct Queued { paths: Vec<PathBuf>, dir: PathBuf, cut: bool }
+
+thread_local! {
+    static QUEUED: RefCell<Vec<Queued>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Our own copier can take `paths` into `dir` directly: no name clash other than the items themselves, and writable.
+fn direct_copy(paths: &[PathBuf], dir: &PathBuf, cut: bool) -> bool {
+    !(cut && paths.iter().all(|p| jobs::same_volume(p, dir))) && jobs::can_fast_copy(paths, dir) && !jobs::clashes(paths, dir) && jobs::writable(dir)
+}
+
 /// Pastes what is on the system clipboard (files copied or cut here or in any other file manager).
 /// Copies and moves to another drive run in our own copier (jobs.rs: parallel on SSDs, unbuffered for big files); moves on the
 /// same drive (rename or merge), shell items, and folders that need elevation go through the shell.
@@ -151,13 +163,31 @@ pub(super) fn paste(h: HWND, dir: &PathBuf) {
     // a name taken by another file in `dir` goes to the shell, which asks what to do with it; our copier would only rename (#433).
     // A copy into the folder the file is already in is not a clash: our copier makes "name (2)" instead of the shell's
     // "source and destination names are the same" box.
-    let fast = !(cut && paths.iter().all(|p| jobs::same_volume(p, dir))) && jobs::can_fast_copy(&paths, dir) && !jobs::clashes(&paths, dir) && jobs::writable(dir);
+    let fast = direct_copy(&paths, dir, cut);
     if fast && !jobs::busy() {
         jobs::copy(h as isize, paths, dir.clone(), cut);
+    } else if fast {
+        // One job runs at a time: hold this paste until the running one finishes. Falling through to the shell would
+        // start a second copy of the same folder onto itself — "the destination folder is the same as the source folder".
+        QUEUED.with_borrow_mut(|q| q.push(Queued { paths, dir: dir.clone(), cut }));
     } else {
         shell_paste(h, cut, &paths, dir);
     }
     if cut { sh::clip_clear(); }
+}
+
+/// Starts pastes held while another job was running (see `paste`); called when a job finishes.
+pub(super) fn drain_queued(h: HWND) {
+    if jobs::busy() { return; }
+    while let Some(Queued { paths, dir, cut }) = QUEUED.with_borrow_mut(|q| (!q.is_empty()).then(|| q.remove(0))) {
+        // The disk may have changed while it waited (a name appeared, a source went away): judge it again as a fresh paste.
+        if direct_copy(&paths, &dir, cut) {
+            if jobs::copy(h as isize, paths, dir, cut) { return; }
+        } else {
+            shell_paste(h, cut, &paths, &dir);
+            if jobs::busy() { return; }
+        }
+    }
 }
 
 
