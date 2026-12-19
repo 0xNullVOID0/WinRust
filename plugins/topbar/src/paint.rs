@@ -94,10 +94,8 @@ pub(super) unsafe fn bolt(dc: HDC, r: RECT) {
     g::DeleteObject(brush);
 }
 
-pub(super) unsafe fn text(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {
-    SetTextColor(dc, c);
-    let w = wide(s);
-    DrawTextW(dc, w.as_ptr(), -1, &mut r, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+pub(super) unsafe fn text(dc: HDC, s: &str, r: RECT, c: u32, flags: u32) {
+    winrust_common::dwrite::draw_text(dc, s, r, c, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
 pub(super) unsafe fn icon_of(h: HWND) -> HICON {
@@ -511,6 +509,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
         background(bits, cr.right, h)
     };
+    let _pm = winrust_common::dwrite::premultiplied_scope(!style().glass() && alpha < 255);
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);

@@ -43,36 +43,32 @@ pub fn round(dc: HDC, r: &RECT, radius: i32, back: u32, border: Option<u32>) {
     }
 }
 
-pub fn text(dc: HDC, s: &str, mut r: RECT, colour: u32, f: &Font, format: u32) {
+pub fn text(dc: HDC, s: &str, r: RECT, colour: u32, f: &Font, format: u32) {
     unsafe {
         let old = SelectObject(dc, f.0);
         SetBkMode(dc, TRANSPARENT as i32);
-        SetTextColor(dc, colour);
-        DrawTextW(dc, w(s).as_ptr(), -1, &mut r, format | DT_NOPREFIX);
+        winrust_common::dwrite::draw_text(dc, s, r, colour, format | DT_NOPREFIX);
         SelectObject(dc, old);
     }
 }
 
 /// The height `s` takes when wrapped to `width`.
 pub fn height(dc: HDC, s: &str, width: i32, f: &Font, format: u32) -> i32 {
-    let mut r = RECT { left: 0, top: 0, right: width, bottom: 0 };
     unsafe {
         let old = SelectObject(dc, f.0);
-        DrawTextW(dc, w(s).as_ptr(), -1, &mut r, format | DT_CALCRECT | DT_NOPREFIX);
+        let (_, h) = winrust_common::dwrite::measure_text(dc, s, width, format | DT_NOPREFIX);
         SelectObject(dc, old);
+        h
     }
-    r.bottom
 }
 
 pub fn width(dc: HDC, s: &str, f: &Font) -> i32 {
-    let u: Vec<u16> = s.encode_utf16().collect();
-    let mut size = SIZE { cx: 0, cy: 0 };
     unsafe {
         let old = SelectObject(dc, f.0);
-        GetTextExtentPoint32W(dc, u.as_ptr(), u.len() as i32, &mut size);
+        let (w, _) = winrust_common::dwrite::measure_text(dc, s, 0, DT_SINGLELINE | DT_NOPREFIX);
         SelectObject(dc, old);
+        w
     }
-    size.cx
 }
 
 /// One icon-font glyph centred in `r`.

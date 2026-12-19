@@ -182,10 +182,7 @@ pub(super) fn sys_w() -> i32 {
 /// Width and height of `s` in the font `f` of `dc`.
 pub(super) unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
     SelectObject(dc, f);
-    let w = wide(s);
-    let mut sz: SIZE = zeroed();
-    GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32 - 1, &mut sz);
-    (sz.cx, sz.cy)
+    winrust_common::dwrite::measure_text(dc, s, 0, DT_SINGLELINE | DT_NOPREFIX)
 }
 
 /// The clock cell: the wider of the time and the date in the bar's own fonts (the ones it paints them with), with the

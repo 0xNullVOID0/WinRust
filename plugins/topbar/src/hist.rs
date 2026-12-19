@@ -749,10 +749,8 @@ unsafe fn paint(hw: HWND) {
             crate::text(dc, empty_t, rc(PAD_X, HEAD_H + 66, PANEL_W - PAD_X, HEAD_H + 92), p.text, DT_CENTER);
             SelectObject(dc, f_small);
             let empty_s = empty_hint(winrust_common::shortcuts::get(winrust_common::shortcuts::Action::BarSnip));
-            let mut sr = rc(PAD_X + 12, HEAD_H + 96, PANEL_W - PAD_X - 12, HEAD_H + 146);
-            SetTextColor(dc, p.dim);
-            let ws = crate::wide(&empty_s);
-            DrawTextW(dc, ws.as_ptr(), -1, &mut sr, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+            let sr = rc(PAD_X + 12, HEAD_H + 96, PANEL_W - PAD_X - 12, HEAD_H + 146);
+            winrust_common::dwrite::draw_text(dc, &empty_s, sr, p.dim, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
             return;
         }
 
@@ -783,10 +781,7 @@ unsafe fn paint(hw: HWND) {
             match &entry.content {
                 Content::Text(s) => {
                     SelectObject(dc, f_body);
-                    SetTextColor(dc, p.text);
-                    let mut tr = content_r;
-                    let wt = crate::wide(&preview_text(s));
-                    DrawTextW(dc, wt.as_ptr(), -1, &mut tr, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+                    winrust_common::dwrite::draw_text(dc, &preview_text(s), content_r, p.text, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
                 }
                 Content::Image { dib, w: iw, h: ih } => {
                     let img_area = RECT { bottom: content_r.bottom - crate::sc(16), ..content_r };

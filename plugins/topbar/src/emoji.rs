@@ -289,127 +289,21 @@ fn current_items() -> Vec<&'static str> {
     QUERY.with_borrow(|q| MRU.with_borrow(|mru| filter_items(SYM_MODE.get(), CAT.get(), q, mru)))
 }
 
-
-struct ColorRenderer {
-    rt: windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget,
-    brush: windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
-    fmt_grid: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
-    fmt_tab: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
-    px_grid: i32,
-}
-
-impl ColorRenderer {
-    unsafe fn new(px_grid: i32, px_tab: i32) -> Option<Self> {
-        use windows::core::w;
-        use windows::Win32::Graphics::Direct2D::Common::{
-            D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
-        };
-        use windows::Win32::Graphics::Direct2D::{
-            D2D1CreateFactory, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
-            D2D1_RENDER_TARGET_TYPE_DEFAULT, ID2D1Factory,
-        };
-        use windows::Win32::Graphics::DirectWrite::{
-            DWriteCreateFactory, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_REGULAR,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, IDWriteFactory,
-        };
-        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-
-        let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).ok()?;
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_IGNORE,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            ..Default::default()
-        };
-        let rt = factory.CreateDCRenderTarget(&props).ok()?;
-        let brush = rt
-            .CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)
-            .ok()?;
-        let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
-        let make_fmt = |px: i32| -> Option<windows::Win32::Graphics::DirectWrite::IDWriteTextFormat> {
-            let f = dw
-                .CreateTextFormat(
-                    w!("Segoe UI Emoji"),
-                    None,
-                    DWRITE_FONT_WEIGHT_REGULAR,
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    px as f32,
-                    w!(""),
-                )
-                .ok()?;
-            let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            Some(f)
-        };
-        Some(Self {
-            rt,
-            brush,
-            fmt_grid: make_fmt(px_grid)?,
-            fmt_tab: make_fmt(px_tab)?,
-            px_grid,
-        })
-    }
-}
-
-thread_local! {
-    static D2D: RefCell<Option<ColorRenderer>> = const { RefCell::new(None) };
-}
-
 unsafe fn draw_color_emojis(mem: HDC, rc: &RECT, draws: &[(&str, RECT, bool, u32)]) -> bool {
-    use windows::Win32::Foundation::RECT as WRECT;
-    use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
-    use windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
-    use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
-    use windows::Win32::Graphics::Gdi::HDC as WHDC;
-
-    if draws.is_empty() {
-        return true;
-    }
     let px_grid = sc(20);
     let px_tab = sc(14);
-    D2D.with_borrow_mut(|slot| {
-        if slot.as_ref().is_none_or(|c| c.px_grid != px_grid) {
-            *slot = ColorRenderer::new(px_grid, px_tab);
-        }
-        let Some(cr) = slot.as_ref() else { return false };
-        let wrc = WRECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.bottom };
-        if cr.rt.BindDC(WHDC(mem as _), &wrc).is_err() {
-            return false;
-        }
-        cr.rt.BeginDraw();
-        for &(ch, r, is_tab, col) in draws {
-            let color = D2D1_COLOR_F {
-                r: (col & 0xFF) as f32 / 255.0,
-                g: ((col >> 8) & 0xFF) as f32 / 255.0,
-                b: ((col >> 16) & 0xFF) as f32 / 255.0,
-                a: 1.0,
-            };
-            cr.brush.SetColor(&color);
-            let utf16: Vec<u16> = ch.encode_utf16().collect();
-            let fmt = if is_tab { &cr.fmt_tab } else { &cr.fmt_grid };
-            let dr = D2D_RECT_F {
-                left: r.left as f32,
-                top: r.top as f32,
-                right: r.right as f32,
-                bottom: r.bottom as f32,
-            };
-            cr.rt.DrawText(
-                &utf16,
-                fmt,
-                &dr,
-                &cr.brush,
-                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
-        }
-        cr.rt.EndDraw(None, None).is_ok()
-    })
+    let batch: Vec<(&str, RECT, i32, u32)> = draws
+        .iter()
+        .map(|&(ch, r, is_tab, col)| (ch, r, if is_tab { px_tab } else { px_grid }, col))
+        .collect();
+    winrust_common::dwrite::draw_text_batch(
+        mem,
+        *rc,
+        "Segoe UI Emoji",
+        400,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        &batch,
+    )
 }
 
 unsafe fn paint(hw: HWND) {

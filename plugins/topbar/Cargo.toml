@@ -5,7 +5,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-winrust-common = { path = "../../common", features = ["audio", "radios", "apps"] }
+winrust-common = { path = "../../common", features = ["audio", "radios", "apps", "dwrite"] }
 rust-glass = { path = "../../vendor/rust-glass" } # the macOS style's Liquid Glass (liquid.rs)
 image-webp = "0.2.5" # lossless WebP screenshots: GDI+ cannot write them
 pinyin = "0.11" # pinyin and initials search keys for Chinese app names

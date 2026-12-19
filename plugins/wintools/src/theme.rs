@@ -69,11 +69,10 @@ fn fill(dc: HDC, r: &RECT, colour: u32) {
     }
 }
 
-fn label(dc: HDC, s: &str, mut r: RECT, colour: u32, format: u32) {
+fn label(dc: HDC, s: &str, r: RECT, colour: u32, format: u32) {
     unsafe {
         SetBkMode(dc, TRANSPARENT as i32);
-        SetTextColor(dc, colour);
-        DrawTextW(dc, w(s).as_ptr(), -1, &mut r, format | DT_SINGLELINE | DT_VCENTER);
+        winrust_common::dwrite::draw_text(dc, s, r, colour, format | DT_SINGLELINE | DT_VCENTER);
     }
 }
 
@@ -209,17 +208,17 @@ fn draw_menu(d: &DRAWITEMSTRUCT) {
 
 fn measure_menu(h: HWND, m: &mut MEASUREITEMSTRUCT) {
     let text = MENU.with_borrow(|v| v.get(m.itemData).cloned()).unwrap_or_default();
-    let u: Vec<u16> = text.replace('\t', "    ").encode_utf16().collect();
-    let mut size = SIZE { cx: 0, cy: 0 };
-    unsafe {
+    let expanded = text.replace('\t', "    ");
+    let (cx, cy) = unsafe {
         let dc = GetDC(h);
         let old = SelectObject(dc, ui_font());
-        GetTextExtentPoint32W(dc, u.as_ptr(), u.len() as i32, &mut size);
+        let sz = winrust_common::dwrite::measure_text(dc, &expanded, 0, DT_SINGLELINE | DT_NOPREFIX);
         SelectObject(dc, old);
         ReleaseDC(h, dc);
-    }
-    m.itemWidth = (size.cx + px(16)) as u32;
-    m.itemHeight = if text.is_empty() { px(9) } else { size.cy + px(8) } as u32;
+        sz
+    };
+    m.itemWidth = (cx + px(16)) as u32;
+    m.itemHeight = if text.is_empty() { px(9) } else { cy + px(8) } as u32;
 }
 
 /// Push buttons are drawn whole; other custom-draw notifications are left to the control.
