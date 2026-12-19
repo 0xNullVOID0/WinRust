@@ -191,7 +191,11 @@ pub fn context_menu(x: i32) {
             2 => open(&wide(&format!(r"{}\System32\taskmgr.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())))),
             3 => open_cleaner(),
             99 => crate::open_purge(),
-            50 => _ = glass.as_ref().map(|exe| Command::new(exe).spawn()),
+            50 => {
+                if let Some(exe) = glass.as_ref() {
+                    let _ = winrust_common::launch::executable_args(exe, &[]);
+                }
+            }
             // Explorer's tray icon is gone with its taskbar; this is the dialog behind it (#303)
             4 => _ = Command::new("rundll32.exe").args(["shell32.dll,Control_RunDLL", "hotplug.dll"]).spawn(),
             5 => crate::bar_settings(),

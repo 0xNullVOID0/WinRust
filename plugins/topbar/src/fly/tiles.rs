@@ -162,17 +162,27 @@ pub(super) fn moved(mut o: [u8; TILES as usize], tile: u8, onto: u8) -> [u8; TIL
     o
 }
 
+thread_local! {
+    static ORDER_OXID: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
 pub(super) fn order() -> [u8; TILES as usize] {
-    ORDER.get().unwrap_or_else(|| {
-        let saved = std::fs::read_to_string(order_file()).unwrap_or_default();
-        let o = if crate::mac() { order_from(&saved, Q_ORDER) } else { parse_order(&saved) };
-        ORDER.set(Some(o));
-        o
-    })
+    let oxid = crate::mac();
+    if ORDER_OXID.get() == Some(oxid) {
+        if let Some(o) = ORDER.get() {
+            return o;
+        }
+    }
+    let saved = std::fs::read_to_string(order_file()).unwrap_or_default();
+    let o = if oxid { order_from(&saved, Q_ORDER) } else { parse_order(&saved) };
+    ORDER.set(Some(o));
+    ORDER_OXID.set(Some(oxid));
+    o
 }
 
 pub(super) fn set_order(o: [u8; TILES as usize]) {
     ORDER.set(Some(o));
+    ORDER_OXID.set(Some(crate::mac()));
     let f = order_file();
     let _ = f.parent().map(std::fs::create_dir_all);
     let _ = std::fs::write(f, o.map(|i| i.to_string()).join(" "));

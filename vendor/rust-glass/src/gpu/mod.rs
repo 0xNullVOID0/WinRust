@@ -81,6 +81,13 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| format!("no graphics device: {e}"))?;
+        // Log uncaptured GPU errors and device loss instead of panicking in abort-on-panic hosts.
+        device.on_uncaptured_error(Arc::new(|err: wgpu::Error| {
+            log::error!("wgpu uncaptured error: {err}");
+        }));
+        device.set_device_lost_callback(|reason, msg| {
+            log::error!("wgpu device lost ({reason:?}): {msg}");
+        });
         Ok(Self { instance, adapter, device, queue })
     }
 

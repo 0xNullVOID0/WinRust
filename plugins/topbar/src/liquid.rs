@@ -209,6 +209,7 @@ struct Fade {
     h: i32,
     dc: HDC,
     bmp: HBITMAP,
+    old: HGDIOBJ,
     bits: *mut u32,
 }
 
@@ -221,6 +222,9 @@ impl Fade {
 impl Drop for Fade {
     fn drop(&mut self) {
         unsafe {
+            if !self.old.is_null() {
+                SelectObject(self.dc, self.old);
+            }
             DeleteDC(self.dc);
             DeleteObject(self.bmp);
         }
@@ -296,11 +300,16 @@ unsafe fn fade_frame(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, lean: bool) 
                 let dc = CreateCompatibleDC(screen);
                 let (bmp, bits) = crate::mac::dib(screen, w, h);
                 ReleaseDC(null_mut(), screen);
-                if bmp.is_null() || bits.is_null() {
-                    DeleteDC(dc);
+                if dc.is_null() || bmp.is_null() || bits.is_null() {
+                    if !bmp.is_null() {
+                        DeleteObject(bmp);
+                    }
+                    if !dc.is_null() {
+                        DeleteDC(dc);
+                    }
                 } else {
-                    SelectObject(dc, bmp);
-                    e.fade = Some(Fade { from, t0: std::time::Instant::now(), ms: crate::fade::length_ms(look), w, h, dc, bmp, bits });
+                    let old = SelectObject(dc, bmp);
+                    e.fade = Some(Fade { from, t0: std::time::Instant::now(), ms: crate::fade::length_ms(look), w, h, dc, bmp, old, bits });
                     SetTimer(hwnd, FADE_TIMER, FADE_STEP_MS, Some(fade_step));
                 }
             }
@@ -357,18 +366,30 @@ pub(crate) fn forget(hwnd: HWND) {
 unsafe fn grab(r: Area) -> Vec<u32> {
     let (w, h) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
     let sdc = GetDC(null_mut());
+    if sdc.is_null() {
+        return vec![0; (w * h) as usize];
+    }
     let dc = CreateCompatibleDC(sdc);
     let mut bi: BITMAPINFO = std::mem::zeroed();
     bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..std::mem::zeroed() };
     let mut bits = null_mut();
     let bmp = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-    let old = SelectObject(dc, bmp);
-    BitBlt(dc, 0, 0, w, h, sdc, r.left, r.top, SRCCOPY);
-    GdiFlush();
-    let px = if bits.is_null() { vec![0; (w * h) as usize] } else { std::slice::from_raw_parts(bits as *const u32, (w * h) as usize).to_vec() };
-    SelectObject(dc, old);
-    DeleteObject(bmp);
-    DeleteDC(dc);
+    let px = if !dc.is_null() && !bmp.is_null() && !bits.is_null() {
+        let old = SelectObject(dc, bmp);
+        BitBlt(dc, 0, 0, w, h, sdc, r.left, r.top, SRCCOPY);
+        GdiFlush();
+        let px = std::slice::from_raw_parts(bits as *const u32, (w * h) as usize).to_vec();
+        SelectObject(dc, old);
+        px
+    } else {
+        vec![0; (w * h) as usize]
+    };
+    if !bmp.is_null() {
+        DeleteObject(bmp);
+    }
+    if !dc.is_null() {
+        DeleteDC(dc);
+    }
     ReleaseDC(null_mut(), sdc);
     px
 }
