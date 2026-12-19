@@ -336,6 +336,8 @@ thread_local! {
     static FLASH: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) }; // windows asking for attention (FlashWindowEx) until activated (#129)
 }
 
+static SCALE_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000); // 1.0f32 shared across worker threads
+
 // ---------- taskbar / appbar ----------
 
 const FCELL: i32 = 38;
@@ -1155,7 +1157,9 @@ fn main() {
         if std::env::args().any(|a| a == "--shot") {
             SetProcessDPIAware();
             let dc = GetDC(null_mut());
-            SCALE.set(GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0);
+            let s = GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0;
+            SCALE.set(s);
+            SCALE_BITS.store(s.to_bits(), Relaxed);
             ReleaseDC(null_mut(), dc);
             let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, zeroed());
             inp.GdiplusVersion = 1;
@@ -1173,6 +1177,11 @@ fn main() {
         }
         if let Some(p) = std::env::args().skip_while(|a| a != "--preview").nth(1) {
             SetProcessDPIAware();
+            let dc = GetDC(null_mut());
+            let s = GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0;
+            SCALE.set(s);
+            SCALE_BITS.store(s.to_bits(), Relaxed);
+            ReleaseDC(null_mut(), dc);
             let catalog = (p == "start").then(|| thread::Builder::new().spawn(fly::load_apps));
             winrust_common::style::load_private_fonts();
             let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, zeroed());
@@ -1256,7 +1265,9 @@ fn main() {
         SH_MSG.set(RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()));
         SetProcessDPIAware();
         let dc = GetDC(null_mut());
-        SCALE.set(GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0);
+        let s = GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0;
+        SCALE.set(s);
+        SCALE_BITS.store(s.to_bits(), Relaxed);
         ReleaseDC(null_mut(), dc);
         thread::spawn(fly::load_apps); // overlap the shortcut scan with reading tray preferences and pins
         // our own list once the user moved an icon; before that, what Windows 11 shows on its taskbar

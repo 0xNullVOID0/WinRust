@@ -139,18 +139,30 @@ pub(super) unsafe fn lnk_target(lnk: &[u16]) -> String {
 /// Like `lnk_icon`, but takes an explicit pixel size (safe from background threads) and only resolves `lnk_target`
 /// via COM if `item_icon` returns null.
 pub(super) unsafe fn lnk_icon_at(lnk: &[u16], px: i32) -> HICON {
-    let ic = item_icon(&resolve_cmd(&wstr_of(lnk)), px);
+    let raw = wstr_of(lnk);
+    let resolved = resolve_cmd(&raw);
+    let ic = item_icon(&resolved, px);
     if !ic.is_null() {
         return ic;
+    }
+    if resolved != raw {
+        let ic = item_icon(&raw, px);
+        if !ic.is_null() {
+            return ic;
+        }
     }
     let target = lnk_target(lnk);
     let mut icon: HICON = null_mut();
     if !target.is_empty() {
-        ExtractIconExW(wide(&target).as_ptr(), 0, null_mut(), &mut icon, 1);
+        let ic = item_icon(&target, px);
+        if !ic.is_null() {
+            return ic;
+        }
+        ExtractIconExW(wide(&target).as_ptr(), 0, &mut icon, null_mut(), 1);
     }
     if icon.is_null() {
         let mut sfi: SHFILEINFOW = zeroed();
-        SHGetFileInfoW(lnk.as_ptr(), 0, &mut sfi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_SMALLICON);
+        SHGetFileInfoW(lnk.as_ptr(), 0, &mut sfi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
         icon = sfi.hIcon;
     }
     icon
@@ -168,11 +180,15 @@ pub(super) unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
     }
     let mut icon: HICON = null_mut();
     if !target.is_empty() {
-        ExtractIconExW(wide(target).as_ptr(), 0, null_mut(), &mut icon, 1);
+        let ic = item_icon(target, icon_px());
+        if !ic.is_null() {
+            return ic;
+        }
+        ExtractIconExW(wide(target).as_ptr(), 0, &mut icon, null_mut(), 1);
     }
     if icon.is_null() {
         let mut sfi: SHFILEINFOW = zeroed();
-        SHGetFileInfoW(lnk.as_ptr(), 0, &mut sfi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_SMALLICON);
+        SHGetFileInfoW(lnk.as_ptr(), 0, &mut sfi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
         icon = sfi.hIcon;
     }
     icon
@@ -208,13 +224,19 @@ pub(super) fn labeled_icon_cap() -> i32 {
 pub(super) unsafe fn item_icon(path: &str, px: i32) -> HICON {
     use windows::Win32::{
         Foundation::SIZE,
-        UI::Shell::{IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY},
+        UI::Shell::{IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY},
     };
     let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide(path).as_ptr()), None) else { return null_mut() };
     let Ok(f) = item.cast::<IShellItemImageFactory>() else { return null_mut() };
-    let Ok(bmp) = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY) else { return null_mut() };
+    let Ok(bmp) = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK) else { return null_mut() };
     let color = bmp.0 as HBITMAP;
-    let mask = CreateBitmap(px, px, 1, 1, null()); // ignored: the 32-bit colour bitmap carries the alpha
+    let mut bm: BITMAP = zeroed();
+    let (mw, mh) = if GetObjectW(color as _, size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _) != 0 && bm.bmWidth > 0 && bm.bmHeight > 0 {
+        (bm.bmWidth, bm.bmHeight)
+    } else {
+        (px, px)
+    };
+    let mask = CreateBitmap(mw, mh, 1, 1, null()); // match the actual colour bitmap dimensions
     let ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
     let ic = CreateIconIndirect(&ii);
     DeleteObject(mask);

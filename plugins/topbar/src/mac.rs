@@ -131,12 +131,12 @@ pub(crate) unsafe fn status() -> (Status, [i32; 4]) {
 
 /// An app icon, px.
 pub(crate) fn icon_rest() -> f32 {
-    sizes().0 * crate::SCALE.get()
+    sizes().0 * crate::display_scale()
 }
 
 /// The bar's height: the icon and a little air, room for the line under a running app.
 pub(crate) fn bar_height() -> i32 {
-    (sizes().1 * crate::SCALE.get()).round() as i32
+    (sizes().1 * crate::display_scale()).round() as i32
 }
 
 /// One app's cell.

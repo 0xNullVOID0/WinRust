@@ -132,14 +132,23 @@ pub(super) unsafe fn pop_room() -> i32 {
     if vert() { sh - sc(16) } else if at_top() { sh - bar_h() - sc(16) } else { bar_top() - sc(16) }
 }
 
+pub(super) fn display_scale() -> f32 {
+    let s = SCALE.get();
+    if (s - 1.0).abs() > 0.001 {
+        s
+    } else {
+        f32::from_bits(SCALE_BITS.load(Relaxed))
+    }
+}
+
 pub(super) fn sc(v: i32) -> i32 {
-    (v as f32 * SCALE.get()) as i32
+    (v as f32 * display_scale()) as i32
 }
 
 /// Taskbar symbols use the chosen size; slots and hit targets stay unchanged.
 pub(super) fn icon_sc(v: i32) -> i32 {
     if mac_dock() {
-        return ((v as f32 * mac::side().1 * SCALE.get()).round() as i32).max(1); // the Oxid dock: by its height
+        return ((v as f32 * mac::side().1 * display_scale()).round() as i32).max(1); // the Oxid dock: by its height
     }
     sc((v as f32 * i18n::style::icon_size() as f32 / 100.0).round() as i32).max(1)
 }

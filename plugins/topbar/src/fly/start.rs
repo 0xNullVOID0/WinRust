@@ -477,7 +477,7 @@ pub fn load_apps() {
     // Pre-warm every app icon so opening Start and scrolling down shows icons at once: warming only the first
     // screenful left the rows below it iconless until the worker caught up (a screenshot taken right after
     // scrolling caught blank rows).
-    let px = icon_px().max(16);
+    let px = icon_px().max(sc(48)).max(16);
     *BORN.lock().unwrap() = Some(born);
     // Only what was not there before: queueing the whole list again made the first Start after a minute reload every icon
     // and repaint itself whole for each of them, in the middle of its own animation.

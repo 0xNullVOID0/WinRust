@@ -1659,8 +1659,8 @@ unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> bool, [f_txt, 
             let Some(app) = names.get(n) else { break };
             n += 1;
             crate::mac::wash(dc, *rc, if hot(*a) { 0.09 } else { 0.0 }, sc(14));
-            let ic = ICONS.with_borrow_mut(|m| *m.entry(app.1.clone()).or_insert_with(|| { let t = lnk_target(&app.1); lnk_icon(&app.1, &t) }));
             let sz = sc(44);
+            let ic = ICONS.with_borrow_mut(|m| *m.entry(app.1.clone()).or_insert_with(|| lnk_icon_at(&app.1, sz.max(sc(48)).max(icon_px()))));
             let ix = (rc.left + rc.right - sz) / 2;
             if !ic.is_null() {
                 crate::mac::draw_icon(dc, ic, ix as f32, (rc.top + sc(10)) as f32, sz as f32, 0.0);
