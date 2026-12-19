@@ -1994,4 +1994,13 @@ mod announce_tests {
         assert!(!announce_due(62, 3)); // after the first minute only an empty tray is worth waking every window
         assert!(announce_due(62, 0));
     }
+
+    #[test]
+    fn a_minimized_full_screen_window_is_left_once_another_window_holds_the_front() {
+        use super::left_for_real;
+        assert!(left_for_real(true, true, 200));
+        assert!(!left_for_real(true, true, 100)); // the front changed just now: give it a moment
+        assert!(!left_for_real(false, true, 5000)); // still shown: a mode switch, wait it out
+        assert!(!left_for_real(true, false, 5000)); // no other program's window in front (none, or its own)
+    }
 }
