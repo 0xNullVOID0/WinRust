@@ -1,64 +1,95 @@
-<p align="center"><img src="assets/logo.svg" alt="WinRust" width="140"></p>
+<p align="center"><img src="assets/logo.svg" alt="WinRust" width="120"></p>
 
 <h1 align="center">WinRust</h1>
 
 <p align="center"><b>Windows를 더 가볍게.</b><br>작업 표시줄, 파일 탐색기, 파일 검색, 작업 관리자를 Rust로 다시 만들었습니다. Windows 네이티브 방식으로 작고 빠르게 동작합니다.</p>
 
 <p align="center">
-  <a href="https://github.com/Lemxy/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/Lemxy/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="최신 릴리스"></a>
-  <a href="https://github.com/Lemxy/WinRust/releases"><img src="https://img.shields.io/github/downloads/Lemxy/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="다운로드 수"></a>
-  <a href="https://github.com/Lemxy/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Lemxy/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="빌드 상태"></a>
+  <a href="https://winrust.dev"><img src="https://img.shields.io/badge/website-winrust.dev-B7410E?style=for-the-badge" alt="공식 웹사이트: winrust.dev"></a>
+  <a href="https://github.com/Lemxy/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/Lemxy/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
+  <a href="https://github.com/Lemxy/WinRust/releases"><img src="https://img.shields.io/github/downloads/Lemxy/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
+  <a href="https://github.com/Lemxy/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Lemxy/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
   <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
 </p>
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D4?style=flat-square" alt="Windows 10 | 11 x64">
   <img src="https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white" alt="Rust">
-  <img src="https://img.shields.io/badge/no-.NET%20%C2%B7%20Electron-6E5494?style=flat-square" alt=".NET 및 Electron 미사용">
-  <img src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-555?style=flat-square" alt="라이선스">
-  <a href="https://github.com/Lemxy/WinRust/stargazers"><img src="https://img.shields.io/github/stars/Lemxy/WinRust?style=flat-square&logo=github&color=E3B341" alt="스타"></a>
+  <img src="https://img.shields.io/badge/no-.NET%20%C2%B7%20Electron-6E5494?style=flat-square" alt="No .NET, no Electron">
+  <img src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-555?style=flat-square" alt="License">
+  <a href="https://github.com/Lemxy/WinRust/stargazers"><img src="https://img.shields.io/github/stars/Lemxy/WinRust?style=flat-square&logo=github&color=E3B341" alt="Stars"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Lemxy/WinRust/releases/latest"><b>⬇ WinRust.exe 다운로드</b></a> ·
+  <a href="https://winrust.dev"><b>웹사이트</b></a> ·
+  <a href="https://github.com/Lemxy/WinRust/releases/latest"><b>WinRust.exe 다운로드</b></a> ·
   <a href="#설치">설치</a> ·
-  <a href="#설치되는-구성-요소">구성 요소</a> ·
+  <a href="#설치되는-구성-요소">설치되는 구성 요소</a> ·
+  <a href="#벤치마크">벤치마크</a> ·
   <a href="#커뮤니티">커뮤니티</a> ·
   <a href="https://discord.gg/5H4r7kBsxP">Discord</a>
 </p>
 
-<p align="center"><a href="README.md">English</a> | <a href="README.ru.md">Русский</a> | <a href="README.ja.md">日本語</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.zh.md">简体中文</a> | <b>한국어</b></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.zh.md">简体中文</a> · <b>한국어</b> · <a href="README.fr.md">Français</a></p>
 
-![Ruby 테마의 WinRust 작업 표시줄과 설정 메뉴](docs/screenshots/taskbar.webp)
+<p align="center"><img src="docs/screenshots/taskbar.webp" alt="Normal 테마의 WinRust 바탕 화면: 상단의 어두운 바, 앱 아이콘, CPU 및 메모리 위젯, 깔끔한 Windows 11 배경" width="100%"></p>
 
 > [!WARNING]
 > **먼저 확인하세요.** WinRust는 Windows Search를 끄고 작업 표시줄을 숨기며, 파일 탐색기를 셸에서 제외할 수 있습니다. 실행 파일은 코드 서명되지 않아 SmartScreen 경고가 표시될 수 있습니다. 설치 프로그램은 먼저 복원 지점 생성을 시도하지만(시스템 보호가 켜져 있을 때만, 24시간에 최대 한 번), 먼저 테스트용 PC나 가상 머신에서 사용해 보세요.
 >
-> **[GitHub Releases](https://github.com/Lemxy/WinRust/releases)에서만 다운로드하세요.** WinRust 공식 웹사이트는 없습니다. `winrust.com`은 공식 사이트가 아닙니다.
+> **공식 웹사이트: [winrust.dev](https://winrust.dev).** [GitHub Releases](https://github.com/Lemxy/WinRust/releases)에서만 다운로드하세요. `winrust.com`은 공식 사이트가 아닙니다.
+
+> [!NOTE]
+> [winrust.dev](https://winrust.dev)은 공개되어 있으며 마지막 마무리 작업을 진행 중입니다.
+
+<details>
+<summary><b>목차</b></summary>
+
+- [WinRust의 장점](#winrust의-장점)
+- [미리 보기](#미리-보기)
+- [설치](#설치)
+- [백신 경고](#백신-경고)
+- [제거](#제거)
+- [설치되는 구성 요소](#설치되는-구성-요소)
+- [스타일](#스타일)
+- [벤치마크](#벤치마크)
+- [커뮤니티](#커뮤니티)
+- [스타 히스토리](#스타-히스토리)
+- [기여자](#기여자)
+- [개발자 안내](#개발자-안내)
+- [라이선스](#라이선스)
+
+</details>
 
 ## WinRust의 장점
 
+<p align="center"><b>185×</b> 빠른 검색 · <b>46 MB</b> 셸 메모리 · <b>9</b>가지 스타일 · <b>12</b>개 언어</p>
+
 <table>
 <tr>
-<td width="33%" valign="top">⚡ <b>빠름</b><br>폴더 창은 420ms 대신 60ms에 열리고, C: 드라이브 전체 검색은 45ms가 걸립니다 (<a href="#벤치마크">측정 결과</a>).</td>
-<td width="33%" valign="top">🪶 <b>가벼움</b><br>전체 셸의 메모리 사용량은 46MB입니다. explorer.exe는 366MB를 사용했습니다.</td>
-<td width="33%" valign="top">🦀 <b>네이티브</b><br>.NET이나 Electron 없이 Win32 프로그램으로 구현했습니다.</td>
+<td width="33%" valign="top"><b>빠름</b><br>폴더 창은 420ms 대신 60ms에 열리고, C: 드라이브 전체 검색은 45ms입니다 (<a href="#벤치마크">측정 결과</a>).</td>
+<td width="33%" valign="top"><b>가벼움</b><br>전체 셸이 메모리 46MB를 사용합니다. explorer.exe는 366MB를 사용했습니다.</td>
+<td width="33%" valign="top"><b>네이티브</b><br>.NET이나 Electron 없이 만든 작은 Win32 프로그램.</td>
 </tr>
 <tr>
-<td width="33%" valign="top">↩️ <b>되돌릴 수 있음</b><br>변경 전에 기존 값을 저장하고 제거 시 복원합니다. 한 번의 작업으로 모두 제거할 수 있습니다.</td>
-<td width="33%" valign="top">🎨 <b>내 취향대로</b><br>Ruby, Terminal, Floating dock, Windows 98 등 8가지 스타일과 사용자 지정 색상을 지원합니다. 작업 표시줄을 화면 가장자리 어디에나 둘 수 있습니다.</td>
-<td width="33%" valign="top">💬 <b>커뮤니티</b><br><a href="https://discord.gg/5H4r7kBsxP">Discord</a>에서 영어와 러시아어로 도움을 받을 수 있습니다.</td>
+<td width="33%" valign="top"><b>되돌릴 수 있음</b><br>변경 전에 기존 값을 저장하고 제거 시 복원합니다. 버튼 한 번으로 모두 제거됩니다.</td>
+<td width="33%" valign="top"><b>내 취향대로</b><br>Liquid Glass Oxid 도크(BETA)를 포함한 9가지 스타일과 저장한 외관, 자유로운 색상, 화면 가장자리 어디에나 두는 작업 표시줄, 12개 언어.</td>
+<td width="33%" valign="top"><b>함께</b><br><a href="https://discord.gg/5H4r7kBsxP">Discord</a>에서 영어와 러시아어로 도움, 아이디어, 설정을 나눌 수 있습니다.</td>
 </tr>
 </table>
 
 ## 미리 보기
 
-| 실행(Win+R) | 파일 관리자 |
-|---|---|
-| ![최근 명령이 표시된 실행 창](docs/screenshots/run.webp) | ![Ruby 테마의 rust-explorer](docs/screenshots/explorer.webp) |
+<p align="center"><img src="docs/screenshots/explorer.webp" alt="Normal 테마의 Rust Explorer: 탭, 빠른 액세스, 드라이브, WinRustDemo 폴더" width="100%"></p>
+<p align="center"><sub><b>Rust Explorer</b> · 탭, 빠른 액세스, 깔끔한 프로젝트 폴더 — Normal 테마</sub></p>
 
-**작업 관리자** (러시아어 UI)
+<p align="center"><img src="docs/screenshots/task-manager.webp" alt="Normal 테마의 WinRust 작업 관리자 성능 페이지: CPU 그래프, 메모리, 디스크, Ethernet, GPU" width="100%"></p>
+<p align="center"><sub><b>작업 관리자</b> · CPU, 메모리, 디스크, Ethernet, GPU를 보여 주는 성능 페이지 — Normal 테마</sub></p>
 
-![작업 관리자](docs/screenshots/task-manager.webp)
+<p align="center"><img src="docs/screenshots/settings.webp" alt="Normal 테마의 WinRust 설정 홈: 디스플레이, 소리, 전원 및 저장소, 네트워크 등 다양한 카드" width="100%"></p>
+<p align="center"><sub><b>설정</b> · 디스플레이, 소리, 전원, 네트워크 등을 한곳에서 — Normal 테마</sub></p>
+
+<p align="center"><img src="docs/screenshots/notepad.webp" alt="Normal 테마의 WinRust 메모장: 데모 메모와 탭 바" width="100%"></p>
+<p align="center"><sub><b>메모장</b> · WinRust 테마를 따르는 탭 편집기 — Normal 테마</sub></p>
 
 ## 설치
 
@@ -67,6 +98,9 @@
 3. **Recommended**를 선택하고 **Install**을 누릅니다. 디스크 분석, 사진 뷰어, 설정이 설치되며 Windows의 어떤 것도 대체하거나 제거하지 않습니다. 나머지는 **Choose yourself**에서 고르세요. 목록은 **Shell**(작업 표시줄과 파일 탐색기 대체), **Replacements for Windows programs**(검색, 작업 관리자, 메모장, 계산기 등), **Apps that change nothing in Windows**, **Windows clean-up**의 네 구역으로 나뉩니다. 처음에는 현재 시스템 상태대로 체크되어 있습니다. 원하는 항목을 체크하고, 설치된 항목의 체크를 해제하면 제거됩니다. 구성 요소는 올바른 순서로 설치되며, 하나가 실패하거나 건너뛰어도 나머지 설치는 계속됩니다. 마지막 화면에서 구성 요소별 결과를 확인할 수 있습니다.
 
 **먼저 체험해 보기:** 아무 구성 요소도 설치되지 않은 상태라면 첫 화면에서 **Try for 15 minutes without installing**을 선택할 수 있습니다. 작업 표시줄, 시작 메뉴, 빠른 설정이 임시 폴더에서 15분 동안 실행된 뒤 종료되고 Windows 작업 표시줄이 돌아옵니다. 아무것도 설치되지 않습니다.
+
+<details>
+<summary><b>업데이트, 언어 및 추가 설치 안내</b></summary>
 
 Windows Search는 선택 사항입니다. Windows Search 서비스가 없는 경량 Windows(예: 디블로트된 LTSC 이미지)에서는 경고를 표시하고 해당 단계만 건너뜁니다.
 
@@ -77,6 +111,8 @@ UAC에서 **다른 관리자 계정**의 암호를 입력하더라도 시작 프
 **수동 업데이트:** 릴리스 페이지에서 새 `WinRust.exe`를 다운로드해 관리자 권한으로 실행한 뒤 첫 화면에서 **Update…**를 누르세요. 설치된 구성 요소가 모두 체크되어 있으니 그대로 둘 항목만 체크를 해제하고 **Update**를 누르면 됩니다. 설정과 저장된 Windows 원래 값은 유지됩니다.
 
 설치 프로그램의 화면 모서리에서 언어를 선택할 수 있습니다. 영어, 러시아어, 일본어, 브라질 포르투갈어, 중국어 간체, 체코어, 스페인어, 독일어, 프랑스어, 터키어, 중국어 번체, 한국어를 지원합니다. 한국어 번역이 없는 문자열은 영어로 표시됩니다. 작업 표시줄의 톱니바퀴(**Bar settings → Language**)와 rust-settings의 개인 설정(**Interface language**)에서도 언어를 바꿀 수 있습니다. 선택한 언어는 `%ProgramData%\WinRust\lang.txt`에 저장됩니다 (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`, `ko`). 실행 중인 WinRust 프로그램은 재시작 없이 1초 이내에 언어를 전환합니다. 메뉴나 열 제목처럼 창을 열 때 만들어지는 일부 텍스트는 해당 창을 다시 열어야 반영됩니다.
+
+</details>
 
 ## 백신 경고
 
@@ -104,6 +140,9 @@ UAC에서 **다른 관리자 계정**의 암호를 입력하더라도 시작 프
 
 ## 설치되는 구성 요소
 
+<details>
+<summary><b>모든 구성 요소와 Windows 변경 사항 보기</b></summary>
+
 | 플러그인 | 기능 | Windows 변경 사항 |
 |---|---|---|
 | **rust-search** | 모든 NTFS 드라이브의 파일 검색, Alt+Space. topbar와 함께 사용하면 Win+R로 실행 모드가 열립니다. 실행 기록, 폴더 자동 완성(Tab), Ctrl+Shift+Enter로 관리자 권한 실행을 지원합니다. Win+S와 Win+Q로도 검색할 수 있습니다. 검색 결과 위에 계산기(`2+2*2`, Enter를 누르면 복사), 이름으로 찾는 Windows 도구 및 설정, `kill <name>` 프로세스 종료, 모드 명령을 표시합니다. 시작 메뉴 상단에 **모드 스토어**가 고정됩니다 (`mods`를 입력해도 열림). 커뮤니티 모드는 단축키, 검색 명령, 타이머, 창/배터리/클립보드 반응, 작업 표시줄 위젯, 텍스트 확장 등을 지원합니다. 샌드박스에서 실행되며 설치 전 권한을 표시합니다. 검토 및 서명된 모드에는 **✓ Checked by a moderator** 표시가 붙습니다 ([직접 만들기](mods/README.md)). 결과에서 제외할 폴더는 `%APPDATA%\WinRust\search-exclude.txt`에 한 줄씩 적으세요(`D:\Builds`, 드라이브 전체 `W:`, 어디서나 같은 이름 `node_modules`). 다음 검색부터 적용됩니다. 특정 드라이브의 색인을 중지하려면 작업 스케줄러(관리자)에서 `rs-search-<문자>` 작업을 비활성화하세요(재설치/업데이트 후에도 유지됩니다). 파일 내용 검색: `text:phrase *.rs C:\folder` (확장자와 폴더는 생략 가능, 기본값은 사용자 프로필). 일반 텍스트, PDF, Office 문서를 읽으며 최근에 변경한 파일부터 검색합니다. 백그라운드 색인은 없습니다. 첫 검색은 파일을 읽어야 해서 몇 분이 걸릴 수 있고(백신이 열 때마다 검사), 이후에는 몇 초면 됩니다. 기억한 내용은 `%LOCALAPPDATA%\rs-search\content.bin`에 저장됩니다(파일 수십만 개에 수백 MB). | Windows Search 서비스를 비활성화하고 SearchHost.exe를 차단하며 작업 표시줄 검색 상자를 숨깁니다. |
@@ -123,6 +162,8 @@ WinRust 바탕 화면의 빈 공간을 마우스 오른쪽 버튼으로 클릭�
 
 모든 변경 사항은 되돌릴 수 있습니다. 제거하면 변경 전 값으로 복원합니다.
 
+</details>
+
 ## 스타일
 
 작업 표시줄 왼쪽의 톱니바퀴로 **Bar settings**를 엽니다. **Theme** 페이지에서 고른 스타일은 작업 표시줄, 파일 관리자(rust-explorer), 검색 창(Alt+Space)에 즉시 적용됩니다.
@@ -139,6 +180,9 @@ WinRust 바탕 화면의 빈 공간을 마우스 오른쪽 버튼으로 클릭�
 | **Windows 7 (베타)** | 흰색 글자의 Aero풍 반투명 파란색 |
 | **Oxid** (베타; [@bloodyhill](https://github.com/bloodyhill)) | GPU에서 렌더링되는 Liquid Glass 독 및 패널; 유리 효과는 끌 수 있습니다. |
 
+<details>
+<summary><b>저장한 외관, 테마 파일, 미리 보기 투명도</b></summary>
+
 설정 창에서 작업 표시줄 위치(아래/위/왼쪽/오른쪽), 아이콘만 표시되는 측면 작업 표시줄과 패널 위치, 아이콘 크기, 자동 숨김을 설정할 수 있습니다. Win+Alt+T로 열린 창을 타일 형태로 배치합니다.
 
 Windows 테마를 따라가려면 **Bar settings → Saved looks → Follow Windows**를 열고 **Light**와 **Dark**에 저장된 테마를 선택하세요. WinRust는 Windows의 **앱** 모드를 따릅니다. **Use the fixed look**을 선택하거나 테마를 직접 고르면 자동 전환이 해제됩니다.
@@ -151,9 +195,27 @@ Windows 테마를 따라가려면 **Bar settings → Saved looks → Follow Wind
 
 작업 표시줄 설정(투명도 섹션)에서 **미리 보기 배경 투명하게**를 켜면 Alt+Tab 및 작업 표시줄 창 미리 보기의 가장자리가 반투명해집니다. 창 카드, 제목, 실시간 썸네일은 불투명하게 유지됩니다. 기본값은 꺼짐이며 **작업 표시줄 불투명도**와 별개입니다.
 
+</details>
+
 ## 벤치마크
 
-한 대의 PC에서 측정한 결과입니다(Windows 11 IoT Enterprise 10.0.26300, RTX 4060 Laptop, NTFS). 정확한 보장값이 아니라 대략적인 비교로 봐 주세요.
+한 대의 PC에서 한 번 측정한 값입니다(Windows 11 IoT Enterprise 10.0.26300, RTX 4060 Laptop, NTFS). 실험실 수치가 아닌 대략적인 규모로 봐 주세요.
+
+<p align="center"><img src="docs/screenshots/benchmark.ko.webp" alt="WinRust 벤치마크 차트: 파일 검색 185×, ZIP 압축 64×, 셸 메모리 8배 절감, 폴더 창 7× 빠름" width="100%"></p>
+
+| 항목 | Windows | WinRust | 차이 |
+|---|---:|---:|---:|
+| C: 전체 파일 검색 (`dir /s` vs rust-search) | 8,340 ms | 45 ms | **185×** |
+| 폴더 창 열기 | 420 ms | 60 ms | **7×** |
+| 셸 메모리 (프로세스 4개 vs explorer.exe) | 366 MB | 46 MB | **8×** |
+| 파일 5,000개를 ZIP으로 압축 | 48.4초 | 0.75초 | **64×** |
+
+요약: **크기/속도 테스트에서 61–99% 더 빠르거나 작고, 유휴 CPU와 큰 파일 하나 복사에서는 Explorer와 동등합니다.**
+
+전체 성능 페이지: [winrust.dev/performance](https://winrust.dev/performance).
+
+<details>
+<summary><b>전체 벤치마크, 주의 사항, 백그라운드 부하</b></summary>
 
 | 항목 | Windows | WinRust | 차이 |
 |---|---|---|---|
@@ -184,6 +246,8 @@ Windows 테마를 따라가려면 **Bar settings → Saved looks → Follow Wind
 
 변경 사항: 작업 표시줄은 0.5초마다 창 목록을 다시 조회하는 대신 창 이벤트를 따르고, 매 프레임 배경을 그리는 대신 한 번 그립니다. rs-launcher는 2초마다 전체 프로세스 목록을 새로 고치지 않으며, rs-shell은 `reg.exe` 실행과 프로세스 스냅샷 수집을 중단했습니다. 위 표의 작업 표시줄 유휴 CPU 수치는 이 재작업 전에 다른 방식으로 측정한 값입니다.
 
+</details>
+
 ## 커뮤니티
 
 <p align="center">
@@ -195,11 +259,71 @@ Windows 테마를 따라가려면 **Bar settings → Saved looks → Follow Wind
 - **풀 리퀘스트를 환영합니다.** PR 하나에 수정 또는 기능 하나만 포함하고 빌드와 테스트(`cargo test --workspace`)를 통과시켜 주세요. 여러 변경이 섞인 큰 PR은 검토하기 어려워 닫힐 수 있습니다.
 - **번역**은 코드의 `common/`에 있는 `t!` / `tf!` 매크로로 관리합니다. 새 언어를 추가하려면 해당 매크로와 모든 문자열에 언어를 추가해야 합니다.
 
----
+## 스타 히스토리
+
+<p align="center">
+  <a href="https://star-history.com/#Lemxy/WinRust&amp;Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Lemxy/WinRust&amp;type=Date&amp;theme=dark">
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Lemxy/WinRust&amp;type=Date">
+      <img alt="Lemxy/WinRust 스타 히스토리 차트" src="https://api.star-history.com/svg?repos=Lemxy/WinRust&amp;type=Date" width="100%">
+    </picture>
+  </a>
+</p>
+
+## 기여자
+
+<p align="center">WinRust를 함께 만들어 주는 모든 분께 감사합니다.</p>
+<p align="center">
+  <a href="https://github.com/Lemxy/WinRust/graphs/contributors">
+    <img src="https://contrib.rocks/image?repo=Lemxy/WinRust" alt="WinRust 기여자">
+  </a>
+</p>
 
 ## 개발자 안내
 
+### 구성 요소가 맞물리는 방식
+
+```mermaid
+flowchart LR
+  installer["WinRust.exe<br/>plugin-launcher"]
+
+  subgraph shell["셸"]
+    topbar["topbar"]
+    reshell["ReShell"]
+    explorer["rust-explorer"]
+    rsshell["rs-shell"]
+    search["rust-search"]
+    launcher["rs-launcher"]
+  end
+
+  subgraph tools["앱과 도구"]
+    taskmgr["rtaskmgr-win32"]
+    rsdu["rs-du"]
+    wintools["wintools"]
+    settings["rust-settings"]
+    shortcuts["rust-shortcuts"]
+  end
+
+  installer --> topbar
+  installer --> explorer
+  installer --> search
+  installer --> taskmgr
+  installer --> wintools
+  installer --> settings
+  installer --> shortcuts
+
+  topbar --> reshell
+  topbar --> rsdu
+  explorer --> rsshell
+  search --> launcher
+  taskmgr --> rsdu
+```
+
+모든 구성 요소는 하나의 설치 프로그램에 포함되어 의존성 순서대로 설치됩니다. 각 플러그인은 변경한 Windows 값을 저장하므로 제거 시 원래대로 되돌릴 수 있습니다.
+
 ### 디렉터리 구성
+
 ```
 src/            설치 프로그램 (plugin-launcher.exe)
   main.rs         플러그인 표 PLUGINS: 이름, 문구, 설치/제거 함수, 아이콘
@@ -215,9 +339,11 @@ scripts/        빌드, 업데이트, 릴리스 스크립트
 하나의 Cargo 워크스페이스입니다 (`Cargo.lock` 하나, 모든 exe는 `target\release`에 생성). `plugins/rust-search`와 `plugins/chrome-rs`는 `panic = "unwind"`가 필요해 별도로 빌드합니다 (`Cargo.toml` 참고).
 
 ### 언어 추가
+
 `t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어")`와 `tf!(…)`는 현재 언어에 맞는 문구를 반환합니다. 러시아어와 영어는 필수이고 나머지는 선택 사항이며(`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`), 없으면 영어 문구를 표시합니다. 언어 목록은 `common/src/lib.rs`의 `Lang` enum에 있습니다.
 
 ### 빌드
+
 Windows x64와 MSVC 도구체인이 포함된 Rust stable(1.88 이상)이 필요합니다.
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
@@ -235,6 +361,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 | `publish.ps1`, `release.ps1` | 변경사항 커밋 및 push, `WinRust.exe`가 포함된 GitHub 릴리스 생성 |
 
 ### 명령줄
+
 **관리자 권한** 터미널에서 실행합니다.
 ```
 plugin-launcher list
@@ -256,6 +383,7 @@ Windows 탐색기의 바탕 화면을 필요로 하는 배경 화면 엔진 및 
 WinRust 작업 표시줄과 도구는 유지하면서 Windows가 바탕 화면 아이콘과 메뉴를 관리합니다.
 
 ### 플러그인 추가
+
 1. `plugins/<name>`에 크레이트를 만들고 루트 `Cargo.toml`의 `members`에 추가합니다.
 2. `payload.txt`에 항목을 추가합니다.
 3. `src/install/<name>.rs`에 설치/제거 함수를 작성하고 `src/install/mod.rs`에 `mod` 선언을 추가합니다. 값을 변경하기 전에 원래 값을 저장해야 제거 시 복원할 수 있습니다.
@@ -269,5 +397,5 @@ WinRust 작업 표시줄과 도구는 유지하면서 Windows가 바탕 화면 �
 
 <p align="center">
   <img src="assets/logo.svg" alt="" width="42"><br>
-  <sub>Rust로 제작 · <a href="https://discord.gg/5H4r7kBsxP">Discord</a> · <a href="https://github.com/Lemxy/WinRust/issues/new">버그 제보</a> · WinRust가 도움이 되었다면 Star를 눌러 주세요</sub>
+  <sub>Rust로 제작 · <a href="https://winrust.dev">winrust.dev</a> · <a href="https://discord.gg/5H4r7kBsxP">Discord</a> · <a href="https://github.com/Lemxy/WinRust/issues/new">버그 신고</a> · WinRust가 도움이 되었다면 스타를 눌러 주세요</sub>
 </p>

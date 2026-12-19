@@ -1,12 +1,11 @@
-<p align="center"><img src="assets/logo.svg" alt="WinRust" width="160"></p>
+<p align="center"><img src="assets/logo.svg" alt="WinRust" width="120"></p>
 
 <h1 align="center">WinRust</h1>
 
-**Um shell do Windows escrito em Rust: mais rápido e mais leve que o original.** Programas nativos pequenos (sem .NET, sem Electron) que substituem partes do Windows: a barra de tarefas, o Explorador de Arquivos, a pesquisa de arquivos, o Gerenciador de Tarefas, além de um limpador de disco, um mapa de disco e um visualizador de fotos. Um instalador coloca tudo, um botão tira tudo.
-
-[English](README.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | Português (Brasil) | [简体中文](README.zh.md) | [한국어](README.ko.md)
+<p align="center"><b>Seu Windows, sem o excesso.</b><br>Barra de tarefas, Explorador de Arquivos, pesquisa de arquivos e Gerenciador de Tarefas reescritos em Rust: nativos, leves e rápidos.</p>
 
 <p align="center">
+  <a href="https://winrust.dev"><img src="https://img.shields.io/badge/website-winrust.dev-B7410E?style=for-the-badge" alt="Site oficial: winrust.dev"></a>
   <a href="https://github.com/Lemxy/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/Lemxy/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
   <a href="https://github.com/Lemxy/WinRust/releases"><img src="https://img.shields.io/github/downloads/Lemxy/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
   <a href="https://github.com/Lemxy/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Lemxy/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
@@ -21,19 +20,76 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Lemxy/WinRust/releases/latest"><b>⬇ Baixar WinRust.exe</b></a> ·
+  <a href="https://winrust.dev"><b>Site</b></a> ·
+  <a href="https://github.com/Lemxy/WinRust/releases/latest"><b>Baixar WinRust.exe</b></a> ·
   <a href="#instalação">Instalação</a> ·
-  <a href="#o-que-é-instalado">O que vem dentro</a> ·
+  <a href="#o-que-é-instalado">O que é instalado</a> ·
+  <a href="#benchmark">Benchmark</a> ·
   <a href="#comunidade">Comunidade</a> ·
   <a href="https://discord.gg/5H4r7kBsxP">Discord</a>
 </p>
 
-<p align="center"><img src="assets/th.jpg" alt="WinRust" width="480"></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <b>Português (Brasil)</b> · <a href="README.zh.md">简体中文</a> · <a href="README.ko.md">한국어</a> · <a href="README.fr.md">Français</a></p>
+
+<p align="center"><img src="docs/screenshots/taskbar.webp" alt="Área de trabalho do WinRust no tema Normal: barra escura no topo com ícones de apps, widgets de CPU e memória e um papel de parede limpo do Windows 11" width="100%"></p>
 
 > [!WARNING]
 > **Leia isto primeiro.** O WinRust desativa a Pesquisa do Windows, oculta a barra de tarefas e pode desativar o Explorer como shell. O exe não tem assinatura de código, então o SmartScreen vai avisar. O instalador tenta criar antes um ponto de restauração (o Windows só o cria com a Proteção do Sistema ativada, no máximo um a cada 24 horas), então teste primeiro em uma máquina reserva ou em uma VM.
 >
-> **Baixe somente pelo [GitHub Releases](https://github.com/Lemxy/WinRust/releases).** O WinRust não tem site: `winrust.com` não é nosso.
+> **Site oficial: [winrust.dev](https://winrust.dev).** Baixe somente pelo [GitHub Releases](https://github.com/Lemxy/WinRust/releases); `winrust.com` não é nosso.
+
+> [!NOTE]
+> O [winrust.dev](https://winrust.dev) já está no ar e recebendo os últimos retoques.
+
+<details>
+<summary><b>Índice</b></summary>
+
+- [Por que WinRust](#por-que-winrust)
+- [Capturas de tela](#capturas-de-tela)
+- [Instalação](#instalação)
+- [Avisos de antivírus](#avisos-de-antivírus)
+- [Remoção](#remoção)
+- [O que é instalado](#o-que-é-instalado)
+- [Estilos](#estilos)
+- [Benchmark](#benchmark)
+- [Comunidade](#comunidade)
+- [Histórico de estrelas](#histórico-de-estrelas)
+- [Contribuidores](#contribuidores)
+- [Para desenvolvedores](#para-desenvolvedores)
+- [Licença](#licença)
+
+</details>
+
+## Por que WinRust
+
+<p align="center"><b>185×</b> busca mais rápida · <b>46 MB</b> de shell · <b>9</b> estilos · <b>12</b> idiomas</p>
+
+<table>
+<tr>
+<td width="33%" valign="top"><b>Rápido</b><br>Uma janela de pasta abre em 60 ms em vez de 420 ms; uma pesquisa em todo o C: leva 45 ms (<a href="#benchmark">medições</a>).</td>
+<td width="33%" valign="top"><b>Leve</b><br>O shell inteiro usa 46 MB de memória; o explorer.exe usava 366 MB.</td>
+<td width="33%" valign="top"><b>Nativo</b><br>Pequenos programas Win32: sem .NET, sem Electron.</td>
+</tr>
+<tr>
+<td width="33%" valign="top"><b>Reversível</b><br>Cada valor é salvo antes de ser alterado e restaurado na desinstalação. Um botão remove tudo.</td>
+<td width="33%" valign="top"><b>Do seu jeito</b><br>Nove estilos e visuais salvos, incluindo o dock Liquid Glass Oxid (BETA), qualquer cor, barra em qualquer borda, 12 idiomas.</td>
+<td width="33%" valign="top"><b>Juntos</b><br>Ajuda, ideias e configurações em inglês e russo no <a href="https://discord.gg/5H4r7kBsxP">Discord</a>.</td>
+</tr>
+</table>
+
+## Capturas de tela
+
+<p align="center"><img src="docs/screenshots/explorer.webp" alt="Rust Explorer no tema Normal com abas, Acesso rápido, unidades e a pasta WinRustDemo" width="100%"></p>
+<p align="center"><sub><b>Rust Explorer</b> · Abas, Acesso rápido e uma pasta de projeto organizada — tema Normal</sub></p>
+
+<p align="center"><img src="docs/screenshots/task-manager.webp" alt="Página Desempenho do Gerenciador de Tarefas do WinRust com gráficos de CPU, memória, discos, Ethernet e GPU no tema Normal" width="100%"></p>
+<p align="center"><sub><b>Gerenciador de Tarefas</b> · Página Desempenho com CPU, memória, discos, Ethernet e GPU — tema Normal</sub></p>
+
+<p align="center"><img src="docs/screenshots/settings.webp" alt="Tela inicial das Configurações do WinRust com cartões coloridos para Tela, Som, Energia e armazenamento, Rede e mais, no tema Normal" width="100%"></p>
+<p align="center"><sub><b>Configurações</b> · Tela, som, energia, rede e mais — tema Normal</sub></p>
+
+<p align="center"><img src="docs/screenshots/notepad.webp" alt="Bloco de Notas do WinRust no tema Normal com notas de demonstração e barra de abas" width="100%"></p>
+<p align="center"><sub><b>Bloco de Notas</b> · Editor com abas que segue o tema do WinRust — tema Normal</sub></p>
 
 ## Instalação
 
@@ -42,6 +98,9 @@
 3. Escolha **Recomendada** e clique em **Instalar**: análise de disco, visualizador de fotos e Configurações; nada no Windows é substituído ou removido. Ou escolha **Escolher você mesmo** para o resto. A lista tem quatro seções: **Shell** (a barra de tarefas e a substituição do Explorer), **Substitutos de programas do Windows** (pesquisa, Gerenciador de Tarefas, Bloco de Notas, Calculadora e mais), **Apps que não mudam nada no Windows** e **Limpeza do Windows**. Ela começa como o sistema está: marque o que quiser e desmarque um componente instalado para removê-lo. Eles são instalados na ordem certa; um que falhe ou seja ignorado não impede os outros, e a última página mostra o resultado de cada um.
 
 **Teste antes:** sem nada instalado, a primeira página tem **Testar por 15 minutos sem instalar**: a barra, o Iniciar e as configurações rápidas rodam de uma pasta temporária, depois fecham e a barra de tarefas do Windows volta. Nada é instalado.
+
+<details>
+<summary><b>Atualizações, idioma e mais notas de instalação</b></summary>
 
 A Pesquisa do Windows é opcional: em um Windows enxugado (por exemplo, uma imagem LTSC sem o serviço Pesquisa do Windows) essa etapa é ignorada com um aviso, em vez de falhar a instalação.
 
@@ -52,6 +111,8 @@ Se o UAC pedir a senha de **outro administrador**, as configurações por usuár
 **Atualização manual:** baixe o novo `WinRust.exe` na página de versões, execute-o como administrador e selecione os componentes que quer atualizar ou instalar. Um `rust-explorer` existente continua selecionado por padrão nas atualizações. Suas configurações e os valores originais do Windows salvos permanecem.
 
 O instalador abre em inglês. A lista de idiomas fica no canto dele — English, Русский, 日本語, Português (Brasil), 简体中文, Čeština, Español, Deutsch, Français, Türkçe, 繁體中文, 한국어 (textos sem tradução aparecem em inglês) —, na engrenagem da barra (**Configurações da barra → Idioma**) e na página Personalização do rust-settings (**Idioma da interface**). A escolha fica em `%ProgramData%\WinRust\lang.txt` (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`, `ko`); todos os programas da WinRust em execução trocam em até um segundo, sem reiniciar (uma janela que monta alguns textos ao abrir, como menus ou cabeçalhos de coluna, os mostra no novo idioma na próxima vez que abrir).
+
+</details>
 
 ## Avisos de antivírus
 
@@ -79,6 +140,9 @@ Na desinstalação, o `rust-explorer` restaura os valores de inicialização dos
 
 ## O que é instalado
 
+<details>
+<summary><b>Mostrar todos os componentes e o que eles mudam no Windows</b></summary>
+
 | Plugin | O que você ganha | O que muda no Windows |
 |---|---|---|
 | **rust-search** | Pesquisa de arquivos em todas as unidades NTFS, Alt+Espaço. Com a topbar, Win+R abre o modo Executar dele: histórico, preenchimento de pastas (Tab), Ctrl+Shift+Enter executa como administrador. Win+S e Win+Q também abrem a pesquisa. Linhas instantâneas acima dos arquivos: uma calculadora (`2+2*2`, Enter copia), ferramentas e configurações do Windows pelo nome, `kill <nome>` encerra um programa, os comandos dos seus mods. A **loja de mods** fica fixada no topo do Iniciar (ou digite `mods`): mods da comunidade na linguagem de mods da WinRust (atalhos, comandos de pesquisa, temporizadores, reações a janelas / bateria / área de transferência, widgets na barra, expansões de texto; em sandbox, com as permissões mostradas antes de instalar), marcados **✓ Verificado por moderador** quando revisados e assinados ([crie o seu](mods/README.md)). Para manter pastas fora dos resultados, liste-as em `%APPDATA%\WinRust\search-exclude.txt`, uma por linha: `D:\Builds`, `W:` (unidade inteira) ou `node_modules` (em qualquer lugar); a próxima busca usa o arquivo. Para parar a indexação de uma unidade, desative a tarefa `rs-search-<letra>` no Agendador de Tarefas (admin): reinstalar e atualizar mantêm desativada. Busca no texto dos arquivos: `text:phrase *.rs C:\folder` (extensões e pasta são opcionais; padrão: seu perfil de usuário). Lê texto puro, PDF e documentos do Office, começando pelos arquivos alterados recentemente. Não há indexação em segundo plano: a primeira busca lê os arquivos e pode levar minutos (o antivírus verifica cada um ao ser aberto); as seguintes levam segundos. O que foi aprendido fica em `%LOCALAPPDATA%\rs-search\content.bin` (centenas de MB para centenas de milhares de arquivos). | Desativa o serviço Pesquisa do Windows, bloqueia o SearchHost.exe, oculta a caixa de pesquisa da barra de tarefas |
@@ -98,6 +162,8 @@ Na área de trabalho WinRust, clique com o botão direito em um espaço vazio e 
 
 Toda alteração é reversível: desinstalar devolve os valores que existiam antes.
 
+</details>
+
 ## Estilos
 
 A engrenagem na ponta esquerda da barra abre as **Configurações da barra**; um estilo escolhido na página **Tema** vale na hora para a barra, o gerenciador de arquivos (rust-explorer) e a janela de pesquisa (Alt+Espaço):
@@ -114,6 +180,9 @@ A engrenagem na ponta esquerda da barra abre as **Configurações da barra**; um
 | **Windows 7** (BETA) | Azul vítreo no estilo Aero, texto branco |
 | **Oxid** (BETA; por [@bloodyhill](https://github.com/bloodyhill)) | Dock e painéis Liquid Glass renderizados na GPU; o efeito de vidro pode ser desligado |
 
+<details>
+<summary><b>Visuais salvos, arquivos de tema e transparência das prévias</b></summary>
+
 A janela de configurações também define a posição da barra (embaixo, no topo, à esquerda ou à direita: uma barra lateral mostra só ícones e os painéis abrem ao lado dela), o tamanho dos ícones e o ocultar automático. Win+Alt+T coloca as janelas abertas lado a lado.
 
 A escolha fica em `%ProgramData%\WinRust\style.txt`.
@@ -126,9 +195,27 @@ O arquivo opcional `%ProgramData%\WinRust\windows-looks.txt` aceita `light=<nome
 
 Ative **Fundo transparente nas prévias** nas configurações da barra (seção de transparência) para deixar as bordas do Alt+Tab e das prévias translúcidas. Cartões, títulos e miniaturas ao vivo continuam sólidos. Fica desativado por padrão e independe da **Opacidade da barra**.
 
+</details>
+
 ## Benchmark
 
-Medições pontuais em uma única máquina (Windows 11 IoT Enterprise 10.0.26300, RTX 4060 Laptop, NTFS). Trate-as como ordens de grandeza, não como números de laboratório.
+Medições pontuais em uma máquina (Windows 11 IoT Enterprise 10.0.26300, RTX 4060 Laptop, NTFS). Trate como ordens de grandeza, não números de laboratório.
+
+<p align="center"><img src="docs/screenshots/benchmark.pt-BR.webp" alt="Gráfico de benchmark do WinRust: busca de arquivos 185× mais rápida, ZIP 64× mais rápido, 8× menos memória do shell e janelas de pasta 7× mais rápidas que o Windows" width="100%"></p>
+
+| O quê | Windows | WinRust | Diferença |
+|---|---:|---:|---:|
+| Pesquisa em todo o C: (`dir /s` vs rust-search) | 8,340 ms | 45 ms | **185×** |
+| Abrir uma janela de pasta | 420 ms | 60 ms | **7×** |
+| Memória do shell (quatro processos vs explorer.exe) | 366 MB | 46 MB | **8×** |
+| Compactar 5.000 arquivos em ZIP | 48.4 s | 0.75 s | **64×** |
+
+Em resumo: **61–99% mais rápido ou menor nos testes de tamanho/velocidade, igual em CPU ociosa e ao copiar um arquivo grande.**
+
+Página completa de desempenho: [winrust.dev/performance](https://winrust.dev/performance).
+
+<details>
+<summary><b>Todas as linhas do benchmark, ressalvas e carga em segundo plano</b></summary>
 
 | O quê | Windows | WinRust | Diferença |
 |---|---|---|---|
@@ -159,21 +246,7 @@ Os programas que ficam rodando, antes e depois da reescrita orientada a eventos 
 
 O que mudou: a barra segue os eventos das janelas em vez de listar todas as janelas duas vezes por segundo, e desenha o fundo uma vez em vez de a cada quadro; o rs-launcher não atualiza mais a lista inteira de processos a cada 2 s; o rs-shell parou de iniciar o reg.exe e de tirar instantâneos dos processos. A linha de CPU ociosa da tabela acima foi medida de outro jeito, antes deste trabalho.
 
-## Capturas de tela
-
-**Barra de tarefas**
-
-![Barra de tarefas na área de trabalho](docs/screenshots/taskbar.webp)
-
-**Gerenciador de Tarefas** (interface em russo)
-
-![Gerenciador de Tarefas](docs/screenshots/task-manager.webp)
-
-**Gerenciador de arquivos**
-
-![Gerenciador de arquivos](docs/screenshots/explorer.webp)
-
----
+</details>
 
 ## Comunidade
 
@@ -182,9 +255,71 @@ O que mudou: a barra segue os eventos das janelas em vez de listar todas as jane
 </p>
 <p align="center">Dúvidas, ajuda, ideias e o seu setup: converse com outros usuários e com o desenvolvedor, em inglês e russo.</p>
 
+## Histórico de estrelas
+
+<p align="center">
+  <a href="https://star-history.com/#Lemxy/WinRust&amp;Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Lemxy/WinRust&amp;type=Date&amp;theme=dark">
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Lemxy/WinRust&amp;type=Date">
+      <img alt="Gráfico do histórico de estrelas de Lemxy/WinRust" src="https://api.star-history.com/svg?repos=Lemxy/WinRust&amp;type=Date" width="100%">
+    </picture>
+  </a>
+</p>
+
+## Contribuidores
+
+<p align="center">Obrigado a todos que ajudam a construir o WinRust.</p>
+<p align="center">
+  <a href="https://github.com/Lemxy/WinRust/graphs/contributors">
+    <img src="https://contrib.rocks/image?repo=Lemxy/WinRust" alt="Contribuidores do WinRust">
+  </a>
+</p>
+
 ## Para desenvolvedores
 
+### Como as peças se encaixam
+
+```mermaid
+flowchart LR
+  installer["WinRust.exe<br/>plugin-launcher"]
+
+  subgraph shell["Shell"]
+    topbar["topbar"]
+    reshell["ReShell"]
+    explorer["rust-explorer"]
+    rsshell["rs-shell"]
+    search["rust-search"]
+    launcher["rs-launcher"]
+  end
+
+  subgraph tools["Apps e ferramentas"]
+    taskmgr["rtaskmgr-win32"]
+    rsdu["rs-du"]
+    wintools["wintools"]
+    settings["rust-settings"]
+    shortcuts["rust-shortcuts"]
+  end
+
+  installer --> topbar
+  installer --> explorer
+  installer --> search
+  installer --> taskmgr
+  installer --> wintools
+  installer --> settings
+  installer --> shortcuts
+
+  topbar --> reshell
+  topbar --> rsdu
+  explorer --> rsshell
+  search --> launcher
+  taskmgr --> rsdu
+```
+
+Todos os componentes ficam embutidos em um único instalador e são instalados na ordem de dependência. Cada plugin salva os valores do Windows que altera, para que a desinstalação possa restaurá-los.
+
 ### Estrutura
+
 ```
 src/            o instalador (plugin-launcher.exe)
   main.rs         a tabela de plugins PLUGINS: nome, textos, par instalar/desinstalar, ícone
@@ -200,9 +335,11 @@ scripts/        compilação, atualização, versão
 Tudo é um único workspace do cargo (um `Cargo.lock`, todos os exes em `target\release`). `plugins/rust-search` e `plugins/chrome-rs` são compilados separadamente porque precisam de `panic = "unwind"` (veja `Cargo.toml`).
 
 ### Adicionar um idioma
+
 `t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어")` e `tf!(…)` devolvem cada texto no idioma atual. Russo e inglês são obrigatórios; os outros são opcionais (`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`) e, sem eles, aparece o inglês. Os idiomas são o `Lang` em `common/src/lib.rs`.
 
 ### Compilação
+
 Requer Windows x64, Rust stable (1.88+) com a toolchain MSVC.
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
@@ -220,6 +357,7 @@ Resultado: `target\release\plugin-launcher.exe`, com todos os plugins dentro. Fe
 | `publish.ps1`, `release.ps1` | commit e push; versão no GitHub com o `WinRust.exe` |
 
 ### Linha de comando
+
 De um terminal **com direitos de administrador**:
 ```
 plugin-launcher list
@@ -236,7 +374,12 @@ Para ver o que a instalação faria sem mudar nada: `plugin-launcher install <pl
 Para incluir o `rust-explorer` em uma instalação em massa nova, execute `plugin-launcher install all rust-explorer --yes`. Se a `topbar` já estiver instalada, você pode instalar o `rust-explorer` sozinho.
 Vários plugins em um comando são instalados na ordem da tabela (topbar antes do rust-explorer); um que falhe não impede os demais. Códigos de saída: 0 sucesso, 1 erro (pelo menos um plugin falhou), 2 argumentos inválidos ou falta de `--yes`. Sem argumentos, a janela abre. Log de instalação: `%ProgramData%\plugin-launcher\install.log`.
 
+### Compatibilidade com a área de trabalho nativa
+
+Para mecanismos de papel de parede e organizadores de área de trabalho que precisam da área de trabalho do Explorador do Windows, o overlay oferece um [modo de área de trabalho nativa](docs/native-desktop.md) opcional. Ele mantém a barra de tarefas e as ferramentas do WinRust enquanto o Windows cuida dos ícones e menus da área de trabalho.
+
 ### Adicionar um plugin
+
 1. Um crate em `plugins/<nome>`, adicionado a `members` no `Cargo.toml` da raiz.
 2. Uma linha em `payload.txt`.
 3. `src/install/<nome>.rs` com um par instalar/desinstalar (e uma linha `mod` em `src/install/mod.rs`). Salve os valores originais antes de alterar qualquer coisa, para que a desinstalação possa devolvê-los.
@@ -250,5 +393,5 @@ Licenciado sob [MIT](LICENSE-MIT) ou [Apache-2.0](LICENSE-APACHE), à sua escolh
 
 <p align="center">
   <img src="assets/logo.svg" alt="" width="42"><br>
-  <sub>Feito com Rust · <a href="https://discord.gg/5H4r7kBsxP">Discord</a> · <a href="https://github.com/Lemxy/WinRust/issues/new">Reportar um bug</a> · Deixe uma estrela se o WinRust te ajudou</sub>
+  <sub>Feito com Rust · <a href="https://winrust.dev">winrust.dev</a> · <a href="https://discord.gg/5H4r7kBsxP">Discord</a> · <a href="https://github.com/Lemxy/WinRust/issues/new">Relatar um bug</a> · Dê uma estrela se o WinRust ajudar</sub>
 </p>

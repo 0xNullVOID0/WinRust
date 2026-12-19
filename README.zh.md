@@ -1,12 +1,11 @@
-<p align="center"><img src="assets/logo.svg" alt="WinRust" width="160"></p>
+<p align="center"><img src="assets/logo.svg" alt="WinRust" width="120"></p>
 
 <h1 align="center">WinRust</h1>
 
-**用 Rust 编写的 Windows 外壳：比系统自带的更快、更轻。** 一批原生小程序（不用 .NET，不用 Electron）替换掉 Windows 的部件：任务栏、资源管理器、文件搜索、任务管理器，另外还有磁盘清理、磁盘占用图和图片查看器。一个安装程序全部装好，一个按钮全部卸掉。
-
-[English](README.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [Português (Brasil)](README.pt-BR.md) | **简体中文** | [한국어](README.ko.md)
+<p align="center"><b>你的 Windows，去掉臃肿。</b><br>用 Rust 重写任务栏、文件资源管理器、文件搜索和任务管理器：原生、轻巧、快速。</p>
 
 <p align="center">
+  <a href="https://winrust.dev"><img src="https://img.shields.io/badge/website-winrust.dev-B7410E?style=for-the-badge" alt="官方网站：winrust.dev"></a>
   <a href="https://github.com/Lemxy/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/Lemxy/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
   <a href="https://github.com/Lemxy/WinRust/releases"><img src="https://img.shields.io/github/downloads/Lemxy/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
   <a href="https://github.com/Lemxy/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Lemxy/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
@@ -21,19 +20,76 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Lemxy/WinRust/releases/latest"><b>⬇ 下载 WinRust.exe</b></a> ·
+  <a href="https://winrust.dev"><b>官网</b></a> ·
+  <a href="https://github.com/Lemxy/WinRust/releases/latest"><b>下载 WinRust.exe</b></a> ·
   <a href="#安装">安装</a> ·
-  <a href="#装了些什么">包含什么</a> ·
+  <a href="#装了些什么">包含内容</a> ·
+  <a href="#基准测试">基准测试</a> ·
   <a href="#社区">社区</a> ·
   <a href="https://discord.gg/5H4r7kBsxP">Discord</a>
 </p>
 
-<p align="center"><img src="assets/th.jpg" alt="WinRust" width="480"></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <b>简体中文</b> · <a href="README.ko.md">한국어</a> · <a href="README.fr.md">Français</a></p>
+
+<p align="center"><img src="docs/screenshots/taskbar.webp" alt="正常主题下的 WinRust 桌面：顶部深色任务栏、应用图标、CPU 与内存小组件，以及干净的 Windows 11 壁纸" width="100%"></p>
 
 > [!WARNING]
 > **请先读这里。** WinRust 会关闭 Windows 搜索、隐藏任务栏，还可以把资源管理器当作外壳关掉。exe 没有代码签名，SmartScreen 会报警。安装程序会先尝试创建还原点（仅在开启“系统保护”时有效，且 24 小时内最多一个），所以仍建议先在一台备用机器或虚拟机里试。
 >
-> **请只从 [GitHub Releases](https://github.com/Lemxy/WinRust/releases) 下载。** WinRust 没有官方网站：`winrust.com` 与本项目无关。
+> **官方网站：[winrust.dev](https://winrust.dev)。** 请只从 [GitHub Releases](https://github.com/Lemxy/WinRust/releases) 下载；`winrust.com` 与本项目无关。
+
+> [!NOTE]
+> [winrust.dev](https://winrust.dev) 已经上线，正在做最后的润色。
+
+<details>
+<summary><b>目录</b></summary>
+
+- [为什么选择 WinRust](#为什么选择-winrust)
+- [截图](#截图)
+- [安装](#安装)
+- [杀毒软件报毒](#杀毒软件报毒)
+- [卸载](#卸载)
+- [装了些什么](#装了些什么)
+- [样式](#样式)
+- [基准测试](#基准测试)
+- [社区](#社区)
+- [Star 历史](#star-历史)
+- [贡献者](#贡献者)
+- [给开发者](#给开发者)
+- [许可证](#许可证)
+
+</details>
+
+## 为什么选择 WinRust
+
+<p align="center"><b>185×</b> 搜索提速 · <b>46 MB</b> 外壳内存 · <b>9</b> 种样式 · <b>12</b> 种语言</p>
+
+<table>
+<tr>
+<td width="33%" valign="top"><b>快速</b><br>打开文件夹窗口只需 60 ms，而系统自带要 420 ms；全盘搜索 C: 只需 45 ms（<a href="#基准测试">查看测量</a>）。</td>
+<td width="33%" valign="top"><b>轻量</b><br>整个外壳仅占 46 MB 内存；explorer.exe 要占 366 MB。</td>
+<td width="33%" valign="top"><b>原生</b><br>小巧的 Win32 程序：不用 .NET，不用 Electron。</td>
+</tr>
+<tr>
+<td width="33%" valign="top"><b>可逆</b><br>每项改动前都会保存原值，卸载时自动还原。一个按钮即可全部移除。</td>
+<td width="33%" valign="top"><b>随心定制</b><br>9 种样式和已保存外观，包括 Liquid Glass 的 Oxid 停靠栏（BETA）、任意配色、栏可放在任意边缘、支持 12 种语言。</td>
+<td width="33%" valign="top"><b>一起参与</b><br>在 <a href="https://discord.gg/5H4r7kBsxP">Discord</a> 上用英语或俄语获取帮助、分享点子和桌面配置。</td>
+</tr>
+</table>
+
+## 截图
+
+<p align="center"><img src="docs/screenshots/explorer.webp" alt="正常主题下的 Rust Explorer，显示标签页、快速访问、磁盘和 WinRustDemo 文件夹" width="100%"></p>
+<p align="center"><sub><b>Rust Explorer</b> · 标签页、快速访问和整洁的项目文件夹 — 正常主题</sub></p>
+
+<p align="center"><img src="docs/screenshots/task-manager.webp" alt="正常主题下的 WinRust 任务管理器性能页面，显示 CPU 图表、内存、磁盘、以太网和 GPU" width="100%"></p>
+<p align="center"><sub><b>任务管理器</b> · 性能页面：CPU、内存、磁盘、以太网和 GPU — 正常主题</sub></p>
+
+<p align="center"><img src="docs/screenshots/settings.webp" alt="正常主题下的 WinRust 设置首页，显示、声音、电源和存储、网络等彩色卡片" width="100%"></p>
+<p align="center"><sub><b>设置</b> · 显示、声音、电源、网络等一页搞定 — 正常主题</sub></p>
+
+<p align="center"><img src="docs/screenshots/notepad.webp" alt="正常主题下的 WinRust 记事本，显示演示笔记和标签栏" width="100%"></p>
+<p align="center"><sub><b>记事本</b> · 跟随 WinRust 主题的标签页编辑器 — 正常主题</sub></p>
 
 ## 安装
 
@@ -42,6 +98,9 @@
 3. 选择 **推荐** 并按 **安装**：磁盘分析、图片查看器和设置；不替换也不删除 Windows 的任何东西。其他组件在 **自己选择** 里挑。列表分为四部分：**外壳**（任务栏和替换资源管理器）、**替换 Windows 程序**（搜索、任务管理器、记事本、计算器等）、**不更改 Windows 的程序** 和 **Windows 清理**。勾选一开始与系统当前状态一致：勾上想要的，取消勾选已安装的组件即可移除。组件会按正确顺序安装；某个失败或被跳过不会中断其它组件，最后一页列出每个组件的结果。
 
 **先试用：** 尚未安装任何组件时，第一页有 **免安装试用 15 分钟**：任务栏、开始菜单和快速设置从临时文件夹运行，结束后关闭，Windows 任务栏恢复。不会安装任何东西。
+
+<details>
+<summary><b>更新、语言与更多安装说明</b></summary>
 
 Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 搜索服务的去臃肿 LTSC 镜像），这一步会被跳过并给出警告，而不是让安装失败。
 
@@ -52,6 +111,8 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 **手动更新：** 从 releases 页面下载新的 `WinRust.exe`，以管理员身份运行，选要更新或安装的组件。更新时已安装的 `rust-explorer` 默认保持勾选。你的设置和保存下来的 Windows 原值都会保留。
 
 安装程序打开时是英文。右上角是语言下拉框（English、Русский、日本語、Português (Brasil)、简体中文、Čeština、Español、Deutsch、Français、Türkçe、繁體中文（没有译文的文本显示英文）），任务栏的齿轮里也有同一份列表（**任务栏设置 → 语言**），rust-settings 的「个性化」页里同样可以切换（**界面语言**）。选择保存在 `%ProgramData%\WinRust\lang.txt`（`en`、`ru`、`ja`、`pt`、`zh`、`cs`、`es`、`de`、`fr`、`tr`、`zh-TW`、`ko`）：所有正在运行的 WinRust 程序都会在一秒内切换，无需重启（窗口打开时生成的部分文字，比如菜单或列标题，会在下次打开时换成新语言）。
+
+</details>
 
 ## 杀毒软件报毒
 
@@ -79,6 +140,9 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 
 ## 装了些什么
 
+<details>
+<summary><b>展开全部组件及其对 Windows 的改动</b></summary>
+
 | 插件 | 你会得到什么 | 它改动了 Windows 的什么 |
 |---|---|---|
 | **rust-search** | 覆盖全部 NTFS 驱动器的文件搜索，Alt+Space。配合 topbar 时 Win+R 打开它的「运行」模式：历史记录、文件夹补全（Tab）、Ctrl+Shift+Enter 以管理员身份运行。Win+S 和 Win+Q 也能打开搜索。文件结果上方有即时结果：计算器（`2+2*2`，Enter 复制）、按名称打开 Windows 工具和设置、`kill <名称>` 结束程序、你的模组里的命令。**模组商店**固定在开始菜单顶部（或输入 `mods`）：用 WinRust 模组语言写的社区模组（快捷键、搜索命令、定时器、对窗口 / 电池 / 剪贴板的响应、任务栏小组件、文本扩展；在沙盒中运行，安装前显示所需权限），经审核并签名的标有 **✓ 已审核**（[制作自己的模组](mods/README.md)）。要把文件夹排除在结果之外，请在 `%APPDATA%\WinRust\search-exclude.txt` 中每行填写一项：`D:\Builds`（该文件夹及其内容）、`W:`（整个驱动器）或 `node_modules`（任意位置的同名文件或文件夹）；下次搜索即生效。要停止索引某个驱动器，请在任务计划程序（管理员）中禁用对应的 `rs-search-<盘符>` 任务：重装和更新会保持其禁用状态。搜索文件内容：`text:phrase *.rs C:\folder`（扩展名和文件夹可省略，默认搜索用户配置文件夹）。读取纯文本、PDF 和 Office 文档，优先处理最近修改的文件。没有后台索引：首次搜索需要读取文件，可能耗时几分钟（杀毒软件会在打开时逐个扫描），之后只需几秒。记录的内容保存在 `%LOCALAPPDATA%\rs-search\content.bin`（几十万个文件约占几百 MB）。 | 关闭 Windows 搜索服务、拦截 SearchHost.exe、隐藏任务栏搜索框 |
@@ -98,6 +162,8 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 
 每一处改动都是可逆的：卸载会把原来的值放回去。
 
+</details>
+
 ## 样式
 
 栏左端的齿轮打开**任务栏设置**；在它的**主题**页选一个样式，会立刻应用到栏、文件管理器（rust-explorer）和搜索窗口（Alt+Space）：
@@ -114,6 +180,9 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 | **Windows 7** (BETA) | 类 Aero 毛玻璃蓝配白色文字 |
 | **Oxid** (BETA; [@bloodyhill](https://github.com/bloodyhill)) | 在 GPU 上渲染的 Liquid Glass 停靠栏与面板；玻璃效果可关闭 |
 
+<details>
+<summary><b>已保存外观、主题文件与预览透明度</b></summary>
+
 设置窗口还能设置栏的位置（底部、顶部、左侧或右侧：侧栏只显示图标，面板在旁边弹出）、图标大小和自动隐藏。按 Win+Alt+T 可平铺打开的窗口。
 
 选择保存在 `%ProgramData%\WinRust\style.txt`。
@@ -126,9 +195,27 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 
 在**任务栏设置**的透明度部分开启**窗口预览使用透明背景**，Alt+Tab 和任务栏窗口预览的外缘会透出后面的内容，卡片、标题和实时缩略图仍保持实色。该选项默认关闭，独立于**任务栏不透明度**。
 
+</details>
+
 ## 基准测试
 
 在一台机器上的一次性测量（Windows 11 IoT Enterprise 10.0.26300、RTX 4060 Laptop、NTFS）。把它们看作数量级，而不是实验室数据。
+
+<p align="center"><img src="docs/screenshots/benchmark.zh.webp" alt="WinRust 基准测试图表：文件搜索快 185×、ZIP 压缩快 64×、外壳内存少 8×、文件夹窗口快 7×" width="100%"></p>
+
+| 项目 | Windows | WinRust | 差距 |
+|---|---:|---:|---:|
+| 全盘搜索 C:（`dir /s` 对比 rust-search） | 8,340 ms | 45 ms | **185×** |
+| 打开文件夹窗口 | 420 ms | 60 ms | **7×** |
+| 外壳内存（四个进程对比 explorer.exe） | 366 MB | 46 MB | **8×** |
+| 把 5,000 个文件打包成 ZIP | 48.4 s | 0.75 s | **64×** |
+
+一句话：**在大小/速度测试中快或小 61–99%，在闲置 CPU 和复制单个大文件上与 Explorer 持平。**
+
+完整性能页面：[winrust.dev/performance](https://winrust.dev/performance)。
+
+<details>
+<summary><b>完整基准数据、说明与后台负载</b></summary>
 
 | 项目 | Windows | WinRust | 差别 |
 |---|---|---|---|
@@ -146,22 +233,7 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 
 一句话：**在大小/速度测试里快或小 61–99%，在闲置 CPU 和复制单个大文件上与资源管理器持平。** 需要注意：rs 搜索的是一份现成的 MFT 索引（为此占用 53 MB 内存），而 `dir` 和 PowerShell 要从头遍历磁盘；测试时 explorer.exe 还开着窗口在运行，所以内存上的优势被略微夸大了；没有与 Windows 搜索和系统自带的任务管理器对比。复制和 ZIP 测试（`cargo test -p rust-explorer --release bench -- --ignored`）是对刚写入的数据各跑一次，两边都从内存缓存里读；我们的 ZIP 略大（0.9 MB vs 0.7 MB），因为每个文件都在自己的核心上单独压缩。
 
-## 截图
-
-**任务栏**
-
-![桌面上的任务栏](docs/screenshots/taskbar.webp)
-![运行框](docs/screenshots/run.webp)
-
-**任务管理器**（俄文界面）
-
-![任务管理器](docs/screenshots/task-manager.webp)
-
-**文件管理器**
-
-![文件管理器](docs/screenshots/explorer.webp)
-
----
+</details>
 
 ## 社区
 
@@ -170,9 +242,71 @@ Windows 搜索是可选项：在精简过的 Windows 上（例如去掉 Windows 
 </p>
 <p align="center">提问、求助、想法和你的桌面配置：在 Discord 上用英语或俄语和其他用户及开发者交流。</p>
 
+## Star 历史
+
+<p align="center">
+  <a href="https://star-history.com/#Lemxy/WinRust&amp;Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Lemxy/WinRust&amp;type=Date&amp;theme=dark">
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Lemxy/WinRust&amp;type=Date">
+      <img alt="Lemxy/WinRust 的 Star 历史图表" src="https://api.star-history.com/svg?repos=Lemxy/WinRust&amp;type=Date" width="100%">
+    </picture>
+  </a>
+</p>
+
+## 贡献者
+
+<p align="center">感谢每一位参与建设 WinRust 的人。</p>
+<p align="center">
+  <a href="https://github.com/Lemxy/WinRust/graphs/contributors">
+    <img src="https://contrib.rocks/image?repo=Lemxy/WinRust" alt="WinRust 贡献者">
+  </a>
+</p>
+
 ## 给开发者
 
+### 各部分如何协作
+
+```mermaid
+flowchart LR
+  installer["WinRust.exe<br/>plugin-launcher"]
+
+  subgraph shell["外壳"]
+    topbar["topbar"]
+    reshell["ReShell"]
+    explorer["rust-explorer"]
+    rsshell["rs-shell"]
+    search["rust-search"]
+    launcher["rs-launcher"]
+  end
+
+  subgraph tools["应用与工具"]
+    taskmgr["rtaskmgr-win32"]
+    rsdu["rs-du"]
+    wintools["wintools"]
+    settings["rust-settings"]
+    shortcuts["rust-shortcuts"]
+  end
+
+  installer --> topbar
+  installer --> explorer
+  installer --> search
+  installer --> taskmgr
+  installer --> wintools
+  installer --> settings
+  installer --> shortcuts
+
+  topbar --> reshell
+  topbar --> rsdu
+  explorer --> rsshell
+  search --> launcher
+  taskmgr --> rsdu
+```
+
+所有组件都内嵌在同一个安装程序中，并按依赖顺序安装。每个插件都会保存它修改过的 Windows 原值，卸载时可以完整还原。
+
 ### 目录结构
+
 ```
 src/            安装程序（plugin-launcher.exe）
   main.rs         插件表 PLUGINS：名字、文案、安装/卸载函数对、图标
@@ -188,9 +322,11 @@ scripts/        构建、更新、发布
 全部是一个 cargo workspace（一份 `Cargo.lock`，所有 exe 都在 `target\release`）。`plugins/rust-search` 和 `plugins/chrome-rs` 单独构建，因为它们需要 `panic = "unwind"`（见 `Cargo.toml`）。
 
 ### 添加一种语言
+
 `t!("русский", "english", ja: "日本語", pt: "português", zh: "中文", ko: "한국어")` 和 `tf!(…)` 会返回当前语言的文本。俄文和英文必填，其余可选（`ja:`, `pt:`, `zh:`, `cs:`, `es:`, `de:`, `fr:`, `tr:`, `tw:`, `ko:`），缺省时显示英文。语言列表就是 `common/src/lib.rs` 里的 `Lang`。
 
 ### 构建
+
 需要 Windows x64、Rust stable（1.88+）和 MSVC 工具链。
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
@@ -208,6 +344,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 | `publish.ps1`、`release.ps1` | 提交并推送；带 `WinRust.exe` 的 GitHub 发布 |
 
 ### 命令行
+
 在**有管理员权限**的终端里：
 ```
 plugin-launcher list
@@ -224,7 +361,12 @@ plugin-launcher autoupdate               (立刻检查一次更新：WinRust-upd
 要在全新批量安装里带上 `rust-explorer`，运行 `plugin-launcher install all rust-explorer --yes`。如果 `topbar` 已经装好，也可以单独安装 `rust-explorer`。
 一条命令里的多个插件按插件表的顺序安装（topbar 在 rust-explorer 之前）；某个失败不会中断其余的。退出码：0 成功，1 出错（至少一个插件失败），2 参数不对或缺少 `--yes`。不带参数时打开窗口。安装日志：`%ProgramData%\plugin-launcher\install.log`。
 
+### 原生桌面兼容
+
+对于需要 Windows 资源管理器桌面的壁纸引擎和桌面整理工具，覆盖层提供可选的 [原生桌面模式](docs/native-desktop.md)。它会保留 WinRust 任务栏和工具，同时由 Windows 管理桌面图标与菜单。
+
 ### 添加一个插件
+
 1. 在 `plugins/<name>` 建一个 crate，并加到根 `Cargo.toml` 的 `members` 里。
 2. 在 `payload.txt` 里加一行。
 3. 写 `src/install/<name>.rs`，里面一对安装/卸载函数（并在 `src/install/mod.rs` 里加 `mod` 行）。改动任何东西之前先保存原值，这样卸载才能还原。
@@ -238,5 +380,5 @@ plugin-launcher autoupdate               (立刻检查一次更新：WinRust-upd
 
 <p align="center">
   <img src="assets/logo.svg" alt="" width="42"><br>
-  <sub>用 Rust 打造 · <a href="https://discord.gg/5H4r7kBsxP">Discord</a> · <a href="https://github.com/Lemxy/WinRust/issues/new">报告问题</a> · 如果 WinRust 对你有用，请点个 Star</sub>
+  <sub>用 Rust 打造 · <a href="https://winrust.dev">winrust.dev</a> · <a href="https://discord.gg/5H4r7kBsxP">Discord</a> · <a href="https://github.com/Lemxy/WinRust/issues/new">反馈问题</a> · 如果 WinRust 对你有帮助，欢迎点个 Star</sub>
 </p>
