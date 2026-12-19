@@ -8,20 +8,41 @@ pub(super) fn power_off_marker() -> PathBuf {
 }
 
 /// The buttons of the pill; none when switched off in the bar's settings (#208), and the pill takes no room then.
-pub(super) fn power_keys() -> &'static [i32] {
+pub(super) fn power_keys() -> Vec<i32> {
     static HIB: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    pill_keys(opt(Opt::Keyboard) != 0, power_shown(), *HIB.get_or_init(winrust_common::power::can_hibernate))
+    pill_keys(opt(Opt::Keyboard) != 0, power_shown(), *HIB.get_or_init(winrust_common::power::can_hibernate), opt(Opt::PowerOrder))
 }
 
-/// The pill's keys: `keyboard` adds the touch keyboard, `shown` the power buttons, `hibernate` the Hibernate button.
-fn pill_keys(keyboard: bool, shown: bool, hibernate: bool) -> &'static [i32] {
-    match (keyboard, shown, hibernate) {
-        (true, true, true) => &[KEYB, POW_R, POW_H, POW_S],
-        (true, true, false) => &[KEYB, POW_R, POW_S],
-        (true, false, _) => &[KEYB],
-        (false, true, true) => &[POW_R, POW_H, POW_S],
-        (false, true, false) => &[POW_R, POW_S],
-        (false, false, _) => &[],
+/// The pill's keys: `keyboard` adds the touch keyboard, `shown` the power buttons, `hibernate` the Hibernate button,
+/// `order` the chosen power button order (see `OPTS`: 0 Restart, Hibernate, Shut down; 1 Restart, Shut down,
+/// Hibernate; 2 Hibernate, Restart, Shut down; 3 Hibernate, Shut down, Restart; 4 Shut down, Hibernate, Restart;
+/// 5 Shut down, Restart, Hibernate; unknown falls back to 0).
+fn pill_keys(keyboard: bool, shown: bool, hibernate: bool, order: u32) -> Vec<i32> {
+    let mut keys = Vec::new();
+    if keyboard {
+        keys.push(KEYB);
+    }
+    if shown {
+        let preset: [i32; 3] = match order {
+            1 => [POW_R, POW_S, POW_H],
+            2 => [POW_H, POW_R, POW_S],
+            3 => [POW_H, POW_S, POW_R],
+            4 => [POW_S, POW_H, POW_R],
+            5 => [POW_S, POW_R, POW_H],
+            _ => [POW_R, POW_H, POW_S],
+        };
+        keys.extend(preset.into_iter().filter(|&k| hibernate || k != POW_H));
+    }
+    keys
+}
+
+/// The localized word on a power button, shared by the tooltip and the settings' "Power button order" choice.
+pub(crate) fn power_name(key: i32) -> &'static str {
+    match key {
+        POW_R => t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启", es: "Reiniciar", de: "Neu starten", fr: "Redémarrer", tr: "Yeniden başlat", tw: "重新啟動"),
+        POW_S => t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机", es: "Apagar", de: "Herunterfahren", fr: "Arrêter", tr: "Bilgisayarı kapat", tw: "關機"),
+        POW_H => t!("Гибернация", "Hibernate", ja: "休止状態", pt: "Hibernar", zh: "休眠", es: "Hibernar", de: "Ruhezustand", fr: "Veille prolongée", tr: "Hazırda beklet", tw: "休眠"),
+        _ => "",
     }
 }
 
@@ -471,14 +492,39 @@ mod tests {
 
     #[test]
     fn pill_keys_follow_keyboard_shown_and_hibernate() {
-        assert_eq!(pill_keys(true, true, true), [KEYB, POW_R, POW_H, POW_S].as_slice());
-        assert_eq!(pill_keys(true, true, false), [KEYB, POW_R, POW_S].as_slice());
-        assert_eq!(pill_keys(true, false, true), [KEYB].as_slice());
-        assert_eq!(pill_keys(true, false, false), [KEYB].as_slice());
-        assert_eq!(pill_keys(false, true, true), [POW_R, POW_H, POW_S].as_slice());
-        assert_eq!(pill_keys(false, true, false), [POW_R, POW_S].as_slice());
-        assert!(pill_keys(false, false, true).is_empty());
-        assert!(pill_keys(false, false, false).is_empty());
+        assert_eq!(pill_keys(true, true, true, 0), [KEYB, POW_R, POW_H, POW_S]);
+        assert_eq!(pill_keys(true, true, false, 0), [KEYB, POW_R, POW_S]);
+        assert_eq!(pill_keys(true, false, true, 0), [KEYB]);
+        assert_eq!(pill_keys(true, false, false, 0), [KEYB]);
+        assert_eq!(pill_keys(false, true, true, 0), [POW_R, POW_H, POW_S]);
+        assert_eq!(pill_keys(false, true, false, 0), [POW_R, POW_S]);
+        assert!(pill_keys(false, false, true, 0).is_empty());
+        assert!(pill_keys(false, false, false, 0).is_empty());
+    }
+
+    #[test]
+    fn pill_keys_follow_power_order() {
+        let all = [
+            [POW_R, POW_H, POW_S],
+            [POW_R, POW_S, POW_H],
+            [POW_H, POW_R, POW_S],
+            [POW_H, POW_S, POW_R],
+            [POW_S, POW_H, POW_R],
+            [POW_S, POW_R, POW_H],
+        ];
+        for (i, want) in all.iter().enumerate() {
+            let order = i as u32;
+            assert_eq!(pill_keys(false, true, true, order), *want);
+            assert_eq!(pill_keys(true, true, true, order), [KEYB, want[0], want[1], want[2]]);
+            // with hibernation off the two left keep the preset's relative order
+            let two = if i < 3 { [POW_R, POW_S] } else { [POW_S, POW_R] };
+            assert_eq!(pill_keys(false, true, false, order), two);
+            assert_eq!(pill_keys(true, true, false, order), [KEYB, two[0], two[1]]);
+            assert_eq!(pill_keys(false, false, true, order), [] as [i32; 0]);
+        }
+        assert_eq!(pill_keys(false, true, true, 99), [POW_R, POW_H, POW_S]);
+        assert_eq!(pill_keys(true, true, false, 99), [KEYB, POW_R, POW_S]);
+        assert_eq!(pill_keys(true, true, true, u32::MAX), [KEYB, POW_R, POW_H, POW_S]);
     }
 
     #[test]
