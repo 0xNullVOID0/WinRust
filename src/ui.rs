@@ -147,6 +147,14 @@ thread_local! {
 static PICK: [std::sync::atomic::AtomicBool; PLUGINS.len()] = [const { std::sync::atomic::AtomicBool::new(false) }; PLUGINS.len()];
 
 /// What "update selected" can refresh: installed components, not the extras (debloat and purge would run again).
+fn open_update_page() {
+    UPD_ONLY.set(true);
+    updatable().for_each(|i| PICK[i].store(true, Relaxed));
+    MSG.lock().unwrap().0.clear();
+    PAGE.set(1);
+    HOVER.set(None);
+}
+
 fn updatable() -> impl Iterator<Item = usize> {
     ready().filter(|&i| INSTALLED[i].load(Relaxed))
 }
@@ -589,7 +597,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 if n_pick == 0 { (t!("Ничего не выбрано", "Nothing selected", ja: "未選択", pt: "Nada selecionado", zh: "未选择").to_string(), 3) } else { (tf!("Обновить ({n_pick})", "Update ({n_pick})", ja: "更新 ({n_pick})", pt: "Atualizar ({n_pick})", zh: "更新（{n_pick}）"), 0) }
             } else { match (to_rm.len(), to_add.len()) {
                 (0, 0) if n_inst == 0 => (t!("Ничего не выбрано", "Nothing selected", ja: "未選択", pt: "Nada selecionado", zh: "未选择", es: "No hay nada seleccionado", de: "Nichts ausgewählt", fr: "Aucun composant sélectionné", tr: "Hiçbir şey seçilmedi", tw: "未選取任何項目").to_string(), 3),
-                (0, 0) => (t!("Нет изменений", "No changes", ja: "変更なし", pt: "Nenhuma alteração", zh: "没有更改").to_string(), 3),
+                (0, 0) => (t!("Обновить…", "Update…", ja: "更新…", pt: "Atualizar…", zh: "更新…").to_string(), 0), // not a dead button on an installed set (#932)
                 (0, a) => (tf!("Установить ({a})", "Install ({a})", ja: "インストール ({a})", pt: "Instalar ({a})", zh: "安装（{a}）", es: "Instalar ({a})", de: "Installieren ({a})", fr: "Installer ({a})", tr: "Yükle ({a})", tw: "安裝（{a}）"), 0),
                 (r, 0) => (tf!("Удалить ({r})", "Remove ({r})", ja: "削除 ({r})", pt: "Remover ({r})", zh: "移除（{r}）", es: "Quitar ({r})", de: "Entfernen ({r})", fr: "Supprimer ({r})", tr: "Kaldır ({r})", tw: "移除（{r}）"), 2),
                 (r, a) => (tf!("Применить +{a} −{r}", "Apply +{a} −{r}", ja: "適用 +{a} −{r}", pt: "Aplicar +{a} −{r}", zh: "应用 +{a} −{r}", es: "Aplicar +{a} −{r}", de: "Anwenden +{a} −{r}", fr: "Appliquer +{a} −{r}", tr: "Uygula +{a} -{r}", tw: "套用 +{a} −{r}"), 0),
@@ -799,7 +807,7 @@ pub(crate) unsafe fn hit(hwnd: HWND, lp: isize) -> Option<usize> {
             if inside(back_box()) {
                 return Some(ID_BACK);
             }
-            let off = if UPD_ONLY.get() { picked().is_empty() } else { diff() == (vec![], vec![]) };
+            let off = if UPD_ONLY.get() { picked().is_empty() } else { diff() == (vec![], vec![]) && updatable().next().is_none() };
             (inside(primary_box()) && !off).then_some(ID_MAIN)
         }
         3 => {
@@ -966,11 +974,11 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             start(hwnd, STARTING, move || apply_steps(h, steps, false));
         }
         (0, ID_UPD_PAGE) => {
-            UPD_ONLY.set(true);
-            updatable().for_each(|i| PICK[i].store(true, Relaxed));
-            MSG.lock().unwrap().0.clear();
-            PAGE.set(1);
-            HOVER.set(None);
+            open_update_page();
+            repaint();
+        }
+        (1, ID_MAIN) if !UPD_ONLY.get() && diff() == (vec![], vec![]) => {
+            open_update_page();
             repaint();
         }
         (0, ID_TRY) => {
