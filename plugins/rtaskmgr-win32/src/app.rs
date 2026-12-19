@@ -1597,8 +1597,9 @@ impl App {
         }
         let (y, mo, d, h, mi, s) = sys::local_time();
         let dir = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_default().join("Desktop");
-        let path = dir.join(format!("rtaskmgr-{}-{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}.csv", page_title(ui.page)));
-        drop(ui);
+        let name = format!("rtaskmgr-{}-{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}.csv", page_title(ui.page));
+        drop(ui); // the dialog pumps messages: nothing may stay borrowed
+        let Some(path) = save_csv_as(self.win.handle.hwnd().unwrap_or(std::ptr::null_mut()) as _, &dir, &name) else { return };
         match std::fs::write(&path, out) {
             Ok(()) => self.toast(&tf!("Сохранено: {}", "Saved: {}", ja: "保存しました: {}", pt: "Salvo: {}", zh: "已保存：{}", es: "Guardado: {}", de: "Gespeichert: {}", fr: "Enregistré : {}", tr: "Kaydedildi: {}", tw: "已儲存：{}", path.display())),
             Err(e) => self.toast(&tf!("Не удалось сохранить CSV: {e}", "Could not save CSV: {e}", ja: "CSV を保存できませんでした: {e}", pt: "Não foi possível salvar o CSV: {e}", zh: "无法保存 CSV：{e}", es: "No se pudo guardar el CSV: {e}", de: "CSV konnte nicht gespeichert werden: {e}", fr: "Impossible d’enregistrer le CSV : {e}", tr: "CSV kaydedilemedi: {e}", tw: "無法儲存 CSV：{e}")),
@@ -1826,6 +1827,28 @@ fn priority_rule_name(procs: &[Proc], pids: &[u32]) -> Option<String> {
 
 fn priority_rule_menu() -> MI {
     MI::Sub(t!("Всегда использовать приоритет", "Always use priority", ja: "常に使用する優先度", pt: "Sempre usar prioridade", zh: "始终使用优先级", es: "Usar siempre la prioridad", de: "Priorität immer verwenden", fr: "Toujours utiliser la priorité", tr: "Her zaman bu önceliği kullan", tw: "一律使用優先順序", ko: "항상 우선순위 사용"), sys::PRIORITIES.iter().map(|p| MI::Item(p.0, Act::RulePriority(p.1))).collect())
+}
+
+/// "Save as" for a CSV export, starting on the Desktop; None when cancelled.
+fn save_csv_as(owner: windows_sys::Win32::Foundation::HWND, dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::UI::Controls::Dialogs::{GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW};
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let mut file = [0u16; 1024];
+    for (to, c) in file.iter_mut().zip(name.encode_utf16().take(1023)) {
+        *to = c;
+    }
+    let (dir, filter, ext) = (wide(dir.as_os_str()), wide("CSV\0*.csv\0".as_ref()), wide("csv".as_ref()));
+    let mut o: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    o.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+    (o.hwndOwner, o.lpstrFile, o.nMaxFile) = (owner, file.as_mut_ptr(), file.len() as u32);
+    (o.lpstrInitialDir, o.lpstrFilter, o.lpstrDefExt) = (dir.as_ptr(), filter.as_ptr(), ext.as_ptr());
+    o.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if unsafe { GetSaveFileNameW(&mut o) } == 0 {
+        return None;
+    }
+    let n = file.iter().position(|&c| c == 0).unwrap_or(0);
+    Some(std::ffi::OsString::from_wide(&file[..n]).into())
 }
 
 #[cfg(test)]
