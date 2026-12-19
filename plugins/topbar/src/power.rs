@@ -9,12 +9,25 @@ pub(super) fn power_off_marker() -> PathBuf {
 
 /// The buttons of the pill; none when switched off in the bar's settings (#208), and the pill takes no room then.
 pub(super) fn power_keys() -> &'static [i32] {
-    match (opt(Opt::Keyboard) != 0, power_shown()) {
-        (true, true) => &[KEYB, POW_R, POW_S],
-        (true, false) => &[KEYB],
-        (false, true) => &[POW_R, POW_S],
-        (false, false) => &[],
+    static HIB: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    pill_keys(opt(Opt::Keyboard) != 0, power_shown(), *HIB.get_or_init(winrust_common::power::can_hibernate))
+}
+
+/// The pill's keys: `keyboard` adds the touch keyboard, `shown` the power buttons, `hibernate` the Hibernate button.
+fn pill_keys(keyboard: bool, shown: bool, hibernate: bool) -> &'static [i32] {
+    match (keyboard, shown, hibernate) {
+        (true, true, true) => &[KEYB, POW_R, POW_H, POW_S],
+        (true, true, false) => &[KEYB, POW_R, POW_S],
+        (true, false, _) => &[KEYB],
+        (false, true, true) => &[POW_R, POW_H, POW_S],
+        (false, true, false) => &[POW_R, POW_S],
+        (false, false, _) => &[],
     }
+}
+
+/// Hibernate's glyph, shared by the pill and Start's power row: the clock (Segoe Fluent's power ring is half drawn).
+pub(crate) fn hibernate_glyph() -> &'static str {
+    "\u{E823}"
 }
 
 pub(crate) fn power_shown() -> bool {
@@ -43,8 +56,21 @@ pub(crate) unsafe fn ask_power(p: u8) -> bool {
     MessageBoxW(BAR.load(Relaxed) as HWND, wide(power_question(p)).as_ptr(), wide("WinRust").as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES
 }
 
-/// Restart or shut down after a confirmation, so a stray click does not end the session.
+/// Restart, shut down or hibernate after a confirmation, so a stray click does not end the session.
 pub(super) unsafe fn power_click(key: i32) {
+    if !power_keys().contains(&key) {
+        return;
+    }
+    if key == POW_H {
+        if !winrust_common::power::can_hibernate() {
+            return;
+        }
+        // No pre-selected: Enter must not hibernate by accident
+        if MessageBoxW(BAR.load(Relaxed) as HWND, wide(power_question(4)).as_ptr(), wide("WinRust").as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND | MB_DEFBUTTON2) == IDYES {
+            let _ = Command::new("shutdown.exe").arg("/h").creation_flags(NO_WINDOW).spawn();
+        }
+        return;
+    }
     let (q, arg) = if key == POW_R {
         (t!("Перезагрузить компьютер?", "Restart the computer?", ja: "コンピューターを再起動しますか?", pt: "Reiniciar o computador?", zh: "要重启计算机吗？", es: "¿Reiniciar el equipo?", de: "Computer neu starten?", fr: "Redémarrer l’ordinateur ?", tr: "Bilgisayar yeniden başlatılsın mı?", tw: "要重新啟動電腦嗎？"), "/r")
     } else {
@@ -259,7 +285,7 @@ pub(super) unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, 
     for (i, &k) in power_keys().iter().enumerate() {
         let rc = cell(l.power.0 + i as i32 * sc(32), sc(32));
         glow(dc, k, hot == k, rc, mix(pal().bg, pal().hover, 0.6), mix(pal().hover, pal().accent, 0.35), sc(8));
-        text(dc, match k { POW_R => "\u{E777}", POW_S => "\u{E7E8}", _ => "\u{E765}" }, rc, pal().text, DT_CENTER);
+        text(dc, match k { POW_R => "\u{E777}", POW_S => "\u{E7E8}", POW_H => hibernate_glyph(), _ => "\u{E765}" }, rc, pal().text, DT_CENTER);
     }
 }
 
@@ -441,5 +467,22 @@ mod tests {
             DestroyWindow(w);
             assert!(!seen_by_other);
         }
+    }
+
+    #[test]
+    fn pill_keys_follow_keyboard_shown_and_hibernate() {
+        assert_eq!(pill_keys(true, true, true), [KEYB, POW_R, POW_H, POW_S].as_slice());
+        assert_eq!(pill_keys(true, true, false), [KEYB, POW_R, POW_S].as_slice());
+        assert_eq!(pill_keys(true, false, true), [KEYB].as_slice());
+        assert_eq!(pill_keys(true, false, false), [KEYB].as_slice());
+        assert_eq!(pill_keys(false, true, true), [POW_R, POW_H, POW_S].as_slice());
+        assert_eq!(pill_keys(false, true, false), [POW_R, POW_S].as_slice());
+        assert!(pill_keys(false, false, true).is_empty());
+        assert!(pill_keys(false, false, false).is_empty());
+    }
+
+    #[test]
+    fn hibernate_glyph_is_the_clock() {
+        assert_eq!(hibernate_glyph(), "\u{E823}");
     }
 }
