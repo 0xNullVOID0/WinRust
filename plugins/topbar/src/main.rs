@@ -247,6 +247,7 @@ struct TIcon {
     hwnd: HWND, // the app's callback window
     uid: u32,
     guid: [u8; 16], // zero unless the app identifies the icon by GUID
+    pid: u32,       // process that registered the icon: a GUID icon may only be changed by it
     icon: HICON,    // our own copy
     cb: u32,        // uCallbackMessage
     ver: u32,       // NIM_SETVERSION value; >= 4 means the NOTIFYICON_VERSION_4 message format
@@ -365,7 +366,7 @@ mod tray_flyout_tests {
             assert!(!flyout.is_null() && !owner.is_null());
             TRAYFLY.set(flyout);
             const CALLBACK: u32 = WM_APP + 16;
-            TAPPS.set(vec![TIcon { hwnd: owner, uid: 7, guid: [0; 16], icon: null_mut(), cb: CALLBACK,
+            TAPPS.set(vec![TIcon { hwnd: owner, uid: 7, guid: [0; 16], pid: 0, icon: null_mut(), cb: CALLBACK,
                 ver: 0, hidden: false, tip: String::new(), key: "tray-test".into() }]);
             let at = (sc(18) << 16 | sc(18)) as LPARAM;
             for (click, release) in [(WM_LBUTTONDOWN, WM_LBUTTONUP), (WM_RBUTTONDOWN, WM_RBUTTONUP)] {
