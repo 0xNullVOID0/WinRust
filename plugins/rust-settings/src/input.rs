@@ -57,6 +57,9 @@ pub(super) unsafe fn finish_confirm(hwnd: HWND, keep: bool) {
     unsafe {
         KillTimer(hwnd, 1);
         APP.with_borrow_mut(|a| a.pending = 0);
+        if keep {
+            display::keep_scale();
+        }
         match (keep, display::current()) {
             (true, Some(m)) => {
                 display::apply(m, true);

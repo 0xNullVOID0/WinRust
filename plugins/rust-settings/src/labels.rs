@@ -181,7 +181,11 @@ pub(super) unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
             }
         }
         (Op::Orient, _) if display::orientation() != Some(i as u32) && display::set_orientation(i as u32, false) => confirm(),
-        (Op::Scale, _) => drop(display::set_scale_index(i)),
+        (Op::Scale, _) => {
+            if display::set_scale_index(i) {
+                confirm();
+            }
+        }
         (Op::Monitor, _) => display::select_monitor(i),
         (Op::Look(id), _) => look::choose(id, i),
         (Op::UiLang, _) => {
