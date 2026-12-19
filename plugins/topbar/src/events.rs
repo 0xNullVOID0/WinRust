@@ -39,12 +39,35 @@ pub(super) unsafe fn repaint_if_changed(hwnd: HWND, tick: bool) {
     }
 }
 
+/// Centers Windows' `OpenWith.exe` dialog once when it opens (it can spawn off-screen without Explorer as the shell).
+/// If the user later drags the dialog, it stays where they put it until closed and reopened.
+unsafe fn center_open_with_once(ev: u32, w: HWND) {
+    use std::sync::atomic::AtomicUsize;
+    static LAST_HWND: AtomicUsize = AtomicUsize::new(0);
+    let key = w as usize;
+    if ev == 0x8001 {
+        if LAST_HWND.load(Relaxed) == key {
+            LAST_HWND.store(0, Relaxed);
+        }
+        return;
+    }
+    if !matches!(ev, 0x0003 | 0x8002 | 0x8018) || LAST_HWND.load(Relaxed) == key || GetAncestor(w, GA_PARENT) != GetDesktopWindow() {
+        return;
+    }
+    let mut pid = 0;
+    GetWindowThreadProcessId(w, &mut pid);
+    if pid != 0 && i18n::proc::exe_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("openwith.exe")) && i18n::place::reposition_dialog(w as _, true) {
+        LAST_HWND.store(key, Relaxed);
+    }
+}
+
 /// Window events (WINEVENT_OUTOFCONTEXT: delivered on the bar's thread inside GetMessageW). Instead of enumerating every
 /// window twice a second, the bar looks again ~30 ms after something that can change a button happened.
 pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK, ev: u32, w: HWND, id: i32, child: i32, _: u32, _: u32) {
     if id != 0 || child != 0 || w.is_null() {
         return; // only whole windows (not carets, cursors, parts of controls)
     }
+    center_open_with_once(ev, w);
     if ev == 0x8001 || (ev == 0x8003 && IsWindowVisible(w) == 0) {
         if ev == 0x8001 { dnd::note_window(w, false); }
         sw_remove_window(w); // EVENT_OBJECT_DESTROY / HIDE (including apps that close to the tray)

@@ -936,26 +936,15 @@ mod sh {
         v
     }
 
-    /// Dialogs the shell opens for a command ("Open with" > choose another app, Properties) can land partly off screen on some
-    /// setups. For a few seconds after the command, any new window that sticks out of its monitor is moved back inside.
+    /// Dialogs the shell opens for a command ("Open with" > choose another app, Properties) can land partly or fully off
+    /// screen on some setups. For a few seconds after the command, any new window that sticks out of its monitor is centered
+    /// back inside the monitor's work area (works on any resolution, DPI, and multi-monitor layout).
     pub(crate) fn keep_on_screen(before: Vec<isize>) {
-        std::thread::spawn(move || unsafe {
+        std::thread::spawn(move || {
             for _ in 0..40 {
                 std::thread::sleep(std::time::Duration::from_millis(150));
                 for h in top_windows().into_iter().filter(|h| !before.contains(h)) {
-                    let h = HWND(h as *mut c_void);
-                    let mut r = RECT::default();
-                    if !IsWindowVisible(h).as_bool() || IsZoomed(h).as_bool() || GetWindowRect(h, &mut r).is_err() || r.right <= r.left { continue; }
-                    let mut mi = windows::Win32::Graphics::Gdi::MONITORINFO { cbSize: size_of::<windows::Win32::Graphics::Gdi::MONITORINFO>() as u32, ..Default::default() };
-                    let mon = windows::Win32::Graphics::Gdi::MonitorFromWindow(h, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST);
-                    if !windows::Win32::Graphics::Gdi::GetMonitorInfoW(mon, &mut mi).as_bool() { continue; }
-                    let a = mi.rcWork;
-                    if r.right - r.left > a.right - a.left || r.bottom - r.top > a.bottom - a.top { continue; } // maximized-like: not a stray dialog
-                    let x = r.left.min(a.right - (r.right - r.left)).max(a.left);
-                    let y = r.top.min(a.bottom - (r.bottom - r.top)).max(a.top);
-                    if (x, y) != (r.left, r.top) {
-                        let _ = SetWindowPos(h, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                    }
+                    let _ = winrust_common::place::reposition_dialog(h as _, false);
                 }
             }
         });
