@@ -1097,6 +1097,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 fn main() {
     unsafe {
+        // `topbar --activate <app id>`: the short-lived helper of an elevated bar (see activate_app); no bar, no hooks
+        let argv: Vec<String> = std::env::args().collect();
+        if let Some(id) = activate_request(&argv) {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            std::process::exit(if activate_here(id) { 0 } else { 1 }); // the exit code tells whether the app started
+        }
         if std::env::args().any(|a| a == "--restore") {
             show_taskbar(saved_taskbar_state().unwrap_or(ABS_ALWAYSONTOP as usize));
             forget_taskbar_state();

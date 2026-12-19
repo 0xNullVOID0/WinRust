@@ -154,7 +154,27 @@ pub(super) unsafe fn msix_app_id(lnk: &str) -> Option<String> {
 }
 
 /// Starts a Store app by its app id. false = it did not start (the caller falls back to explorer).
+/// The activation manager starts the app with the CALLER's token. The bar runs elevated (the logon task), so a Store app
+/// opened from it (Terminal, Notepad) came up as administrator, and an elevated app cannot receive files dragged in
+/// from normal windows (UIPI). Elevated, the bar therefore has `topbar --activate <id>` do it with the desktop user's token.
+/// Never with the bar's admin token: when the helper cannot start, false lets the caller's own fallback run.
 pub(super) unsafe fn activate_app(aumid: &str) -> bool {
+    if winrust_common::proc::elevated() {
+        let Ok(exe) = std::env::current_exe() else { return false };
+        AllowSetForegroundWindow(u32::MAX); // ASFW_ANY: the helper's app has to come to the front
+        return winrust_common::launch::executable_args(&exe, &["--activate", aumid]);
+    }
+    activate_here(aumid)
+}
+
+/// `topbar --activate <app id>`: the app id after the flag, None without one.
+pub(super) fn activate_request(args: &[String]) -> Option<&str> {
+    let i = args.iter().position(|a| a == "--activate")?;
+    args.get(i + 1).map(String::as_str).filter(|id| !id.trim().is_empty())
+}
+
+/// Starts a Store app with this process's own token.
+pub(super) unsafe fn activate_here(aumid: &str) -> bool {
     use windows::Win32::UI::Shell::{ACTIVATEOPTIONS, ApplicationActivationManager, IApplicationActivationManager};
     CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_ALL)
         .and_then(|m| m.ActivateApplication(PCWSTR(wide(aumid).as_ptr()), PCWSTR::null(), ACTIVATEOPTIONS(0)))
@@ -201,5 +221,20 @@ pub(super) unsafe fn open(path: &[u16]) {
     // host and does not become a shell or raise a taskbar.
     if Command::new("explorer.exe").arg(&p).spawn().is_err() {
         ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&p).as_ptr(), null(), null(), SW_SHOWNORMAL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_helper_gets_the_app_id_after_its_flag() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(activate_request(&args(&["topbar.exe", "--activate", "Pkg_8wekyb3d8bbwe!App"])), Some("Pkg_8wekyb3d8bbwe!App"));
+        assert_eq!(activate_request(&args(&["topbar.exe", "--activate"])), None);
+        assert_eq!(activate_request(&args(&["topbar.exe", "--activate", " "])), None);
+        assert_eq!(activate_request(&args(&["topbar.exe"])), None);
+        assert_eq!(activate_request(&args(&["topbar.exe", "--preview", "menu"])), None);
     }
 }
