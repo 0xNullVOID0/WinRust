@@ -65,7 +65,6 @@ use windows_sys::Win32::{
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const STORAGE_SENSE: &str = r"Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy";
 const NT: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-const WINRUST_ARP: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\WinRust";
 
 enum Row {
     /// On when the DWORD equals `on_when`; a missing value counts as `default`.

@@ -6,25 +6,17 @@
 //! A running exe cannot be overwritten but can be renamed: the old one becomes `<name>.exe.old` (deleted on the next run)
 //! and the new one is used from the program's next start (sign-in, reboot, or when rs-shell restarts it).
 use crate::*;
+mod engine;
 mod manifest;
 mod swap;
-use manifest::{VersionAction, marker_outdated, sha256_hex, ver, version_action, verify};
-use swap::swap_all;
+use engine::{ReleaseConfig, ReleaseTransport, apply_targets, check_release, latest_newer_version, needs_update};
+use i18n::install::{ARP_KEY as ARP, autoupdate_enabled, home, self_exe, version_file};
+use manifest::{marker_outdated, sha256_hex, ver};
 
 /// The owner's ed25519 public key (`winrust-sign keygen`). The private half never enters the repository.
 const KEY: &str = include_str!("../../update-key.pub");
 pub(crate) const BASE: &str = "https://github.com/Lemxy/WinRust/releases";
 const TASK: &str = "WinRust-update";
-/// The "Installed apps" entry: WinRust can be removed from Windows Settings even when the downloaded exe is gone (#178).
-const ARP: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\WinRust";
-
-fn home() -> PathBuf {
-    program_files().join("WinRust")
-}
-
-fn self_exe() -> PathBuf {
-    home().join("WinRust.exe")
-}
 
 /// Where a released file lives once installed (debloat.exe in two places). Names are the ones in payload.txt.
 fn targets(name: &str) -> Vec<PathBuf> {
@@ -48,9 +40,13 @@ fn targets(name: &str) -> Vec<PathBuf> {
 
 /// curl.exe ships with Windows 10 1803+ and Windows 11 (schannel TLS, the system's certificates).
 /// shortcut: no proxy from the user's settings (the task runs as SYSTEM); switch to WinHTTP if someone needs one.
-fn fetch(url: &str, dst: &Path) -> Result<(), String> {
-    let curl = PathBuf::from(env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
-    run(&curl.to_string_lossy(), &["-fsSL", "--retry", "2", "--max-time", "600", "-o", &dst.to_string_lossy(), url])
+struct CurlTransport;
+
+impl ReleaseTransport for CurlTransport {
+    fn fetch(&self, url: &str, dst: &Path) -> Result<(), String> {
+        let curl = PathBuf::from(env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
+        run(&curl.to_string_lossy(), &["-fsSL", "--retry", "2", "--max-time", "600", "-o", &dst.to_string_lossy(), url])
+    }
 }
 
 /// Leftovers of earlier swaps whose program has exited since.
@@ -101,27 +97,6 @@ pub(crate) fn autoupdate(now: bool) -> Result<String, String> {
     r.and(own)
 }
 
-/// Whether an installed target should be replaced, or (for newly bundled `oxid-settings.exe`) installed alongside an existing `topbar.exe`.
-fn needs_update(name: &str, t: &Path, sha: &str) -> bool {
-    match fs::read(t) {
-        Ok(b) => sha256_hex(&b) != sha,
-        // a companion that a newer release added to an installed plugin
-        Err(_) => !t.exists() && (name == "oxid-settings.exe" && bar_dir().join("topbar.exe").is_file() || name == "rs-wallpaper.exe" && st_dir().join("rust-settings.exe").is_file()),
-    }
-}
-
-/// Swaps existing targets atomically and copies any newly bundled companion target that is not yet on disk.
-fn apply_targets(tmp: &Path, targets: &[PathBuf]) -> Result<(), String> {
-    let (existing, missing): (Vec<PathBuf>, Vec<PathBuf>) = targets.iter().cloned().partition(|t| t.exists());
-    if !existing.is_empty() {
-        swap_all(tmp, &existing)?;
-    }
-    for t in &missing {
-        put(tmp, t)?;
-    }
-    Ok(())
-}
-
 /// A release may ship WinRust.exe alone (the plugins ride inside it). Once the auto-updater has put such a release in
 /// (version.txt is this copy's own version), this copy replaces installed plugins that differ from the ones it carries,
 /// once per version (plugins.txt). A plugin updated by hand afterwards (`update`, a dev build) is left alone.
@@ -140,7 +115,7 @@ fn from_self(work: &Path) -> Result<String, String> {
             continue;
         }
         let tmp = work.join(name);
-        match fs::write(&tmp, bytes).map_err(|e| format!("{name}: {e}")).and_then(|_| apply_targets(&tmp, &stale)) {
+        match fs::write(&tmp, bytes).map_err(|e| format!("{name}: {e}")).and_then(|_| apply_targets(&tmp, &stale, &put)) {
             Ok(()) => done.push(*name),
             Err(e) => errs.push(e),
         }
@@ -162,65 +137,20 @@ pub(crate) fn current() -> &'static str {
 
 /// Asks GitHub for the latest signed manifest (only to compare versions, nothing is installed); remembers a newer one in `NEWER`.
 pub(crate) fn look_for_update() -> Option<String> {
-    let work = env::temp_dir().join(format!("winrust-vercheck-{}", std::process::id()));
-    fs::create_dir_all(&work).ok()?;
-    let r = (|| {
-        let (mt, ms) = (work.join("manifest.txt"), work.join("manifest.sig"));
-        fetch(&format!("{BASE}/latest/download/manifest.txt"), &mt).ok()?;
-        fetch(&format!("{BASE}/latest/download/manifest.sig"), &ms).ok()?;
-        let m = verify(&fs::read(&mt).ok()?, &fs::read_to_string(&ms).ok()?, KEY).ok()?;
-        (ver(&m.version)? > ver(current())?).then_some(m.version)
-    })();
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let work = env::temp_dir().join(format!("winrust-vercheck-{}-{nonce}", std::process::id()));
+    fs::create_dir(&work).ok()?;
+    let r = latest_newer_version(BASE, &work, KEY, current(), &CurlTransport);
     let _ = fs::remove_dir_all(&work);
     *NEWER.lock().unwrap() = r.clone();
     r
 }
 
 fn check(work: &Path) -> Result<String, String> {
-    let (mt, ms) = (work.join("manifest.txt"), work.join("manifest.sig"));
-    fetch(&format!("{BASE}/latest/download/manifest.txt"), &mt)?;
-    fetch(&format!("{BASE}/latest/download/manifest.sig"), &ms)?;
-    let text = fs::read(&mt).map_err(|e| e.to_string())?;
-    let sig = fs::read_to_string(&ms).map_err(|e| e.to_string())?;
-    let m = verify(&text, &sig, KEY)?;
-    // Only a newer release replaces anything: an older signed manifest is a rollback attack, an equal one would
-    // overwrite a local build of the same version.
-    let new_v = ver(&m.version).ok_or("manifest version is not like v1.2.3")?;
-    let vfile = home().join("version.txt");
-    let recorded = fs::read_to_string(&vfile).ok().and_then(|s| ver(s.trim()));
     let running = env::current_exe().ok().and_then(|p| p.canonicalize().ok()).zip(self_exe().canonicalize().ok());
     let running_own = running.is_some_and(|(running, own)| running == own).then(|| ver(current())).flatten();
-    match version_action(&new_v, recorded.as_deref(), running_own.as_deref()) {
-        VersionAction::Rollback => {
-            return Err(tf!("{}: релиз старше установленного, отказ", "{}: older than the installed release, refused", ja: "{}: インストール済みのリリースより古いため拒否しました", pt: "{}: mais antiga que a versão instalada, recusada", zh: "{}：比已安装的版本旧，已拒绝", es: "{}: es anterior a la versión instalada, rechazada", de: "{}: Version älter als die installierte, abgelehnt", fr: "{} : version antérieure à celle installée, mise à jour refusée", tr: "{}: kurulu sürümden eski; reddedildi", tw: "{}：版本舊於目前已安裝的發行版本，已拒絕", m.version));
-        }
-        VersionAction::UpToDate => {
-            return Ok(tf!("{}: всё актуально", "{}: up to date", ja: "{}: 最新です", pt: "{}: atualizado", zh: "{}：已是最新", es: "{}: al día", de: "{}: auf dem neuesten Stand", fr: "{} : à jour", tr: "{}: güncel", tw: "{}：已是最新版本", m.version));
-        }
-        VersionAction::Proceed => {}
-    }
-    let (mut done, mut errs) = (vec![], vec![]);
-    for (sha, name) in &m.files {
-        let stale: Vec<PathBuf> = targets(name).into_iter().filter(|t| needs_update(name, t, sha)).collect();
-        if stale.is_empty() {
-            continue; // not installed, or already this version
-        }
-        let tmp = work.join(name);
-        // GitHub turns spaces in asset names into dots
-        let got = fetch(&format!("{BASE}/download/{}/{}", m.version, name.replace(' ', ".")), &tmp).and_then(|_| {
-            let b = fs::read(&tmp).map_err(|e| e.to_string())?;
-            if sha256_hex(&b) == *sha { Ok(()) } else { Err(tf!("{name}: хеш не совпадает с манифестом", "{name}: hash does not match the manifest", ja: "{name}: ハッシュがマニフェストと一致しません", pt: "{name}: o hash não corresponde ao manifesto", zh: "{name}：哈希与清单不匹配", es: "{name}: el hash no coincide con el manifiesto", de: "{name}: Hash stimmt nicht mit dem Manifest überein", fr: "{name} : le hachage ne correspond pas au manifeste", tr: "{name}: hash değeri manifestoyla uyuşmuyor", tw: "{name}：雜湊值與資訊清單不符")) }
-        });
-        match got.and_then(|_| apply_targets(&tmp, &stale)) {
-            Ok(()) => done.push(name.as_str()),
-            Err(e) => errs.push(e),
-        }
-    }
-    let msg = if done.is_empty() { tf!("{}: всё актуально", "{}: up to date", ja: "{}: 最新です", pt: "{}: atualizado", zh: "{}：已是最新", es: "{}: al día", de: "{}: auf dem neuesten Stand", fr: "{} : à jour", tr: "{}: güncel", tw: "{}：已是最新版本", m.version) } else { tf!("{}: обновлено {}", "{}: updated {}", ja: "{}: {} を更新しました", pt: "{}: atualizado {}", zh: "{}：已更新 {}", es: "{}: actualizado {}", de: "{}: {} aktualisiert", fr: "{} : {} mis à jour", tr: "{}: {} güncellendi", tw: "{}：已更新 {}", m.version, done.join(", ")) };
-    if errs.is_empty() {
-        let _ = fs::write(&vfile, &m.version); // failed files are retried: the version is recorded only when all went through
-        Ok(msg)
-    } else { Err(format!("{msg}; {}", errs.join("; "))) }
+    let cfg = ReleaseConfig { base: BASE, work, home: &home(), running_own: running_own.as_deref(), key: KEY };
+    check_release(&cfg, &CurlTransport, &targets, &put)
 }
 
 /// After install / uninstall: the task and the installer copy exist exactly while at least one plugin is installed.
@@ -232,11 +162,6 @@ pub(crate) fn updater_sync() {
         let _ = run("reg", &["delete", ARP, "/f"]);
         let _ = fs::remove_dir_all(home()); // fails harmlessly if this very copy is running
     }
-}
-
-/// Whether automatic updates are enabled (HKLM\...\Uninstall\WinRust AutoUpdate != 0).
-pub(crate) fn autoupdate_enabled() -> bool {
-    out("reg", &["query", ARP, "/v", "AutoUpdate"]).ok().and_then(|s| i18n::reg::value(&s).map(|(_, d)| d != "0x0" && d != "0")).unwrap_or(true)
 }
 
 /// Turns automatic updates on or off: persists `AutoUpdate` in HKLM and enables or disables the scheduled task.
@@ -262,7 +187,7 @@ fn enable() -> Result<(), String> {
     if !same {
         put(&me, &self_exe())?;
         // installed by hand over an older release: the old marker kept About on it (#836); from_self now brings the other plugins
-        let marker = home().join("version.txt");
+        let marker = version_file();
         if fs::read_to_string(&marker).is_ok_and(|s| marker_outdated(&s, current())) {
             soft("version.txt", fs::write(&marker, current()).map_err(|e| e.to_string()));
         }
