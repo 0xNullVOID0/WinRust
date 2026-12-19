@@ -43,17 +43,6 @@ pub(super) fn in_seen_order(wins: &mut [HWND]) {
     SEEN.with_borrow(|s| wins.sort_by_key(|&w| s.iter().position(|&x| x == w as isize)));
 }
 
-#[cfg(test)]
-mod seen_tests {
-    #[test]
-    fn focusing_a_window_does_not_reorder_previews() {
-        let mut seen = Vec::new();
-        super::note_seen(&mut seen, &[3, 2, 1]);
-        super::note_seen(&mut seen, &[1, 4, 3]); // 1 came to the front, 2 closed, 4 is new
-        assert_eq!(seen, [1, 3, 4]);
-    }
-}
-
 pub(super) fn build_buttons(wins: Vec<HWND>) -> Vec<Btn> {
     SEEN.with_borrow_mut(|s| note_seen(s, &wins.iter().map(|&w| w as isize).collect::<Vec<_>>()));
     let split = uncombine();
@@ -625,4 +614,15 @@ pub(super) unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     let n = primary_n() as i32 + l.lead - i32::from(sl);
     let (d, i) = (x - l.x0, (x - l.x0) / (l.bw + l.gap));
     if d < 0 && corner && n > 0 { first() } else if d < 0 || d % (l.bw + l.gap) >= l.bw || i >= n { NONE } else { slot_key(i, lead_keys(), opt(Opt::StartFirst) != 0, sl) }
+}
+
+#[cfg(test)]
+mod seen_tests {
+    #[test]
+    fn focusing_a_window_does_not_reorder_previews() {
+        let mut seen = Vec::new();
+        super::note_seen(&mut seen, &[3, 2, 1]);
+        super::note_seen(&mut seen, &[1, 4, 3]); // 1 came to the front, 2 closed, 4 is new
+        assert_eq!(seen, [1, 3, 4]);
+    }
 }
