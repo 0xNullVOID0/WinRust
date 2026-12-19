@@ -2259,8 +2259,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             if wp != h as usize { ui::nav_refresh_pins(); }
             return 0;
         }
-        if !desk() && m == WM_ACTIVATE && (wp & 0xffff) != WA_INACTIVE as usize {
-            ui::nav_refresh_pins();
+        if !desk() && m == WM_ACTIVATE {
+            if (wp & 0xffff) != WA_INACTIVE as usize { ui::nav_refresh_pins(); } else { ui::dismiss_tip(); }
         }
         let style_changed = m == winrust_common::style::msg();
         let windows_changed = (m == WM_THEMECHANGED || (m == WM_SETTINGCHANGE && wp == 0))
