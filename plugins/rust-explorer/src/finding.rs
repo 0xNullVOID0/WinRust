@@ -3,6 +3,91 @@
 
 use super::*;
 
+/// Server of a bare `\\server` (or `\\server\`) UNC path: no share part. Such a path lists the server's shares.
+pub(super) fn unc_server(p: &Path) -> Option<String> {
+    let s = p.to_string_lossy();
+    let rest = s.strip_prefix(r"\\")?;
+    if rest.starts_with('?') || rest.starts_with('.') { return None; }
+    let rest = rest.trim_end_matches('\\');
+    if rest.is_empty() || rest.contains(['\\', '/']) { return None; }
+    Some(rest.to_string())
+}
+
+/// Server of a `\\server\share` root (not a folder inside the share): the parent of such a root is `\\server`.
+pub(super) fn unc_root_server(p: &Path) -> Option<String> {
+    let s = p.to_string_lossy();
+    let rest = s.trim_end_matches('\\').strip_prefix(r"\\")?;
+    if rest.starts_with('?') || rest.starts_with('.') { return None; }
+    let (server, share) = rest.split_once('\\')?;
+    if server.is_empty() || share.is_empty() || share.contains(['\\', '/']) { return None; }
+    Some(server.to_string())
+}
+
+/// Shares of `server` as rows of `\\server` (hidden and admin shares left out). None = the server did not answer.
+pub(super) fn shares_of(server: &str) -> Option<Vec<String>> {
+    use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
+    use windows_sys::Win32::NetworkManagement::NetManagement::{MAX_PREFERRED_LENGTH, NetApiBufferFree};
+    use windows_sys::Win32::Storage::FileSystem::{NetShareEnum, SHARE_INFO_1, STYPE_DISKTREE, STYPE_MASK, STYPE_SPECIAL};
+    let name = w(&format!(r"\\{server}"));
+    let mut out = Vec::new();
+    let mut resume = 0u32;
+    loop {
+        let mut buf: *mut u8 = ptr::null_mut();
+        let (mut read, mut total) = (0u32, 0u32);
+        let rc = unsafe { NetShareEnum(name.as_ptr(), 1, &mut buf, MAX_PREFERRED_LENGTH, &mut read, &mut total, &mut resume) };
+        if !buf.is_null() {
+            if rc == 0 || rc == ERROR_MORE_DATA {
+                let items = unsafe { std::slice::from_raw_parts(buf as *const SHARE_INFO_1, read as usize) };
+                for it in items {
+                    let ty = it.shi1_type;
+                    if ty & STYPE_MASK != STYPE_DISKTREE || ty & STYPE_SPECIAL != 0 || it.shi1_netname.is_null() { continue; }
+                    let n = wstr(it.shi1_netname);
+                    if !n.is_empty() && !n.ends_with('$') { out.push(n); }
+                }
+            }
+            unsafe { NetApiBufferFree(buf as _); }
+        }
+        if rc == 0 { break; }
+        if rc != ERROR_MORE_DATA { return None; }
+    }
+    out.sort_by_key(|a| a.to_lowercase());
+    Some(out)
+}
+
+/// Last share list seen for a server: `\\server` is listed again on reload and when going up from a share root.
+static SHARES: std::sync::Mutex<Option<(String, Vec<String>)>> = std::sync::Mutex::new(None);
+
+pub(super) fn clear_shares() {
+    if let Ok(mut g) = SHARES.lock() { *g = None; }
+}
+
+/// Cached `shares_of`: the worker has just enumerated the server when the folder is loaded.
+pub(super) fn shares_of_cached(server: &str) -> Option<Vec<String>> {
+    if let Ok(g) = SHARES.lock() {
+        if let Some((s, v)) = g.as_ref() {
+            if s.eq_ignore_ascii_case(server) { return Some(v.clone()); }
+        }
+    }
+    let v = shares_of(server)?;
+    if let Ok(mut g) = SHARES.lock() { *g = Some((server.to_string(), v.clone())); }
+    Some(v)
+}
+
+/// Connects to `\\server` (IPC$, which asks for a login when the server wants one) and lists its shares.
+/// Blocks while the server answers and the login box is open: call it on a thread of its own.
+pub(super) fn net_list_shares(h: HWND, server: &str) -> Option<Vec<String>> {
+    use windows_sys::Win32::NetworkManagement::WNet::{CONNECT_INTERACTIVE, CONNECT_TEMPORARY, NETRESOURCEW, RESOURCETYPE_ANY, WNetAddConnection3W};
+    let mut name = w(&format!(r"\\{server}\IPC$"));
+    let mut rn: NETRESOURCEW = unsafe { std::mem::zeroed() };
+    rn.dwType = RESOURCETYPE_ANY;
+    rn.lpRemoteName = name.as_mut_ptr();
+    let rc = unsafe { WNetAddConnection3W(h as _, &rn, ptr::null(), ptr::null(), CONNECT_INTERACTIVE | CONNECT_TEMPORARY) };
+    if rc != 0 && rc != 1219 { return None; } // 1219 ERROR_SESSION_CREDENTIAL_CONFLICT: an older login may still work
+    let v = shares_of(server)?;
+    if let Ok(mut g) = SHARES.lock() { *g = Some((server.to_string(), v.clone())); }
+    Some(v)
+}
+
 /// `\\server\share` of a UNC path (no `\\?\` or `\\.\` forms): the part Windows connects to.
 pub(super) fn unc_share(p: &Path) -> Option<PathBuf> {
     use std::path::{Component, Prefix};
@@ -266,7 +351,7 @@ fn folder_sizes_yield_between_batches_and_drop_cancelled_totals() {
 
 #[cfg(test)]
 mod unc_tests {
-    use super::unc_share;
+    use super::{unc_root_server, unc_server, unc_share};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -277,6 +362,21 @@ mod unc_tests {
         assert_eq!(share(r"\\NAS\Media\"), Some(PathBuf::from(r"\\NAS\Media")));
         for other in [r"C:\Users", r"D:", r"\\?\C:\Users", r"\\.\COM1", r"\\nas", "", "media", r"/nas/media"] {
             assert_eq!(share(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_bare_server_lists_its_shares_and_a_share_root_goes_up_to_the_server() {
+        assert_eq!(unc_server(Path::new(r"\\nas")), Some("nas".into()));
+        assert_eq!(unc_server(Path::new(r"\\192.168.31.248")), Some("192.168.31.248".into()));
+        assert_eq!(unc_server(Path::new(r"\\nas\")), Some("nas".into()));
+        for other in [r"\\nas\media", r"\\nas\media\films", r"C:\Users", r"\\?\UNC\nas\media", r"\\.\pipe\x", r"\\", "", r"/nas"] {
+            assert_eq!(unc_server(Path::new(other)), None, "{other}");
+        }
+        assert_eq!(unc_root_server(Path::new(r"\\nas\media")), Some("nas".into()));
+        assert_eq!(unc_root_server(Path::new(r"\\nas\media\")), Some("nas".into()));
+        for other in [r"\\nas", r"\\nas\media\films", r"C:\Users", r"\\?\UNC\nas\media", ""] {
+            assert_eq!(unc_root_server(Path::new(other)), None, "{other}");
         }
     }
 }

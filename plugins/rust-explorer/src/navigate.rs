@@ -15,6 +15,26 @@ pub(super) fn nav(h: HWND, back: bool) {
 
 pub(super) fn w(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 
+/// Opens `p` from the address bar or the left pane: network paths connect on a worker (the server and the login box
+/// can wait), everything else loads right away.
+pub(super) fn open_path(h: HWND, p: PathBuf) {
+    if let Some(server) = unc_server(&p) {
+        let hw = h as usize; // HWND is not Send
+        std::thread::spawn(move || {
+            let ok = net_list_shares(hw as HWND, &server).is_some();
+            unsafe { PostMessageW(hw as HWND, WM_NET, Box::into_raw(Box::new((p, ok))) as usize, 0) };
+        });
+    } else if unc_share(&p).is_some() && !p.is_dir() {
+        let hw = h as usize; // HWND is not Send
+        std::thread::spawn(move || {
+            let ok = net_connect(hw as HWND, &p);
+            unsafe { PostMessageW(hw as HWND, WM_NET, Box::into_raw(Box::new((p, ok))) as usize, 0) };
+        });
+    } else {
+        load(h, p);
+    }
+}
+
 pub(super) fn put(h: HWND, msg: u32, wp: usize, lp: isize) -> isize { unsafe { SendMessageW(h, msg, wp, lp) } }
 
 pub(super) fn wstr(p: *const u16) -> String {
@@ -125,6 +145,8 @@ pub(super) fn window_target() -> (PathBuf, Option<String>) {
 }
 
 pub(super) fn up_target(path: &Path) -> Option<PathBuf> {
+    if unc_server(path).is_some() { return Some(THIS_PC.into()); } // \\server: up to This PC
+    if let Some(server) = unc_root_server(path) { return Some(PathBuf::from(format!(r"\\{server}"))); } // \\server\share: up to the server's shares
     path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
         .or_else(|| path.has_root().then(|| THIS_PC.into()))
 }

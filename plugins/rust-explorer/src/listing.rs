@@ -299,6 +299,11 @@ pub(super) fn date_text(ft: u64) -> String {
 /// None = `dir` itself is unreadable. The rows carry their date group; headings are added by the caller.
 pub(super) fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
     if this_pc(dir) { return Some(ui::drive_rows()); }
+    if let Some(server) = unc_server(dir) { // bare \\server: its shares, like Explorer's network computer
+        let mut rows: Vec<Row> = shares_of_cached(&server)?.into_iter().map(|name| Row { name, dir: true, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect();
+        sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed), false);
+        return Some(rows);
+    }
     let grouped = group_on(dir);
     if sh::is_portable(dir) {
         let mut rows: Vec<Row> = sh::portable_rows(dir)?.into_iter().map(|(name, folder)| Row { name, dir: folder, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: -1 }).collect();
@@ -331,7 +336,10 @@ pub(super) fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
 
 /// Loads `dir` into the file list and the active tab. Unreadable dir (access denied, gone) leaves the view unchanged.
 /// Never call with ST borrowed: the list sends GETDISPINFO back into the window proc.
-pub(super) fn changed_at(dir: &Path) -> Option<std::time::SystemTime> { fs::metadata(dir).and_then(|m| m.modified()).ok() }
+pub(super) fn changed_at(dir: &Path) -> Option<std::time::SystemTime> {
+    if unc_server(dir).is_some() { return None; } // bare \\server: not a file-system folder, do not wait on the network
+    fs::metadata(dir).and_then(|m| m.modified()).ok()
+}
 
 /// A local folder's write time moves when something in it appears, vanishes or is renamed; polled, so no handle is held
 /// that would block renaming a parent or ejecting a drive.

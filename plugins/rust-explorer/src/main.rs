@@ -1382,7 +1382,7 @@ mod sh {
     }
 
     #[implement(IDropTarget)]
-    struct DropT { main: isize, own: isize, dragged: std::cell::RefCell<Vec<PathBuf>>, lit: std::cell::Cell<isize>, helper: Option<IDropTargetHelper> }
+    struct DropT { main: isize, own: isize, dragged: std::cell::RefCell<Vec<PathBuf>>, pin: std::cell::Cell<bool>, pin_ok: std::cell::Cell<bool>, lit: std::cell::Cell<isize>, helper: Option<IDropTargetHelper> }
 
     fn transfer(keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT, paths: &[PathBuf], to: &std::path::Path) -> DROPEFFECT {
         DROPEFFECT(super::drop_effect::choose(keys.0, allowed.0, paths, to))
@@ -1402,10 +1402,20 @@ mod sh {
             let nav = super::ui::nav_window();
             if self.own == nav {
                 unsafe { ScreenToClient(nav as _, &mut p) };
-                let hit = super::ui::nav_at(p.y);
-                super::ui::nav_hot(hit.as_ref().map_or(-1, |h| h.0 as i32));
-                return hit.map(|h| h.1).filter(|p| !super::this_pc(p));
+                // a folder dropped on an empty part of the pane is pinned to Quick access, like Explorer
+                if let Some(h) = super::ui::nav_at(p.y).filter(|(_, path)| path.as_os_str() != super::ui::MAPDRIVE) {
+                    self.pin.set(false);
+                    super::ui::nav_pin_hot(false);
+                    super::ui::nav_hot(h.0 as i32);
+                    return Some(h.1).filter(|p| !super::this_pc(p));
+                }
+                let pin = self.pin_ok.get() && super::ui::nav_pin_zone(p.y);
+                self.pin.set(pin);
+                super::ui::nav_hot(-1);
+                super::ui::nav_pin_hot(pin);
+                return None;
             }
+            self.pin.set(false);
             let list = super::ST.with_borrow(|st| st.list);
             unsafe { ScreenToClient(list, &mut p) };
             let mut ht: super::LVHITTESTINFO = unsafe { std::mem::zeroed() };
@@ -1438,18 +1448,22 @@ mod sh {
         }
 
         fn unlight(&self) {
-            if self.own == super::ui::nav_window() { super::ui::nav_hot(-1); } else { self.light(-1); }
+            if self.own == super::ui::nav_window() { super::ui::nav_hot(-1); super::ui::nav_pin_hot(false); } else { self.light(-1); }
         }
 
         unsafe fn offer(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) {
             let to = self.target(pt);
             unsafe {
-                *e = match to {
+                *e = if self.pin.get() {
+                    DROPEFFECT_LINK
+                } else {
+                match to {
                     None => DROPEFFECT_NONE,
                     Some(to) if super::is_bin(&to) => {
                         if self.dragged.borrow().is_empty() { DROPEFFECT_NONE } else { DROPEFFECT(DROPEFFECT_MOVE.0 & (*e).0) }
                     }
                     Some(to) => transfer(k, *e, &self.dragged.borrow(), &to),
+                    }
                 }
             };
         }
@@ -1463,7 +1477,9 @@ mod sh {
 
     impl IDropTarget_Impl for DropT_Impl {
         fn DragEnter(&self, o: Ref<'_, IDataObject>, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
-            *self.dragged.borrow_mut() = o.ok().and_then(hdrop_paths).unwrap_or_default();
+            let paths = o.ok().and_then(hdrop_paths).unwrap_or_default();
+            self.pin_ok.set(!paths.is_empty() && paths.iter().all(|p| p.is_dir()));
+            *self.dragged.borrow_mut() = paths;
             unsafe {
                 self.offer(k, pt, e);
                 if let (Some(h), Ok(obj)) = (&self.helper, o.ok()) {
@@ -1489,7 +1505,19 @@ mod sh {
             let allowed = unsafe { *e };
             unsafe { *e = DROPEFFECT_NONE };
             let to = self.target(pt);
+            let pin = self.pin.get();
             self.unlight();
+            if pin {
+                // dropped on the pane's empty part: pin the folders to Quick access, nothing is moved or copied
+                let paths = hdrop_paths(o.ok()?)?;
+                let hwnd = self.main as *mut c_void;
+                for p in paths.iter().filter(|p| p.is_dir()) {
+                    super::menus::edit_pin(hwnd, p, super::pins::Action::Pin);
+                }
+                unsafe { *e = DROPEFFECT_LINK };
+                self.notify_drop(&o, pt, DROPEFFECT_LINK);
+                return Ok(());
+            }
             if super::desk::dragging() {
                 // desktop icons dropped back on the desktop: a move of the icons, not of the files (the dragger finishes it)
                 super::desk::dropped_here((pt.x, pt.y));
@@ -1542,7 +1570,7 @@ mod sh {
 
     pub fn register_drop(list: *mut c_void, main: isize) -> Result<()> {
         let helper = unsafe { CoCreateInstance::<_, IDropTargetHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok() };
-        let t: IDropTarget = DropT { main, own: list as isize, dragged: Default::default(), lit: std::cell::Cell::new(-1), helper }.into();
+        let t: IDropTarget = DropT { main, own: list as isize, dragged: Default::default(), pin: Default::default(), pin_ok: Default::default(), lit: std::cell::Cell::new(-1), helper }.into();
         unsafe { RegisterDragDrop(HWND(list), &t) }
     }
 
@@ -2437,16 +2465,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     } else if is_this_pc_address(text) || text.eq_ignore_ascii_case(pc_label()) {
                         load(h, THIS_PC.into());
                     } else {
-                        let p = PathBuf::from(text);
-                        // \\server\share that is not open yet: Windows asks for the login (#23), on a worker: it waits for the
-                        // server and the box; WM_NET opens the folder or says it could not
-                        if unc_share(&p).is_some() && !p.is_dir() {
-                            let hw = h as usize; // HWND is not Send
-                            std::thread::spawn(move || {
-                                let ok = net_connect(hw as HWND, &p);
-                                PostMessageW(hw as HWND, WM_NET, Box::into_raw(Box::new((p, ok))) as usize, 0);
-                            });
-                        } else if p.is_dir() || zipx::split_zip(&p).is_some() { load(h, p); } // also a path inside a .zip
+                        open_path(h, PathBuf::from(text));
                     }
                 }
                 SetWindowTextW(edit, w(&address_text(&cur_dir())).as_ptr()); // also undoes a bad path / Esc
