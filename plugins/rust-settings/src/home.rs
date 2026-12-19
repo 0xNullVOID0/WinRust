@@ -18,7 +18,7 @@ pub(super) struct Fx {
     /// The page whose cube is breaking (true: it opens) or being glued back (false: home again).
     morph: Option<(Instant, usize, bool)>,
     morph_start: bool,
-    tiles: [f32; 11],   // hover / focus, 0..1
+    tiles: Vec<f32>,    // hover / focus, 0..1 (grown dynamically to match the number of pages)
     press: f32,         // the tile under a held button
     pub pressed: Option<usize>,
     row: (Option<usize>, f32),
@@ -97,6 +97,9 @@ impl Fx {
         t.clamp(0.0, 1.0)
     }
     pub(super) fn tile(&mut self, i: usize, over: bool) -> (f32, f32) {
+        if self.tiles.len() <= i {
+            self.tiles.resize(i + 1, 0.0);
+        }
         self.tiles[i] = self.step(self.tiles[i], over as u8 as f32, 16.0);
         let held = self.pressed == Some(i);
         if held {
@@ -412,6 +415,15 @@ mod tests {
         }
         assert_eq!(home_max_scroll(11, 940, 620, 96), 0);
         assert!(home_max_scroll(11, 400, 620, 96) > 0);
+    }
+
+    #[test]
+    fn fx_tile_handles_more_than_eleven_pages_without_panicking() {
+        let mut fx = Fx::default();
+        fx.still = true;
+        assert_eq!(fx.tile(11, true), (1.0, 0.0));
+        assert_eq!(fx.tile(15, false), (0.0, 0.0));
+        assert_eq!(fx.tiles.len(), 16);
     }
 
     #[test]
