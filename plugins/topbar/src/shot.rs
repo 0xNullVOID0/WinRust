@@ -123,6 +123,21 @@ pub(crate) unsafe fn save_bitmap(bmp: HBITMAP, app: &str) -> Option<String> {
     (!saved.is_empty() || clip || sent).then_some(saved)
 }
 
+/// Puts `bmp` directly on the clipboard (`CF_BITMAP`, which takes ownership on success; frees it on failure).
+pub(crate) unsafe fn copy_bitmap(bmp: HBITMAP) -> bool {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    let mut ok = false;
+    if OpenClipboard(null_mut()) != 0 {
+        EmptyClipboard();
+        ok = !SetClipboardData(2, bmp as _).is_null();
+        CloseClipboard();
+    }
+    if !ok {
+        DeleteObject(bmp);
+    }
+    ok
+}
+
 unsafe fn encode(bmp: HBITMAP, path: &std::path::Path, ext: &str) -> bool {
     use windows_sys::Win32::Graphics::GdiPlus::{EncoderParameter, EncoderParameters, GdipCreateBitmapFromHBITMAP, GdipDisposeImage, GdipSaveImageToFile, GpBitmap, GpImage};
     if ext == "webp" {
@@ -295,12 +310,17 @@ pub(crate) unsafe fn notice_click(bar: HWND) {
     if let Some(file) = NOTICE.take() {
         KillTimer(bar, 6);
         hide_tip(bar);
-        // The bar runs with admin rights and the editors are store apps, which belong to the user's own session:
-        // the bar starts itself again there (`--edit`), with the user's normal token, and that one opens the picture.
-        let own = std::env::current_exe().map(|exe| i18n::launch::executable_args(&exe, &["--edit", &file.to_string_lossy()])).unwrap_or(false);
-        if !own {
-            edit(&file);
-        }
+        open_editor(&file);
+    }
+}
+
+/// Opens a saved screenshot in the user's session via `--edit` (falls back to direct `edit`).
+pub(crate) unsafe fn open_editor(file: &std::path::Path) {
+    // The bar runs with admin rights and the editors are store apps, which belong to the user's own session:
+    // the bar starts itself again there (`--edit`), with the user's normal token, and that one opens the picture.
+    let own = std::env::current_exe().map(|exe| i18n::launch::executable_args(&exe, &["--edit", &file.to_string_lossy()])).unwrap_or(false);
+    if !own {
+        edit(file);
     }
 }
 

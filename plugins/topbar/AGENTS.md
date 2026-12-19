@@ -11,7 +11,8 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `appmenu.rs` | the right click menu of a button and moving the bar between monitors. |
 | `apps.rs` | programs, shortcuts, package ids and their icons. |
 | `buttons.rs` | the window list, the buttons, their order, layout and hit testing. |
-| `clip.rs` | Win+Shift+S: the region clipper. The desktop is copied once, shown dimmed on a full-screen window, and the rec |
+| `clip.rs` | Win+Shift+S: interactive snip overlay (Region/Window/Full), inline annotations (Pen/Box/Arrow/Blur), Pin, Edit, Save, Copy. |
+| `clip/ui.rs` | Pure layout, hit-testing, and geometry for the snip overlay (host-tested). |
 | `clock.rs` | clock texts, their settings, and the Discord badge. |
 | `discord.rs` | Discord's unread count, read from its window title ("(3) Discord \| Friends"). Under Explorer the app's own ove |
 | `emoji.rs` | Win+. / Win+; without Explorer (#581): borderless Windows 11 Fluent emoji & symbol picker. Captures the foregr |
