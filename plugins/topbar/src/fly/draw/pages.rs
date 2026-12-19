@@ -81,6 +81,13 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         track(dc, vrc, vpct as f32 / 100.0);
         SelectObject(dc, f_semi);
         text(dc, &format!("{}%", vpct.clamp(0, 100)), RECT { left: vrc.right - sc(SL_PCT_W), right: vrc.right - sc(4), ..vrc }, pal().dim, DT_RIGHT);
+        if let Some(&(mr, _)) = rs.iter().find(|(_, a)| *a == Act::Mixer) {
+            g(Act::Mixer, RECT { top: mr.top + sc(2), bottom: mr.bottom - sc(2), ..mr }, card, mix(card, pal().text, 0.08), sc(36));
+            SelectObject(dc, f_glyph);
+            // Windows 11's own Volume mixer icon (sliders and a speaker); Segoe MDL2 Assets has only the sliders
+            let mixer = if winrust_common::style::icon_face() == "Segoe Fluent Icons" { "\u{F4C3}" } else { "\u{E9E9}" };
+            text(dc, mixer, mr, mix(pal().dim, pal().text, 0.5), DT_CENTER);
+        }
         let row = rs.iter().find(|(_, a)| *a == Act::Outputs).unwrap().0;
         g(Act::Outputs, row, card, mix(card, pal().text, 0.08), sc(12));
         SelectObject(dc, f_txt);

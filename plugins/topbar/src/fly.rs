@@ -40,6 +40,7 @@ pub enum Kind {
 enum Act {
     VolSlide,
     Outputs,
+    Mixer, // the button after the volume slider: Windows' volume mixer, one slider per app
     BrightSlide,
     Mute,
     WifiSwitch,
@@ -460,7 +461,8 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 y += 44;
             }
             v.push((r(24, y, 60, y + 40), Act::Mute));
-            v.push((r(64, y, w - 24, y + 40), Act::VolSlide));
+            v.push((r(64, y, w - 64, y + 40), Act::VolSlide));
+            v.push((r(w - 60, y, w - 24, y + 40), Act::Mixer));
             v.push((r(24, y + 44, w - 24, y + 44 + OUTPUT_H), Act::Outputs));
             v.push((r(w - 54, h - 50, w - 14, h - 10), Act::Settings("ms-settings:")));
             v
@@ -1218,6 +1220,13 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             }
         }
         Act::Mute => toggle_mute(),
+        Act::Mixer => {
+            close();
+            // Windows' own mixer (SndVol.exe): it opens at once, needs no Explorer, and the bar keeps nothing running for it;
+            // Settings' Volume mixer page takes seconds
+            let windows = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()));
+            let _ = Command::new(windows.join(r"System32\SndVol.exe")).creation_flags(NO_WINDOW).spawn();
+        }
         Act::Outputs => output_menu(true),
         Act::Menu(i) => pick_menu(i as usize),
         Act::MenuClose(i) => {
