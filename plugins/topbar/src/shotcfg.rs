@@ -102,8 +102,23 @@ pub(crate) const ALT: u32 = 0x400;
 pub(crate) const WIN: u32 = 0x800;
 pub(crate) const PRTSC: u32 = 0x2C;
 
+/// Converts `shotcfg`'s packed `vk | modifiers` (0: default `PrtSc`) into a `Shortcut`.
+pub(crate) fn to_shortcut(set: u32) -> crate::i18n::shortcuts::Shortcut {
+    use crate::i18n::shortcuts::{Action, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, Shortcut};
+    if set == 0 {
+        return Action::BarScreenshot.default();
+    }
+    let mut mods = 0;
+    if set & CTRL != 0 { mods |= MOD_CONTROL; }
+    if set & SHIFT != 0 { mods |= MOD_SHIFT; }
+    if set & ALT != 0 { mods |= MOD_ALT; }
+    if set & WIN != 0 { mods |= MOD_WIN; }
+    Shortcut::new(mods, set & 0xFF)
+}
+
 /// What a key press captures with the hotkey `set` (vk | modifiers, 0: PrtSc): None, not ours; Some(false), the screen;
 /// Some(true), the active window (Alt on top of the hotkey).
+#[cfg(test)]
 pub(crate) fn hotkey(set: u32, vk: u32, mods: u32) -> Option<bool> {
     let set = if set == 0 { PRTSC } else { set };
     if vk != set & 0xFF {
@@ -116,6 +131,7 @@ pub(crate) fn hotkey(set: u32, vk: u32, mods: u32) -> Option<bool> {
     (mods == want | ALT).then_some(true)
 }
 
+#[cfg(test)]
 pub(crate) fn key_label(set: u32) -> String {
     let set = if set == 0 { PRTSC } else { set };
     let mut s = String::new();

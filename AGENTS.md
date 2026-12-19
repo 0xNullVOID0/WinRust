@@ -12,6 +12,7 @@ Nested `AGENTS.md` files are loaded by most tools when you work in that folder; 
 | how the parts fit (installer, payload, journal, updates) | `docs/agents/architecture.md` |
 | build, tests, updating an installed plugin, adding a plugin | `docs/agents/build-and-test.md` |
 | `src/install/` | `src/install/AGENTS.md` |
+| adding or changing keyboard shortcuts | `docs/agents/shortcuts.md` |
 | `common/` (texts, style, registry, MFT) | `common/AGENTS.md` |
 | `plugins/topbar`, `plugins/rust-explorer`, `plugins/rust-search`, `plugins/rtaskmgr-win32`, `plugins/rust-settings`, `plugins/wintools`, `plugins/chrome-rs` | the `AGENTS.md` in that folder |
 | `mods/` | `mods/README.md` |
@@ -68,4 +69,6 @@ Full build: `scripts\build-all.ps1`. Adding a plugin: `docs/agents/build-and-tes
 - A long `match` arm of a window procedure or painter becomes its own function (`handlers.rs`, `pages.rs`).
 - Keep logic that needs no Windows call in small pure modules with tests (see `plugins/topbar/src/pinmatch.rs`, `fit.rs`).
 - User-visible texts go through `t!` / `tf!` (12 languages, see `common/AGENTS.md`).
+- Configurable shortcuts go through `common::shortcuts` (see `docs/agents/shortcuts.md`), not hardcoded VK checks.
 - `README*.md` and `ROADMAP*.md` exist in several languages: change them together.
+- Rust 1.85 MSRV (edition 2024): avoid post-1.85 syntax such as `if let ... && ...` let-chains (Rust 1.88); use nested `if` blocks.

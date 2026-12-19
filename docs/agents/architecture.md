@@ -27,6 +27,7 @@ parts of Windows. Each program is its own exe; none of them links to another. Th
 | `wiztree` | `wiztree.exe` | Disk usage treemap from the MFT (`common::mft`). |
 | `photoview` | `photoview.exe` | Image viewer (WIC). |
 | `rust-settings` | `rust-settings.exe`, `rs-wallpaper.exe` | Settings app. `plugins/rust-settings/AGENTS.md`. `rs-wallpaper.exe` plays video wallpapers behind the desktop icons; the two talk through `%APPDATA%\WinRust\wallpaper.txt` (`common/src/live_wallpaper.rs`). |
+| `rust-shortcuts` | `rust-shortcuts.exe` | Keyboard shortcut settings UI backed by `%APPDATA%\WinRust\shortcuts.txt` (`common/src/shortcuts.rs`). See `docs/agents/shortcuts.md`. |
 | `wintools` | `wintools.exe` | Notepad, calculator, registry editor, event viewer and other small tools. `plugins/wintools/AGENTS.md`. |
 | `debloat`, `purge` | `debloat.exe`, `purge.exe` | Turn off / remove Windows junk. `purge` has no undo. |
 | (no entry) | `oxid-settings.exe` | Settings dock for the glass style, installed with topbar. |
@@ -51,4 +52,5 @@ parts of Windows. Each program is its own exe; none of them links to another. Th
 - Change what a plugin does in Windows: its file in `src/install/`.
 - Change how a program looks or behaves: its crate under `plugins/`.
 - Add text the user sees: `t!`/`tf!` (see `common/AGENTS.md`).
+- Add a configurable shortcut: `docs/agents/shortcuts.md`.
 - Add a plugin: the checklist in the root `AGENTS.md`.

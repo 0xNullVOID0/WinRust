@@ -60,7 +60,7 @@ fn head(label: &str) -> Row {
 fn radio(label: impl Into<String>, on: bool, f: impl Fn() + 'static) -> Row {
     Row::new(label, Kind::Radio(on), move |_| f())
 }
-fn toggle(label: &str, on: bool, f: impl Fn() + 'static) -> Row {
+fn toggle(label: impl Into<String>, on: bool, f: impl Fn() + 'static) -> Row {
     Row::new(label, Kind::Toggle(on), move |_| f())
 }
 fn choice<T: Copy + PartialEq + 'static>(label: &str, opts: &[(T, String)], cur: T, f: impl Fn(T) + 'static) -> Row {
@@ -86,6 +86,22 @@ thread_local! {
     static ARMED: Cell<bool> = const { Cell::new(false) }; // a confirm row was clicked once
     static HITS: RefCell<Vec<(RECT, Hit)>> = const { RefCell::new(Vec::new()) }; // what the last paint drew where
     static TOPS: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) }; // the last paint's row tops (logical px from the first row), and the end
+}
+
+fn snip_toggle_label(snip: i18n::shortcuts::Shortcut, shot: i18n::shortcuts::Shortcut) -> String {
+    match (snip.is_none(), shot.is_none()) {
+        (true, true) => t!("Перехватывать снимки экрана", "Intercept screenshots", ja: "スクリーンショットを横取り", pt: "Interceptar capturas de tela", zh: "接管截图").into(),
+        (true, false) => tf!("Перехватывать {}", "Intercept {}", ja: "{} を横取り", pt: "Interceptar {}", zh: "接管 {}", shot.format()),
+        (false, true) => tf!("Перехватывать {}", "Intercept {}", ja: "{} を横取り", pt: "Interceptar {}", zh: "接管 {}", snip.format()),
+        (false, false) => tf!("Перехватывать {} / {}", "Intercept {} / {}", ja: "{} / {} を横取り", pt: "Interceptar {} / {}", zh: "接管 {} / {}", snip.format(), shot.format()),
+    }
+}
+
+pub unsafe fn invalidate() {
+    let h = WIN.get();
+    if !h.is_null() && IsWindow(h) != 0 {
+        InvalidateRect(h, null(), 0);
+    }
 }
 
 fn title() -> &'static str {
@@ -159,6 +175,32 @@ fn pct(v: impl std::fmt::Display) -> String {
 /// The settings window while it waits for a new screenshot hotkey (0: it does not).
 static RECORD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+thread_local! {
+    /// Conflict message from the last rejected screenshot shortcut recording.
+    static SHOT_CONFLICT: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Rejects a screenshot shortcut assignment if it collides with another active shortcut.
+fn check_screenshot_shortcut(s: i18n::shortcuts::Shortcut, table: &i18n::shortcuts::Table, only_installed: bool) -> Result<(), i18n::shortcuts::Action> {
+    match i18n::shortcuts::conflict_for(i18n::shortcuts::Action::BarScreenshot, s, table, only_installed) {
+        Some(other) => Err(other),
+        None => Ok(()),
+    }
+}
+
+/// Formats the localized conflict message shown when a recorded screenshot shortcut is rejected.
+fn shot_conflict_msg(other: i18n::shortcuts::Action) -> String {
+    tf!(
+        "Конфликт: уже занято действием «{}» ({})",
+        "Conflict: already used by \"{}\" ({})",
+        ja: "競合: 「{}」({}) で使用中",
+        pt: "Conflito: já usado por \"{}\" ({})",
+        zh: "冲突：已被「{}」({}) 占用",
+        other.label(),
+        other.tool().name()
+    )
+}
+
 /// The keyboard hook's key press, while the settings wait for a new hotkey: true = taken. Esc keeps the old one.
 pub(crate) unsafe fn record_key(vk: u32) -> bool {
     let h = RECORD.load(Relaxed) as HWND;
@@ -176,7 +218,19 @@ pub(crate) unsafe fn record_key(vk: u32) -> bool {
         if !shotcfg::hotkey_allowed(set) {
             return true; // a letter alone: wait for a better one
         }
-        crate::set_opt(Opt::ShotKey, if set == shotcfg::PRTSC { 0 } else { set });
+        let s = shotcfg::to_shortcut(set);
+        let current = i18n::shortcuts::snapshot();
+        if let Err(other) = check_screenshot_shortcut(s, &current, true) {
+            SHOT_CONFLICT.with(|c| *c.borrow_mut() = Some(shot_conflict_msg(other)));
+            RECORD.store(0, Relaxed);
+            InvalidateRect(h, null(), 0);
+            return true;
+        }
+        SHOT_CONFLICT.with(|c| *c.borrow_mut() = None);
+        let _ = i18n::shortcuts::set(i18n::shortcuts::Action::BarScreenshot, s);
+        crate::set_opt(Opt::ShotKey, 0);
+    } else {
+        SHOT_CONFLICT.with(|c| *c.borrow_mut() = None);
     }
     RECORD.store(0, Relaxed);
     InvalidateRect(h, null(), 0);
@@ -239,11 +293,18 @@ unsafe fn pick_folder(owner: HWND) -> Option<String> {
 unsafe fn shot_rows() -> Vec<Row> {
     let c = shot::cfg();
     let on = |o: Opt| crate::opt(o) == 0;
-    let key = if RECORD.load(Relaxed) != 0 { t!("Нажмите клавиши… (Esc: отмена)", "Press the keys… (Esc cancels)", ja: "キーを押してください… (Esc で中止)", pt: "Pressione as teclas… (Esc cancela)", zh: "请按键…（Esc 取消）").to_string() } else { shotcfg::key_label(crate::opt(Opt::ShotKey)) };
+    let key = if RECORD.load(Relaxed) != 0 {
+        t!("Нажмите клавиши… (Esc: отмена)", "Press the keys… (Esc cancels)", ja: "キーを押してください… (Esc で中止)", pt: "Pressione as teclas… (Esc cancela)", zh: "请按键…（Esc 取消）").to_string()
+    } else if let Some(msg) = SHOT_CONFLICT.with(|c| c.borrow().clone()) {
+        msg
+    } else {
+        i18n::shortcuts::get(i18n::shortcuts::Action::BarScreenshot).display()
+    };
     let mut v = vec![
         head(t!("Горячая клавиша", "Hotkey", ja: "ホットキー", pt: "Atalho", zh: "快捷键")),
-        toggle(t!("Перехватывать клавиши снимка и Win+Shift+S", "Take the screenshot keys and Win+Shift+S", ja: "撮影キーと Win+Shift+S を横取り", pt: "Capturar o atalho e Win+Shift+S", zh: "接管截图键和 Win+Shift+S"), on(Opt::NoSnip), || flip(Opt::NoSnip)),
+        toggle(snip_toggle_label(i18n::shortcuts::get(i18n::shortcuts::Action::BarSnip), i18n::shortcuts::get(i18n::shortcuts::Action::BarScreenshot)), on(Opt::NoSnip), || flip(Opt::NoSnip)),
         Row::new(t!("Клавиша снимка (с Alt: только окно)", "Screenshot key (with Alt: the window only)", ja: "撮影キー (Alt 併用でウィンドウのみ)", pt: "Tecla de captura (com Alt: só a janela)", zh: "截图键（加 Alt 仅当前窗口）"), Kind::Action, |_| {
+            SHOT_CONFLICT.with(|c| *c.borrow_mut() = None);
             RECORD.store(WIN.get() as usize, Relaxed);
         }).hint(key),
         toggle(t!("PrtSc и при запущенном Проводнике", "PrtSc under Explorer too", ja: "エクスプローラー起動中も PrtSc", pt: "PrtSc também com o Explorer", zh: "资源管理器运行时也接管 PrtSc"), !on(Opt::ShotAlways), || flip(Opt::ShotAlways)),
@@ -568,7 +629,11 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 DestroyWindow(WIN.get()); // an action on the windows: this one gets out of the way, as the menu did
                 tile_windows();
             })
-            .hint("Ctrl+Alt+T"),
+            .hint(i18n::shortcuts::get(i18n::shortcuts::Action::BarTile).display()),
+            Row::new(t!("Горячие клавиши…", "Keyboard shortcuts…", ja: "キーボード ショートカット…", pt: "Atalhos de teclado…", zh: "快捷键设置…"), Kind::Action, |_| {
+                let _ = i18n::shortcuts::open_tool(None);
+            })
+            .hint("›"),
             head(t!("Несколько мониторов", "Several monitors", ja: "複数のモニター", pt: "Vários monitores", zh: "多显示器", es: "Varios monitores", de: "Mehrere Monitore", fr: "Plusieurs écrans", tr: "Birden çok ekran", tw: "多顯示器", ko: "다중 모니터")),
             toggle(t!("Панель на каждом мониторе", "A bar on every monitor", ja: "すべてのモニターにバー", pt: "Uma barra em cada monitor", zh: "每个显示器都有任务栏", es: "Una barra en cada monitor", de: "Eine Leiste auf jedem Monitor", fr: "Une barre sur chaque écran", tr: "Her ekranda bir çubuk", tw: "每個顯示器都顯示工作列", ko: "모든 모니터에 작업 표시줄 표시"), second::enabled(), || {
                 second::set_enabled(!second::enabled());
@@ -1103,6 +1168,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             winrust_common::icons::apply(h, 1);
             InvalidateRect(h, null(), 0);
         }
+        m if m == i18n::shortcuts::msg() => {
+            i18n::shortcuts::reload();
+            InvalidateRect(h, null(), 0);
+        }
         _ => return DefWindowProcW(h, msg, wp, lp),
     }
     0
@@ -1167,5 +1236,32 @@ mod tests {
     #[test]
     fn oxid_uses_its_official_name_in_the_theme_picker() {
         assert_eq!(style_name(i18n::style::Style::Mac), "Oxid");
+    }
+
+    #[test]
+    fn snip_toggle_label_follows_snip_shortcut() {
+        use i18n::shortcuts::{Action, MOD_CONTROL, MOD_SHIFT, NONE, Shortcut};
+        let shot = Action::BarScreenshot.default();
+        let snip = Action::BarSnip.default();
+        assert!(snip_toggle_label(snip, shot).contains("Win+Shift+S / PrtSc"));
+        assert!(snip_toggle_label(Shortcut::new(MOD_CONTROL | MOD_SHIFT, b'4' as u32), shot).contains("Ctrl+Shift+4 / PrtSc"));
+        assert!(snip_toggle_label(snip, Shortcut::new(MOD_CONTROL | MOD_SHIFT, b'P' as u32)).contains("Win+Shift+S / Ctrl+Shift+P"));
+        let snip_off = snip_toggle_label(NONE, shot);
+        assert!(!snip_off.contains("Win+Shift+S") && !snip_off.contains("none") && snip_off.contains("PrtSc"), "{snip_off}");
+        let shot_off = snip_toggle_label(snip, NONE);
+        assert!(shot_off.contains("Win+Shift+S") && !shot_off.contains("PrtSc") && !shot_off.contains("none"), "{shot_off}");
+        let both_off = snip_toggle_label(NONE, NONE);
+        assert!(!both_off.contains("Win+Shift+S") && !both_off.contains("PrtSc") && !both_off.contains("none"), "{both_off}");
+    }
+
+    #[test]
+    fn screenshot_shortcut_rejects_conflicts() {
+        use i18n::shortcuts::{Action, MOD_CONTROL, MOD_SHIFT, Shortcut};
+        let t = i18n::shortcuts::defaults();
+        assert_eq!(check_screenshot_shortcut(Action::BarSnip.default(), &t, false), Err(Action::BarSnip));
+        assert_eq!(check_screenshot_shortcut(Action::BarTile.default(), &t, false), Err(Action::BarTile));
+        assert_eq!(check_screenshot_shortcut(Action::BarScreenshot.default(), &t, false), Ok(()));
+        assert_eq!(check_screenshot_shortcut(Shortcut::new(MOD_CONTROL | MOD_SHIFT, b'P' as u32), &t, false), Ok(()));
+        assert!(shot_conflict_msg(Action::BarSnip).contains(Action::BarSnip.label()));
     }
 }

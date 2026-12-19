@@ -87,7 +87,7 @@ impl Ui {
 // layout, logical px: a setup wizard. A dark header with the accent line under it, the steps on the left, one page at a
 // time on the right, the buttons at the bottom right.
 pub(crate) const WIN_W: f32 = 800.0;
-pub(crate) const WIN_H: f32 = 700.0;
+pub(crate) const WIN_H: f32 = 728.0;
 const HEAD_H: f32 = 64.0;
 const SIDE_W: f32 = 210.0;
 const PAD: f32 = 32.0;
@@ -129,6 +129,7 @@ const ID_RECOMMENDED: usize = 11;
 const ID_CUSTOM: usize = 12;
 const ID_TRY: usize = 13; // "try without installing" on the first page, nothing installed yet
 const ID_UPD_PAGE: usize = 15; // first page: "Update" lists the installed components to update (#539)
+const ID_SHORTCUTS: usize = 16; // opens rust-shortcuts.exe when installed
 const MODE_CARDS: [usize; 2] = [ID_RECOMMENDED, ID_CUSTOM];
 pub(crate) const ID_CHECK: usize = 100; // + plugin index: the whole row toggles it
 pub(crate) const STARTING: usize = usize::MAX - 1; // JOB before apply() picks its first step
@@ -219,6 +220,10 @@ pub(crate) fn rollback_box(_w: f32) -> Box4 {
     [X0 - 4.0, BTN_Y, X0 + 170.0, BTN_Y + BTN_H]
 }
 
+fn shortcuts_box() -> Box4 {
+    [X0 + 172.0, BTN_Y, X0 + 254.0, BTN_Y + BTN_H]
+}
+
 /// "Try for 15 minutes": where "Remove WinRust" is once something is installed, a bit wider.
 fn try_box() -> Box4 {
     [X0 - 4.0, BTN_Y, X0 + 330.0, BTN_Y + BTN_H]
@@ -256,6 +261,11 @@ const DESC_X: f32 = X0 + 250.0; // the short description column
 /// Settings gear on the row of the plugin that has settings (topbar): (plugin index, box).
 fn gear_box() -> Option<(usize, Box4)> {
     lines().into_iter().find_map(|(_, i, r)| i.filter(|&i| PLUGINS[i].settings).map(|i| (i, [DESC_X - 30.0, r[1] + 5.0, DESC_X - 6.0, r[3] - 5.0])))
+}
+
+/// Open-shortcuts button on the row of `rust-shortcuts` when installed.
+fn shortcuts_row_box() -> Option<(usize, Box4)> {
+    lines().into_iter().find_map(|(_, i, r)| i.filter(|&i| PLUGINS[i].name == "rust-shortcuts" && INSTALLED[i].load(Relaxed)).map(|i| (i, [DESC_X - 30.0, r[1] + 5.0, DESC_X - 6.0, r[3] - 5.0])))
 }
 
 /// On/off switch inside the settings panel's first row.
@@ -362,6 +372,7 @@ fn tile_color(name: &str) -> u32 {
         "rust-explorer" | "rust-explorer-app" => rgb(255, 159, 10),
         "wiztree" => rgb(191, 90, 242),
         "photoview" => rgb(255, 55, 95),
+        "rust-shortcuts" => rgb(50, 173, 230),
         "wintools" => rgb(48, 176, 199),
         "debloat" => rgb(100, 210, 255),
         "purge" => rgb(255, 69, 58),
@@ -524,6 +535,9 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             if n_inst > 0 {
                 let rb = rollback_box(w);
                 ui.text(t!("Удалить WinRust", "Remove WinRust", ja: "WinRust を削除", pt: "Remover a WinRust", zh: "移除 WinRust", es: "Quitar WinRust", de: "WinRust entfernen", fr: "Désinstaller WinRust", tr: "WinRust'u kaldır", tw: "移除 WinRust", ko: "WinRust 제거"), rb, 13.0, 400, if hot(ID_ROLLBACK) { lerp(BAD, TEXT, 0.3) } else { BAD }, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                if winrust_common::shortcuts::tool_exe().is_some() {
+                    ui.text(t!("Горячие клавиши…", "Shortcuts…", ja: "ショートカット…", pt: "Atalhos…", zh: "快捷键设置…"), shortcuts_box(), 13.0, 600, if hot(ID_SHORTCUTS) { TEXT } else { ACCENT }, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                }
             }
             if updatable().next().is_some() {
                 button(&ui, back_box(), t!("Обновить…", "Update…", ja: "更新…", pt: "Atualizar…", zh: "更新…"), 1, hot(ID_UPD_PAGE));
@@ -560,9 +574,12 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
                 check(&ui, [X0 + 8.0, mid - 9.0, X0 + 26.0, mid + 9.0], on, !upd && locked(i));
                 ui.text_in(p.glyph, [X0 + 32.0, mid - 10.0, X0 + 50.0, mid + 10.0], 14.0, 400, tile_color(p.name), DT_CENTER | DT_VCENTER | DT_SINGLELINE, icons);
                 let gb = gear.filter(|&(gi, _)| gi == i).map(|(_, gb)| gb);
-                ui.text(p.title.get(), [NAME_X, r[1], gb.map_or(DESC_X - 8.0, |b| b[0] - 4.0), r[3]], 13.5, 600, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+                let sb = shortcuts_row_box().filter(|&(si, _)| si == i).map(|(_, sb)| sb);
+                ui.text(p.title.get(), [NAME_X, r[1], gb.or(sb).map_or(DESC_X - 8.0, |b| b[0] - 4.0), r[3]], 13.5, 600, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
                 if let Some(gb) = gb {
                     ui.text_in("\u{E713}", gb, 14.0, 400, if hot(ID_GEAR) { TEXT } else { DIM }, DT_CENTER | DT_VCENTER | DT_SINGLELINE, icons);
+                } else if let Some(sb) = sb {
+                    ui.text_in("\u{E8A7}", sb, 13.0, 400, if hot(ID_SHORTCUTS) { TEXT } else { ACCENT }, DT_CENTER | DT_VCENTER | DT_SINGLELINE, icons);
                 }
                 let installed = INSTALLED[i].load(Relaxed);
                 let status = if upd {
@@ -788,6 +805,9 @@ pub(crate) unsafe fn hit(hwnd: HWND, lp: isize) -> Option<usize> {
             if n_inst && inside(rollback_box(w)) {
                 return Some(ID_ROLLBACK);
             }
+            if n_inst && winrust_common::shortcuts::tool_exe().is_some() && inside(shortcuts_box()) {
+                return Some(ID_SHORTCUTS);
+            }
             if !n_inst && inside(try_box()) {
                 return Some(ID_TRY);
             }
@@ -800,6 +820,9 @@ pub(crate) unsafe fn hit(hwnd: HWND, lp: isize) -> Option<usize> {
         1 => {
             if gear_box().is_some_and(|(_, b)| inside(b)) {
                 return Some(ID_GEAR);
+            }
+            if shortcuts_row_box().is_some_and(|(_, b)| inside(b)) {
+                return Some(ID_SHORTCUTS);
             }
             if let Some(i) = lines().into_iter().find_map(|(_, i, r)| i.filter(|_| inside(r))) {
                 return Some(ID_CHECK + i);
@@ -956,6 +979,9 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
         }
         (_, ID_UPDATE) => {
             let _ = Command::new("explorer.exe").arg(format!("{}/latest", update::BASE)).spawn();
+        }
+        (_, ID_SHORTCUTS) => {
+            let _ = winrust_common::shortcuts::open_tool(None);
         }
         (0, ID_RECOMMENDED | ID_CUSTOM) => {
             INSTALL_MODE.set(id);

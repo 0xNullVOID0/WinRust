@@ -877,21 +877,39 @@ impl App {
     }
 
     pub fn on_key(&self, hwnd: HWND, vk: u32) {
-        let ctrl = unsafe { GetKeyState(VK_CONTROL) } < 0;
+        use winrust_common::shortcuts::{current_mods, get, Action, MOD_ALT, MOD_CONTROL, MOD_WIN};
+        let mods = current_mods();
         let (page, n) = {
             let ui = self.ui.borrow();
             (ui.page, ui.rows.len())
         };
         // Ctrl+C на «Производительности» копирует выбранный ресурс, как в диспетчере задач Windows
-        if ctrl && vk == 'C' as u32 && self.ui.borrow().page == Page::Performance {
+        if mods == MOD_CONTROL && vk == 'C' as u32 && self.ui.borrow().page == Page::Performance {
             return self.do_act(Act::CopyPerf);
         }
-        if ctrl && vk == 'F' as u32 && self.ui.borrow().page_has_search() {
+        if get(Action::TaskmgrSearch).matches(mods, vk) && self.ui.borrow().page_has_search() {
             unsafe { SetFocus(self.search.handle.hwnd().unwrap_or(hwnd)) };
             return;
         }
+        if self.ui.borrow().has_table() && n > 0 {
+            if get(Action::TaskmgrEndTask).matches(mods, vk) {
+                self.do_act(Act::EndTask);
+                self.invalidate();
+                return;
+            }
+            if get(Action::TaskmgrRefresh).matches(mods, vk) {
+                {
+                    let mut ui = self.ui.borrow_mut();
+                    ui.hold = None;
+                    ui.rows.clear();
+                }
+                self.tick();
+                self.invalidate();
+                return;
+            }
+        }
         // type-ahead: a letter typed over the list narrows the search, as in the Windows Task Manager (#563)
-        if !ctrl && self.ui.borrow().page_has_search()
+        if mods & (MOD_CONTROL | MOD_ALT | MOD_WIN) == 0 && self.ui.borrow().page_has_search()
             && let Some(ch) = typeahead::key_char(vk, unsafe { GetKeyState(VK_SHIFT) } < 0)
             && let Some(text) = typeahead::typed(&self.search.text(), ch)
         {
@@ -944,19 +962,6 @@ impl App {
                         self.toggle_expand(&k);
                     }
                 }
-                None
-            }
-            VK_DELETE => {
-                self.do_act(Act::EndTask);
-                None
-            }
-            VK_F5 => {
-                {
-                    let mut ui = self.ui.borrow_mut();
-                    ui.hold = None;
-                    ui.rows.clear();
-                }
-                self.tick();
                 None
             }
             _ => None,

@@ -108,6 +108,7 @@ const RADIUS: i32 = 14;
 const T_DEBOUNCE: usize = 1;
 const T_ANIM: usize = 2;
 const T_CARET: usize = 3;
+const T_SHORTCUTS: usize = 5;
 
 const F_INPUT: usize = 0;
 const F_NAME: usize = 1;
@@ -740,6 +741,56 @@ unsafe fn set_clip(text: &str) {
 
 // Mod hotkeys: ids from MOD_KEY0 up, re-registered on every open so an edited mod file takes effect without a restart.
 const MOD_KEY0: i32 = 100;
+
+static LAST_HOTKEY_SIG: std::sync::Mutex<Option<([u32; 3], bool)>> = std::sync::Mutex::new(None);
+
+fn launcher_hotkey_sig(table: &winrust_common::shortcuts::Table, bar: bool) -> ([u32; 3], bool) {
+    use winrust_common::shortcuts::Action;
+    ([table[Action::SearchOpen as usize].pack(), table[Action::SearchRun as usize].pack(), table[Action::SearchWinS as usize].pack()], bar)
+}
+
+/// (Re)registers the configurable hotkeys (winrust_common::shortcuts): 1 search, 2 Run, 4 search again. Win+key ones are
+/// left to topbar's keyboard hook while it runs (it posts the same WM_HOTKEY).
+/// Returns `None` when the relevant shortcuts and topbar state are unchanged (unless `force`), else `Some(search_open_ok)`.
+unsafe fn sync_hotkeys(h: HWND, force: bool) -> Option<bool> {
+    use winrust_common::shortcuts::{self as sc, Action};
+    let bar = !FindWindowW(wide("topbar").as_ptr(), null()).is_null();
+    let table = sc::snapshot();
+    let sig = launcher_hotkey_sig(&table, bar);
+    {
+        let mut last = LAST_HOTKEY_SIG.lock().unwrap();
+        if !force && *last == Some(sig) {
+            return None;
+        }
+        *last = Some(sig);
+    }
+    let mut ok = true;
+    for (id, a) in [(1, Action::SearchOpen), (2, Action::SearchRun), (4, Action::SearchWinS)] {
+        UnregisterHotKey(h, id);
+        let s = table[a as usize];
+        if s.is_none() || (id != 1 && bar && s.mods & sc::MOD_WIN != 0) {
+            continue;
+        }
+        if RegisterHotKey(h, id, s.mods | MOD_NOREPEAT, s.vk) == 0 && id == 1 {
+            ok = false;
+        }
+    }
+    Some(ok)
+}
+
+unsafe fn reload_hotkeys(h: HWND) {
+    winrust_common::shortcuts::reload();
+    if let Some(ok) = sync_hotkeys(h, false) {
+        if !ok {
+            let key = winrust_common::shortcuts::get(winrust_common::shortcuts::Action::SearchOpen).display();
+            std::thread::spawn(move || {
+                let text = winrust_common::tf!("Горячая клавиша {} занята другой программой", "Shortcut {} is already in use by another program", ja: "ショートカット {} は他のプログラムで使用中です", pt: "O atalho {} já está em uso por outro programa", zh: "快捷键 {} 已被其他程序占用", key);
+                MessageBoxW(null_mut(), wide(&text).as_ptr(), wide("rs launcher").as_ptr(), MB_ICONERROR);
+            });
+        }
+        InvalidateRect(h, null(), 0);
+    }
+}
 unsafe fn load_mods(h: HWND) {
     use winrust_common::mods::Mod;
     // an elevated card would run a user-writable file as admin: mods only with normal rights
@@ -919,6 +970,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         InvalidateRect(h, null(), 0);
         return 0;
     }
+    if m == winrust_common::shortcuts::msg() {
+        reload_hotkeys(h);
+        return 0;
+    }
     match m {
         WM_HOTKEY if wp >= MOD_KEY0 as usize => {
             if let Some(cmd) = st(|s| s.mod_keys.get(wp - MOD_KEY0 as usize).cloned()) {
@@ -931,7 +986,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             0
         }
         WM_HOTKEY => {
-            // id 1: our Alt+Space; 2: the topbar asks for Run mode (Win+R). The same key again closes, the other switches.
+            // id 1 / 4: our search (Alt+Space, Win+S); 2: the topbar asks for Run mode (Win+R). The same key again closes, the other switches.
             let run = wp == 2;
             if IsWindowVisible(h) != 0 && st(|s| s.ta > 0.0 && s.run == run) { hide(h) } else { show(h, run) }
             0
@@ -954,6 +1009,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                     st(|s| s.caret = !s.caret);
                     InvalidateRect(h, null(), 0);
                 }
+                T_SHORTCUTS => reload_hotkeys(h),
                 _ => {}
             }
             0
@@ -1781,7 +1837,7 @@ fn purge_view(s: &St) -> Option<PView> {
             glyph: ("\u{E74D}", DANGER),
             title: (winrust_common::t!("Удаляю…", "Deleting\u{2026}", ja: "削除しています…", pt: "Excluindo…", zh: "正在删除…", es: "Eliminando\u{2026}", de: "Wird gelöscht …", fr: "Suppression…", tr: "Siliniyor…", tw: "正在刪除…").into(), c_text()),
             path: path.clone(),
-            lines: vec![(winrust_common::t!("Esc скроет карточку; результат появится при следующем Alt+Space.", "Esc hides this card; the result waits for the next Alt+Space.", ja: "Esc でこのカードを閉じます。結果は次回の Alt+Space で表示されます。", pt: "Esc oculta este cartão; o resultado aparece no próximo Alt+Space.", zh: "按 Esc 隐藏此卡片，结果会在下次 Alt+Space 时显示。", es: "Esc oculta esta tarjeta; el resultado espera al próximo Alt+Espacio.", de: "Esc blendet diese Karte aus; das Ergebnis wartet bis zum nächsten Alt+Space.", fr: "Échap masque cette fenêtre ; le résultat s’affichera au prochain Alt+Espace.", tr: "Esc bu kartı gizler; sonucu sonraki Alt+Space açılışında görürsün.", tw: "按 Esc 隱藏此卡片；結果將在下次按下 Alt+Space 時顯示。").into(), c_dim(), false)],
+            lines: vec![(purge_working_hint(winrust_common::shortcuts::get(winrust_common::shortcuts::Action::SearchOpen), winrust_common::shortcuts::get(winrust_common::shortcuts::Action::SearchWinS)), c_dim(), false)],
             note: String::new(),
             buttons: vec![],
         },
@@ -2318,16 +2374,16 @@ fn main() {
             return;
         }
 
+        winrust_common::shortcuts::allow_broadcast(main as _);
+        SetTimer(main, T_SHORTCUTS, 30_000, None);
         st(|s| s.scale = scale);
         winrust_common::apps::refresh_if_older(std::time::Duration::ZERO); // read once now: the first search must not wait
         apply_style(main);
 
-        // %APPDATA%\launcher-hotkey.txt: a combo ("Ctrl+Alt+Space") or "off"; missing or unreadable = Alt+Space (#500)
-        let want = std::fs::read_to_string(std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("launcher-hotkey.txt")).unwrap_or_default();
-        let off = want.trim().eq_ignore_ascii_case("off");
-        let (hk_mods, hk_vk) = winrust_common::mods::combo(want.trim()).unwrap_or((MOD_ALT, VK_SPACE as u32));
-        if !off && RegisterHotKey(main, 1, hk_mods | MOD_NOREPEAT, hk_vk) == 0 {
-            MessageBoxW(null_mut(), wide(winrust_common::t!("Alt+Space занят (запускатель уже работает?)", "Alt+Space is taken (is the launcher already running?)", ja: "Alt+Space は使用中です（ランチャーが既に実行中では？）", pt: "Alt+Space está em uso (o iniciador já está em execução?)", zh: "Alt+Space 已被占用（启动器是否已在运行？）", es: "Alt+Espacio ya está en uso (¿el buscador ya está abierto?)", de: "Alt+Space ist belegt (läuft der Launcher bereits?)", fr: "Alt+Espace est déjà utilisé (le lanceur est-il déjà en cours d’exécution ?)", tr: "Alt+Space kullanımda (başlatıcı zaten açık olabilir mi?)", tw: "Alt+Space 已被佔用（啟動器是否已在執行中？）")).as_ptr(), wide("rs launcher").as_ptr(), MB_ICONERROR);
+        if sync_hotkeys(main, true) == Some(false) {
+            let key = winrust_common::shortcuts::get(winrust_common::shortcuts::Action::SearchOpen).display();
+            let text = winrust_common::tf!("{} занят (запускатель уже работает?)", "{} is taken (is the launcher already running?)", ja: "{} は使用中です（ランチャーが既に実行中では？）", pt: "{} está em uso (o iniciador já está em execução?)", zh: "{} 已被占用（启动器是否已在运行？）", key);
+            MessageBoxW(null_mut(), wide(&text).as_ptr(), wide("rs launcher").as_ptr(), MB_ICONERROR);
             return;
         }
         load_mods(main);
@@ -2343,6 +2399,15 @@ fn main() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+fn purge_working_hint(open: winrust_common::shortcuts::Shortcut, alt: winrust_common::shortcuts::Shortcut) -> String {
+    let sc = if !open.is_none() { open } else { alt };
+    if sc.is_none() {
+        winrust_common::t!("Esc скроет карточку; результат появится при следующем открытии поиска.", "Esc hides this card; the result waits until you open search again.", ja: "Esc でこのカードを閉じます。結果は次回検索を開いたときに表示されます。", pt: "Esc oculta este cartão; o resultado aparece na próxima vez que abrir a pesquisa.", zh: "按 Esc 隐藏此卡片，结果会在下次打开搜索时显示。", es: "Esc oculta esta tarjeta; el resultado espera hasta la próxima vez que abras la búsqueda.", de: "Esc blendet diese Karte aus; das Ergebnis erscheint beim nächsten Öffnen der Suche.", fr: "Échap masque cette fenêtre\u{00A0}; le résultat s’affichera à la prochaine ouverture de la recherche.", tr: "Esc bu kartı gizler; sonuç aramayı bir sonraki açışında görünür.", tw: "按 Esc 隱藏此卡片；結果將在下次開啟搜尋時顯示。").into()
+    } else {
+        winrust_common::tf!("Esc скроет карточку; результат появится при следующем {}.", "Esc hides this card; the result waits for the next {}.", ja: "Esc でこのカードを閉じます。結果は次回の {} で表示されます。", pt: "Esc oculta este cartão; o resultado aparece no próximo {}.", zh: "按 Esc 隐藏此卡片，结果会在下次 {} 时显示。", es: "Esc oculta esta tarjeta; el resultado espera al próximo {}.", de: "Esc blendet diese Karte aus; das Ergebnis wartet bis zum nächsten {}.", fr: "Échap masque cette fenêtre\u{00A0}; le résultat s’affichera au prochain {}.", tr: "Esc bu kartı gizler; sonucu sonraki {} açılışında görürsün.", tw: "按 Esc 隱藏此卡片；結果將在下次按下 {} 時顯示。", sc.format())
     }
 }
 
@@ -2381,5 +2446,29 @@ mod tests {
         assert_eq!(size_text(512), "512 B");
         assert_eq!(size_text(1536), "1.5 KB");
         assert_eq!(size_text(5 * 1_048_576), "5.0 MB");
+    }
+
+    #[test]
+    fn purge_working_hint_follows_search_shortcuts() {
+        use winrust_common::shortcuts::{Action, MOD_CONTROL, NONE, Shortcut};
+        assert!(purge_working_hint(Action::SearchOpen.default(), Action::SearchWinS.default()).contains("Alt+Space"));
+        assert!(purge_working_hint(Shortcut::new(MOD_CONTROL, 0x20), Action::SearchWinS.default()).contains("Ctrl+Space"));
+        assert!(purge_working_hint(NONE, Action::SearchWinS.default()).contains("Win+S"));
+        let off = purge_working_hint(NONE, NONE);
+        assert!(!off.contains("Alt+Space") && !off.contains("Win+S") && !off.contains("none"), "{off}");
+    }
+
+    #[test]
+    fn launcher_hotkey_sig_tracks_only_search_hotkeys_and_bar() {
+        use winrust_common::shortcuts::{defaults, Action, MOD_CONTROL, Shortcut};
+        let t = defaults();
+        let mut other_tool = t;
+        other_tool[Action::ExplorerRefresh as usize] = Shortcut::new(MOD_CONTROL, 0x52);
+        assert_eq!(launcher_hotkey_sig(&t, false), launcher_hotkey_sig(&other_tool, false));
+
+        let mut search_changed = t;
+        search_changed[Action::SearchOpen as usize] = Shortcut::new(MOD_CONTROL, 0x20);
+        assert_ne!(launcher_hotkey_sig(&t, false), launcher_hotkey_sig(&search_changed, false));
+        assert_ne!(launcher_hotkey_sig(&t, false), launcher_hotkey_sig(&t, true));
     }
 }

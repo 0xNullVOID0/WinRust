@@ -793,6 +793,12 @@ unsafe fn appbar_new(hwnd: HWND) {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == i18n::shortcuts::msg() {
+        i18n::shortcuts::reload(); // the shortcut settings changed: the keyboard hook reads the cached table
+        settings::invalidate();
+        hist::invalidate();
+        return 0;
+    }
     if msg == WM_SETTINGCHANGE { clear_clock_date(); } // regional formats can change during the day
     if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP) { dnd::bar_press(msg == WM_LBUTTONDOWN); }
     if (msg == WM_THEMECHANGED || (msg == WM_SETTINGCHANGE && wp == 0)) && i18n::style::refresh_windows_look() {
@@ -1018,6 +1024,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             if TICK.get().is_multiple_of(5) {
                 refresh_windows(); // safety net for a window event the hook did not report
+            }
+            if TICK.get().is_multiple_of(30) {
+                i18n::shortcuts::reload(); // a safety net for a missed broadcast, kept off the hook thread
             }
             fs_update(hwnd); // style switches (auto-hide, dock) take effect without a window event
             keep_in_place(hwnd);
@@ -1341,6 +1350,7 @@ fn main() {
         SetTimer(hwnd, 1, 1000, None); // status poll; windows come from win_event
         SetTimer(hwnd, LANG_TIMER, 80, None); // Shift can change IME mode without changing the layout or focus
         BAR.store(hwnd as isize, Relaxed);
+        i18n::shortcuts::allow_broadcast(hwnd as _); // the bar may run elevated, rust-shortcuts does not
         shared::let_users_write();
         hist::init(hwnd);
         island::update(); // the Dynamic Island, when it is switched on
@@ -1355,6 +1365,14 @@ fn main() {
         for (a, b) in [(0x0016, 0x0017), (0x8000, 0x8003), (0x800C, 0x800C), (0x8017, 0x8018)] {
             windows_sys::Win32::UI::Accessibility::SetWinEventHook(a, b, null_mut(), Some(win_event), 0, 0, 2);
         }
+        i18n::shortcuts::reload();
+        let legacy_shot = opt(Opt::ShotKey);
+        if legacy_shot != 0 {
+            if i18n::shortcuts::get(i18n::shortcuts::Action::BarScreenshot) == i18n::shortcuts::Action::BarScreenshot.default() {
+                let _ = i18n::shortcuts::set(i18n::shortcuts::Action::BarScreenshot, shotcfg::to_shortcut(legacy_shot));
+            }
+            set_opt(Opt::ShotKey, 0);
+        }
         thread::spawn(|| {
             // every key waits for this thread: a game using all cores must not delay it (#308)
             windows_sys::Win32::System::Threading::SetThreadPriority(windows_sys::Win32::System::Threading::GetCurrentThread(), 15); // THREAD_PRIORITY_TIME_CRITICAL
@@ -1365,13 +1383,15 @@ fn main() {
             SetTimer(null_mut(), 0, 30_000, None);
             let mut m: MSG = zeroed();
             while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
-                if m.message == WM_TIMER && !REMOTE_FG.load(Relaxed) {
-                    let new = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), GetModuleHandleW(null()), 0);
-                    if !new.is_null() {
-                        if !hook.is_null() {
-                            UnhookWindowsHookEx(hook);
+                if m.message == WM_TIMER {
+                    if !REMOTE_FG.load(Relaxed) {
+                        let new = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), GetModuleHandleW(null()), 0);
+                        if !new.is_null() {
+                            if !hook.is_null() {
+                                UnhookWindowsHookEx(hook);
+                            }
+                            hook = new;
                         }
-                        hook = new;
                     }
                 }
             }

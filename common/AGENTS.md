@@ -19,6 +19,7 @@ Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
 |---|---|
 | `lib.rs` | language switch, macros, `utf8_console`, shared small helpers |
 | `style.rs`, `style/` | the UI style all programs share (`style.txt`), the "style changed" message, Windows-looks colours |
+| `shortcuts.rs` | centralized keyboard shortcut registry (`%APPDATA%\WinRust\shortcuts.txt`), `get`/`cached`/`reload`, conflict checks; doc comment lists intentionally excluded actions and tools. Guide: `docs/agents/shortcuts.md` |
 | `reg.rs`, `svc.rs`, `proc.rs` | registry, services, processes without starting `reg.exe` / `sc.exe` / PowerShell |
 | `journal.rs` | format of the installer's change journal (old value first); pure, with tests |
 | `mft.rs`, `mft_runs.rs` | NTFS MFT reader and data-run decoding (rust-search, wiztree, rs-du) |

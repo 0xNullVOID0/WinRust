@@ -201,7 +201,10 @@ unsafe fn paint(hwnd: HWND) {
                 head = format!("{head}    {}", human(size));
                 foot = match a.hot.and_then(|n| a.cells.get(n)) {
                     Some((_, id)) => format!("{}    {}", path_of(&t.recs, *id, a.drive).0, human(t.tot[id])),
-                    None => t!("Щелчок: открыть папку / показать файл    Ctrl+щелчок: открыть в проводнике    ПКМ, Backspace: вверх    Tab: диск    F5: обновить", "Click: open folder / show file    Ctrl+click: reveal in Explorer    Right click, Backspace: up    Tab: drive    F5: rescan", ja: "クリック: フォルダーを開く / ファイルを表示    Ctrl+クリック: エクスプローラーで開く    右クリック、Backspace: 上へ    Tab: ドライブ    F5: 再スキャン", pt: "Clique: abrir pasta / mostrar arquivo    Ctrl+clique: abrir no Explorer    Botão direito, Backspace: subir    Tab: unidade    F5: examinar", zh: "单击：打开文件夹 / 定位文件    Ctrl+单击：在资源管理器中定位    右键、Backspace：上一层    Tab：磁盘    F5：重新扫描", es: "Clic: abrir carpeta / mostrar archivo    Ctrl+clic: mostrar en el Explorador    Clic derecho, Retroceso: subir    Tab: unidad    F5: volver a analizar", fr: "Clic : ouvrir le dossier / afficher le fichier    Ctrl+clic : afficher dans l’Explorateur    Clic droit, Retour arrière : remonter    Tab : lecteur    F5 : réanalyser").into(),
+                    None => {
+                        use winrust_common::shortcuts::{get, Action};
+                        footer_hint(get(Action::DiskUp), get(Action::DiskNextDrive), get(Action::DiskRefresh))
+                    }
                 };
             }
             text(&head, RECT { left: (12.0 * k) as i32, top: 0, right: w - 12, bottom: top }, pal.accent, one);
@@ -213,6 +216,24 @@ unsafe fn paint(hwnd: HWND) {
         DeleteDC(mem);
         EndPaint(hwnd, &ps);
     }
+}
+
+fn footer_hint(up: winrust_common::shortcuts::Shortcut, drive: winrust_common::shortcuts::Shortcut, refresh: winrust_common::shortcuts::Shortcut) -> String {
+    let mut parts = vec![
+        t!("Щелчок: открыть папку / показать файл    Ctrl+щелчок: открыть в проводнике", "Click: open folder / show file    Ctrl+click: reveal in Explorer", ja: "クリック: フォルダーを開く / ファイルを表示    Ctrl+クリック: エクスプローラーで開く", pt: "Clique: abrir pasta / mostrar arquivo    Ctrl+clique: abrir no Explorer", zh: "单击：打开文件夹 / 定位文件    Ctrl+单击：在资源管理器中定位", es: "Clic: abrir carpeta / mostrar archivo    Ctrl+clic: mostrar en el Explorador", fr: "Clic\u{00A0}: ouvrir le dossier / afficher le fichier    Ctrl+clic\u{00A0}: afficher dans l’Explorateur").to_string(),
+        if up.is_none() {
+            t!("ПКМ: вверх", "Right click: up", ja: "右クリック: 上へ", pt: "Botão direito: subir", zh: "右键：上一层", es: "Clic derecho: subir", fr: "Clic droit\u{00A0}: remonter").into()
+        } else {
+            tf!("ПКМ, {}: вверх", "Right click, {}: up", ja: "右クリック、{}: 上へ", pt: "Botão direito, {}: subir", zh: "右键、{}：上一层", es: "Clic derecho, {}: subir", fr: "Clic droit, {}\u{00A0}: remonter", up.format())
+        },
+    ];
+    if !drive.is_none() {
+        parts.push(tf!("{}: диск", "{}: drive", ja: "{}: ドライブ", pt: "{}: unidade", zh: "{}：磁盘", es: "{}: unidad", fr: "{}\u{00A0}: lecteur", drive.format()));
+    }
+    if !refresh.is_none() {
+        parts.push(tf!("{}: обновить", "{}: rescan", ja: "{}: 再スキャン", pt: "{}: examinar", zh: "{}：重新扫描", es: "{}: volver a analizar", fr: "{}\u{00A0}: réanalyser", refresh.format()));
+    }
+    parts.join("    ")
 }
 
 fn up(hwnd: HWND) {
@@ -293,20 +314,26 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 up(hwnd);
                 0
             }
-            WM_KEYDOWN => {
-                match wp as u16 {
-                    VK_ESCAPE => {
-                        DestroyWindow(hwnd);
+            m if m == winrust_common::shortcuts::msg() => {
+                winrust_common::shortcuts::reload();
+                InvalidateRect(hwnd, null(), 0);
+                0
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                use winrust_common::shortcuts::{current_mods, get, Action};
+                let (vk, mods) = (wp as u32, current_mods());
+                let is = |a: Action| get(a).matches(mods, vk);
+                if vk == VK_ESCAPE as u32 && mods == 0 {
+                    DestroyWindow(hwnd);
+                } else if is(Action::DiskUp) {
+                    up(hwnd);
+                } else if is(Action::DiskRefresh) {
+                    rescan(hwnd, APP.with_borrow(|a| a.drive));
+                } else if is(Action::DiskNextDrive) {
+                    let (d, all) = (APP.with_borrow(|a| a.drive), fixed_drives());
+                    if let Some(n) = all.iter().position(|&c| c == d) {
+                        rescan(hwnd, all[(n + 1) % all.len()]);
                     }
-                    VK_BACK => up(hwnd),
-                    VK_F5 => rescan(hwnd, APP.with_borrow(|a| a.drive)),
-                    VK_TAB => {
-                        let (d, all) = (APP.with_borrow(|a| a.drive), fixed_drives());
-                        if let Some(n) = all.iter().position(|&c| c == d) {
-                            rescan(hwnd, all[(n + 1) % all.len()]);
-                        }
-                    }
-                    _ => {}
                 }
                 0
             }
@@ -400,6 +427,7 @@ fn main() {
         RegisterClassW(&wc);
         let p = winrust_common::place::centered(1280, 800);
         let hwnd = CreateWindowExW(0, class.as_ptr(), wide("WinRust Disk").as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, p.x, p.y, p.w, p.h, null_mut(), null_mut(), inst, null());
+        winrust_common::shortcuts::allow_broadcast(hwnd); // runs elevated, the settings program does not
         winrust_common::icons::apply(hwnd, 1);
         title_bar(hwnd);
         rescan(hwnd, drive);
@@ -427,5 +455,16 @@ mod tests {
         let total: f64 = (1..=5).map(a).sum();
         assert!((total - 120_000.0).abs() < 1.0, "area {total}");
         assert!((a(1) / a(2) - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn footer_hint_follows_configured_shortcuts() {
+        use winrust_common::shortcuts::{Action, NONE, Shortcut};
+        let def = footer_hint(Action::DiskUp.default(), Action::DiskNextDrive.default(), Action::DiskRefresh.default());
+        assert!(def.contains("Backspace") && def.contains("Tab") && def.contains("F5"), "{def}");
+        let custom = footer_hint(Shortcut::new(0, b'U' as u32), NONE, Shortcut::new(winrust_common::shortcuts::MOD_CONTROL, b'R' as u32));
+        assert!(custom.contains("U") && !custom.contains("Tab") && !custom.contains("none") && custom.contains("Ctrl+R"), "{custom}");
+        let all_off = footer_hint(NONE, NONE, NONE);
+        assert!(!all_off.contains("Backspace") && !all_off.contains("Tab") && !all_off.contains("F5") && !all_off.contains("none"), "{all_off}");
     }
 }

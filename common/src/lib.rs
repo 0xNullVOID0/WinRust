@@ -37,6 +37,7 @@ pub mod content;
 pub mod extract;
 pub mod search;
 pub mod settings;
+pub mod shortcuts;
 pub mod style;
 pub mod tables;
 pub mod tweaks;

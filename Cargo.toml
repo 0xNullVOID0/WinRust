@@ -63,6 +63,7 @@ members = [
     "plugins/debloat",
     "plugins/purge",
     "plugins/rust-settings",
+    "plugins/rust-shortcuts",
     "plugins/wintools",
     "plugins/oxid-settings",
     "tools/winrust-sign",

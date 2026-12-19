@@ -319,89 +319,7 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                 }
             }
             LVN_KEYDOWN => {
-                let vk = (*(lp as *const NMLVKEYDOWN)).wVKey as u32;
-                let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
-                let shift = GetKeyState(0x10) < 0; // VK_SHIFT
-                let alt = GetKeyState(VK_MENU as i32) < 0;
-                if desk() && matches!(vk, 0x08 | 0x46 | 0x4D | 0x54 | 0x57 | 0x09 | 0x4C | 0x72 | 0x73) { return 0; } // browsing keys make no sense on the desktop
-                let (list, dir, paths) = selected();
-                // Enter / Space / Left / Right on a date heading folds or unfolds its group
-                let focus_hdr = ST.with_borrow(|st| {
-                    let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize);
-                    usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| r.hdr).map(|r| r.grp as usize)
-                });
-                if let Some(b) = focus_hdr {
-                    if matches!(vk, 0x0D | 0x20 | 0x25 | 0x27) { toggle_collapse(h, b); return 0; }
-                }
-                match vk {
-                    0x08 => { if let Some(p) = up_target(&dir) { load(h, p); } return 0; }, // load already lists the parent and selects the folder left; the reload below would clear it
-                    0x1B if jobs::busy() => { jobs::cancel(); return 0; } // Esc stops packing / unpacking
-                    0x2E if !paths.is_empty() && !in_zip() => {
-                        if shift {
-                            if matches!(sh::fileop(h, sh::Op::Erase, &paths, &dir), sh::Outcome::Done) { record_unsupported(); } // permanent, not undoable
-                        } else { delete_in_background(h, &paths); }
-                    }
-                    0x44 if ctrl && !shift && !alt && !paths.is_empty() && !in_zip() => { delete_in_background(h, &paths); } // Ctrl+D: delete to the Recycle Bin, as in Explorer
-                    // Space: a quick look. Pictures open in photoview, videos / text / anything else in its default app
-                    0x20 if !desk() => if let Some(p) = paths.first().filter(|p| p.is_file()) { activate(h, p.clone(), false); },
-                    0x71 if !this_pc(&dir) && !in_zip() => {
-                        let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
-                        if i >= 0 { put(list, LVM_EDITLABELW, i as usize, 0); }
-                        return 0; // a reload would close the box
-                    }
-                    0x46 | 0x72 if vk == 0x72 || ctrl => { search_focus(); return 0; } // Ctrl+F / F3: address bar in search mode
-                    0x73 | 0x4C if vk == 0x73 || ctrl => { address_focus(); return 0; } // F4 / Ctrl+L: address bar
-                    0x5D if !desk() => keyboard_menu(h, list), // the context-menu key (#670)
-                    0x43 if ctrl && shift && !alt && !paths.is_empty() => {
-                        // Ctrl+Shift+C: Copy as path, matching Windows Explorer's quoted CRLF format (#610, #615)
-                        let _ = sh::clip_text(h, &path_text(&paths));
-                        return 0;
-                    }
-                    0x43 | 0x58 if ctrl && !paths.is_empty() => { // from a zip: real files in the temp folder, and only a copy (nothing can be cut out of an archive)
-                        match real_paths(&paths) { Ok(p) => { let _ = sh::clip_set(h, &p, vk == 0x58 && !in_zip()); } Err(e) => warn(h, &e) }
-                        return 0;
-                    }
-                    0x2D if ctrl && !paths.is_empty() => { // Ctrl+Insert: copy (#670)
-                        match real_paths(&paths) { Ok(p) => { let _ = sh::clip_set(h, &p, false); } Err(e) => warn(h, &e) }
-                        return 0;
-                    }
-                    0x41 if ctrl => { // Ctrl+A: select all (state mask LVIS_SELECTED, item -1 = every row)
-                        let mut it: LVITEMW = std::mem::zeroed();
-                        it.stateMask = LVIS_SELECTED;
-                        it.state = LVIS_SELECTED;
-                        put(list, LVM_SETITEMSTATE, usize::MAX, &it as *const _ as isize);
-                        return 0;
-                    }
-                    0x56 if ctrl && !this_pc(&dir) => paste(h, &dir),
-                    0x2D if shift && !ctrl && !this_pc(&dir) => paste(h, &dir), // Shift+Insert: paste (#670)
-                    // Ctrl+N: another tab, like the + button; Ctrl+Shift+N (and Ctrl+N on the desktop, which has no tabs): a new
-                    // folder with its name box open, as in Explorer
-                    0x4E if ctrl && !shift && !desk() && !this_pc(&dir) => tab_new(),
-                    0x4E if ctrl && !this_pc(&dir) => {
-                        let made = new_entry(&dir, t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹", es: "Nueva carpeta", de: "Neuer Ordner", fr: "Nouveau dossier", tr: "Yeni klasör", tw: "新增資料夾"), true);
-                        reload(h);
-                        rename_new(made);
-                        return 0;
-                    }
-                    0x48 if ctrl => { SHOW_HIDDEN.fetch_xor(true, Relaxed); } // Ctrl+H: hidden files
-                    0x74 => if showing_drives() { ui::nav_refresh(); }, // F5: reload below
-                    0x4D if ctrl => { toggle_view(h); return 0; } // Ctrl+M: details <-> thumbnails
-                    // Ctrl+Shift+1..4 / 6: Explorer's extra large, large, medium, small icons / details; on the desktop 2, 3, 4 =
-                    // large, medium, small icons
-                    0x31..=0x34 | 0x36 if ctrl && shift && !desk() => {
-                        if vk == 0x36 { set_thumbs(h, false); } else { set_thumb_size(h, [256, 96, 48, 48][vk as usize - 0x31]); }
-                        return 0;
-                    }
-                    0x32..=0x34 if ctrl && shift => set_desktop_scale([125, 100, 75][vk as usize - 0x32]), // reload below: icons follow the grid
-                    0x54 if ctrl => tab_new(),
-                    0x09 if ctrl => {
-                        let next = ST.with_borrow(|st| (st.active + 1) % st.tabs.len());
-                        tab_select(h, next);
-                        return 0;
-                    }
-                    _ => return 0,
-                }
-                reload(h);
+                return 0; // handled in the message loop via handle_list_key
             }
             LVN_BEGINLABELEDITW => {
                 if showing_drives() { return 1; }
@@ -481,4 +399,255 @@ pub(super) unsafe fn keyboard_menu(h: HWND, list: HWND) {
     let mut at = if i >= 0 && put(list, LVM_GETITEMRECT, i as usize, &mut r as *mut _ as isize) != 0 { POINT { x: r.left, y: r.bottom } } else { POINT { x: ui::sc(8), y: ui::sc(8) } };
     ClientToScreen(list, &mut at);
     list_menu(h, i, at);
+}
+
+pub(super) fn allow_close_tab_globally(on_list: bool, mods: u32) -> bool {
+    on_list || mods & (winrust_common::shortcuts::MOD_CONTROL | winrust_common::shortcuts::MOD_ALT | winrust_common::shortcuts::MOD_WIN) != 0
+}
+
+pub(super) fn allow_fullscreen_key(in_text_input: bool, mods: u32, vk: u32) -> bool {
+    !in_text_input
+        || mods & (winrust_common::shortcuts::MOD_CONTROL | winrust_common::shortcuts::MOD_ALT | winrust_common::shortcuts::MOD_WIN) != 0
+        || matches!(vk, 0x70..=0x87)
+}
+
+/// Resolves a key press in the file list to a configurable Explorer action (or legacy Ctrl+N / F3 / F4 / Alt+D fallback).
+fn resolve_explorer_shortcut(table: &winrust_common::shortcuts::Table, vk: u32, mods: u32, is_desk: bool, is_this_pc: bool) -> Option<winrust_common::shortcuts::Action> {
+    use winrust_common::shortcuts::{ALL, Action, Tool, MOD_ALT, MOD_CONTROL};
+    let is = |a: Action| table[a as usize].matches(mods, vk);
+    if !is_desk {
+        for a in [
+            Action::ExplorerParent,
+            Action::ExplorerQuickLook,
+            Action::ExplorerSearch,
+            Action::ExplorerAddress,
+            Action::ExplorerToggleView,
+            Action::ExplorerNewTab,
+            Action::ExplorerCloseTab,
+            Action::ExplorerNextTab,
+            Action::ExplorerBack,
+            Action::ExplorerForward,
+        ] {
+            if is(a) { return Some(a); }
+        }
+        let free = |m: u32, k: u32| !ALL.iter().any(|&a| a.tool() == Tool::Explorer && table[a as usize].matches(m, k));
+        if vk == 0x72 && mods == 0 && free(0, 0x72) {
+            return Some(Action::ExplorerSearch);
+        }
+        if (vk == 0x73 && mods == 0 && free(0, 0x73)) || (vk == 0x44 && mods == MOD_ALT && free(MOD_ALT, 0x44)) {
+            return Some(Action::ExplorerAddress);
+        }
+    }
+    for a in [
+        Action::ExplorerProperties,
+        Action::ExplorerRename,
+        Action::ExplorerDelete,
+        Action::ExplorerCopyPath,
+        Action::ExplorerNewFolder,
+        Action::ExplorerToggleHidden,
+        Action::ExplorerRefresh,
+    ] {
+        if is(a) { return Some(a); }
+    }
+    // Ctrl+N: another tab in normal folders, or a new folder on the desktop (unless an Explorer shortcut overrides Ctrl+N).
+    let free = |m: u32, k: u32| !ALL.iter().any(|&a| a.tool() == Tool::Explorer && table[a as usize].matches(m, k));
+    if mods == MOD_CONTROL && vk == 0x44 && !table[Action::ExplorerDelete as usize].is_none() && free(MOD_CONTROL, 0x44) {
+        return Some(Action::ExplorerDelete);
+    }
+    if mods == MOD_CONTROL && vk == 0x4E && free(MOD_CONTROL, 0x4E) && !is_this_pc {
+        return Some(if is_desk { Action::ExplorerNewFolder } else { Action::ExplorerNewTab });
+    }
+    None
+}
+
+/// Handles configurable shortcuts and fixed list keys for the file list. Returns true when consumed.
+pub(super) unsafe fn handle_list_key(h: HWND, vk: u32, mods: u32) -> bool {
+    use winrust_common::shortcuts::{self as sc, Action};
+    if sc::is_modifier_vk(vk) {
+        return false;
+    }
+    if vk == 0x1B && jobs::busy() {
+        jobs::cancel();
+        return true;
+    }
+    let (list, dir, paths) = selected();
+    // Enter / Space / Left / Right on a date heading folds or unfolds its group
+    let focus_hdr = ST.with_borrow(|st| {
+        let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize);
+        usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| r.hdr).map(|r| r.grp as usize)
+    });
+    if let Some(b) = focus_hdr {
+        if mods == 0 && matches!(vk, 0x0D | 0x20 | 0x25 | 0x27) { toggle_collapse(h, b); return true; }
+    }
+    if let Some(act) = resolve_explorer_shortcut(&sc::snapshot(), vk, mods, desk(), this_pc(&dir)) {
+        match act {
+            Action::ExplorerParent => if let Some(p) = up_target(&dir) { load(h, p); }
+            Action::ExplorerQuickLook => if let Some(p) = paths.first().filter(|p| p.is_file()) { unsafe { activate(h, p.clone(), false) }; }
+            Action::ExplorerSearch => search_focus(),
+            Action::ExplorerAddress => address_focus(),
+            Action::ExplorerToggleView => toggle_view(h),
+            Action::ExplorerNewTab => { tab_new(); reload(h); }
+            Action::ExplorerCloseTab => tab_close(h),
+            Action::ExplorerNextTab => {
+                let next = ST.with_borrow(|st| (st.active + 1) % st.tabs.len());
+                tab_select(h, next);
+            }
+            Action::ExplorerBack => unsafe { PostMessageW(h, WM_NAV, 1, 0); },
+            Action::ExplorerForward => unsafe { PostMessageW(h, WM_NAV, 2, 0); },
+            Action::ExplorerProperties => unsafe { PostMessageW(h, WM_NAV, 3, 0); },
+            Action::ExplorerRename => if !this_pc(&dir) && !in_zip() {
+                let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
+                if i >= 0 { put(list, LVM_EDITLABELW, i as usize, 0); }
+            }
+            Action::ExplorerDelete => if !paths.is_empty() && !in_zip() {
+                delete_in_background(h, &paths);
+            }
+            Action::ExplorerCopyPath => if !paths.is_empty() {
+                let _ = sh::clip_text(h, &path_text(&paths));
+            }
+            Action::ExplorerNewFolder => if !this_pc(&dir) && !in_zip() {
+                let made = new_entry(&dir, t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹", es: "Nueva carpeta", de: "Neuer Ordner", fr: "Nouveau dossier", tr: "Yeni klasör", tw: "新增資料夾"), true);
+                reload(h);
+                rename_new(made);
+            }
+            Action::ExplorerToggleHidden => { SHOW_HIDDEN.fetch_xor(true, Relaxed); reload(h); }
+            Action::ExplorerRefresh => { if showing_drives() { ui::nav_refresh(); } reload(h); }
+            _ => return false,
+        }
+        return true;
+    }
+    if mods == sc::MOD_SHIFT && vk == 0x2E && !paths.is_empty() && !in_zip() {
+        if matches!(sh::fileop(h, sh::Op::Erase, &paths, &dir), sh::Outcome::Done) {
+            record_unsupported();
+        }
+        reload(h);
+        return true;
+    }
+    if mods == 0 && vk == 0x5D && !desk() {
+        unsafe { keyboard_menu(h, list) };
+        return true;
+    }
+    if mods == (sc::MOD_CONTROL | sc::MOD_SHIFT) {
+        if !desk() && matches!(vk, 0x31..=0x34 | 0x36) {
+            if vk == 0x36 { set_thumbs(h, false); } else { set_thumb_size(h, [256, 96, 48, 48][vk as usize - 0x31]); }
+            return true;
+        }
+        if desk() && matches!(vk, 0x32..=0x34) {
+            set_desktop_scale([125, 100, 75][vk as usize - 0x32]);
+            reload(h);
+            return true;
+        }
+    }
+    if mods == sc::MOD_SHIFT && vk == 0x2D && !this_pc(&dir) {
+        paste(h, &dir);
+        reload(h);
+        return true;
+    }
+    if mods == sc::MOD_CONTROL {
+        match vk {
+            0x2D if !paths.is_empty() => {
+                match real_paths(&paths) { Ok(p) => { let _ = sh::clip_set(h, &p, false); } Err(e) => warn(h, &e) }
+                return true;
+            }
+            0x43 | 0x58 if !paths.is_empty() => {
+                match real_paths(&paths) { Ok(p) => { let _ = sh::clip_set(h, &p, vk == 0x58 && !in_zip()); } Err(e) => warn(h, &e) }
+                return true;
+            }
+            0x41 => {
+                let mut it: LVITEMW = unsafe { std::mem::zeroed() };
+                it.stateMask = LVIS_SELECTED;
+                it.state = LVIS_SELECTED;
+                put(list, LVM_SETITEMSTATE, usize::MAX, &it as *const _ as isize);
+                return true;
+            }
+            0x56 if !this_pc(&dir) => {
+                paste(h, &dir);
+                reload(h);
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ctrl_n_opens_tab_and_ctrl_shift_n_creates_folder_by_default() {
+        use winrust_common::shortcuts::{defaults, Action, Shortcut, MOD_CONTROL, MOD_SHIFT};
+        let t = defaults();
+        assert_eq!(Action::ExplorerNewFolder.default(), Shortcut::new(MOD_CONTROL | MOD_SHIFT, 0x4E));
+        assert_eq!(Action::ExplorerNewTab.default(), Shortcut::new(MOD_CONTROL, 0x54));
+
+        // Normal folder: Ctrl+N and Ctrl+T open a tab, Ctrl+Shift+N creates a new folder
+        assert_eq!(super::resolve_explorer_shortcut(&t, 0x4E, MOD_CONTROL, false, false), Some(Action::ExplorerNewTab));
+        assert_eq!(super::resolve_explorer_shortcut(&t, 0x54, MOD_CONTROL, false, false), Some(Action::ExplorerNewTab));
+        assert_eq!(super::resolve_explorer_shortcut(&t, 0x4E, MOD_CONTROL | MOD_SHIFT, false, false), Some(Action::ExplorerNewFolder));
+
+        // Desktop: both Ctrl+N and Ctrl+Shift+N create a new folder
+        assert_eq!(super::resolve_explorer_shortcut(&t, 0x4E, MOD_CONTROL, true, false), Some(Action::ExplorerNewFolder));
+        assert_eq!(super::resolve_explorer_shortcut(&t, 0x4E, MOD_CONTROL | MOD_SHIFT, true, false), Some(Action::ExplorerNewFolder));
+
+        // This PC: neither Ctrl+N tab fallback nor Ctrl+N folder applies
+        assert_eq!(super::resolve_explorer_shortcut(&t, 0x4E, MOD_CONTROL, false, true), None);
+
+        // Remapping an Explorer action to Ctrl+N overrides the fallback
+        let mut custom = t;
+        custom[Action::ExplorerNewFolder as usize] = Shortcut::new(MOD_CONTROL, 0x4E);
+        assert_eq!(super::resolve_explorer_shortcut(&custom, 0x4E, MOD_CONTROL, false, false), Some(Action::ExplorerNewFolder));
+
+        // F3 -> Search, Alt+D -> Address bar
+        assert_eq!(super::resolve_explorer_shortcut(&t, 0x72, 0, false, false), Some(Action::ExplorerSearch));
+        assert_eq!(super::resolve_explorer_shortcut(&t, 0x44, winrust_common::shortcuts::MOD_ALT, false, false), Some(Action::ExplorerAddress));
+    }
+
+    #[test]
+    fn delete_and_copy_path_are_configurable() {
+        use winrust_common::shortcuts::{defaults, Action, Shortcut, MOD_CONTROL, MOD_SHIFT};
+        let t = defaults();
+        assert_eq!(super::resolve_explorer_shortcut(&t, 0x2E, 0, false, false), Some(Action::ExplorerDelete));
+        assert_eq!(super::resolve_explorer_shortcut(&t, 0x43, MOD_CONTROL | MOD_SHIFT, false, false), Some(Action::ExplorerCopyPath));
+        assert_eq!(super::resolve_explorer_shortcut(&t, 0x2E, 0, true, false), Some(Action::ExplorerDelete));
+        assert_eq!(super::resolve_explorer_shortcut(&t, 0x43, MOD_CONTROL | MOD_SHIFT, true, false), Some(Action::ExplorerCopyPath));
+
+        let mut custom = t;
+        custom[Action::ExplorerCopyPath as usize] = Shortcut::new(MOD_CONTROL | MOD_SHIFT, 0x50);
+        assert_eq!(super::resolve_explorer_shortcut(&custom, 0x50, MOD_CONTROL | MOD_SHIFT, false, false), Some(Action::ExplorerCopyPath));
+        assert_eq!(super::resolve_explorer_shortcut(&custom, 0x43, MOD_CONTROL | MOD_SHIFT, false, false), None);
+    }
+
+    #[test]
+    fn ctrl_d_delete_fallback_respects_disable_and_override() {
+        use winrust_common::shortcuts::{defaults, Action, Shortcut, MOD_CONTROL, NONE};
+        let t = defaults();
+        assert_eq!(super::resolve_explorer_shortcut(&t, 0x44, MOD_CONTROL, false, false), Some(Action::ExplorerDelete));
+
+        let mut off = t;
+        off[Action::ExplorerDelete as usize] = NONE;
+        assert_eq!(super::resolve_explorer_shortcut(&off, 0x44, MOD_CONTROL, false, false), None);
+
+        let mut taken = t;
+        taken[Action::ExplorerRefresh as usize] = Shortcut::new(MOD_CONTROL, 0x44);
+        assert_eq!(super::resolve_explorer_shortcut(&taken, 0x44, MOD_CONTROL, false, false), Some(Action::ExplorerRefresh));
+    }
+
+    #[test]
+    fn close_tab_requires_a_modifier_outside_the_file_list() {
+        use winrust_common::shortcuts::{MOD_CONTROL, MOD_SHIFT};
+        assert!(super::allow_close_tab_globally(true, 0));
+        assert!(!super::allow_close_tab_globally(false, 0));
+        assert!(!super::allow_close_tab_globally(false, MOD_SHIFT));
+        assert!(super::allow_close_tab_globally(false, MOD_CONTROL));
+    }
+
+    #[test]
+    fn fullscreen_key_allows_function_keys_and_modifiers_in_text_input() {
+        use winrust_common::shortcuts::{MOD_ALT, MOD_CONTROL};
+        assert!(super::allow_fullscreen_key(true, 0, 0x7A)); // F11 works in edit boxes
+        assert!(super::allow_fullscreen_key(true, MOD_CONTROL, b'F' as u32));
+        assert!(super::allow_fullscreen_key(true, MOD_ALT, b'F' as u32));
+        assert!(!super::allow_fullscreen_key(true, 0, b'F' as u32)); // bare letter blocked while typing
+        assert!(super::allow_fullscreen_key(false, 0, b'F' as u32));
+    }
 }

@@ -292,36 +292,40 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 title(hwnd);
                 0
             }
-            WM_KEYDOWN => {
-                match wp as u16 {
-                    VK_ESCAPE => {
-                        DestroyWindow(hwnd);
+            m if m == winrust_common::shortcuts::msg() => {
+                winrust_common::shortcuts::reload();
+                0
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                use winrust_common::shortcuts::{current_mods, snapshot};
+                if let Some(act) = photo_key_action(&snapshot(), wp as u32, current_mods()) {
+                    match act {
+                        KeyAction::Close => { DestroyWindow(hwnd); }
+                        KeyAction::Next => go(hwnd, |i, n| (i + 1).min(n.saturating_sub(1))),
+                        KeyAction::Prev => go(hwnd, |i, _| i.saturating_sub(1)),
+                        KeyAction::First => go(hwnd, |_, _| 0),
+                        KeyAction::Last => go(hwnd, |_, n| n.saturating_sub(1)),
+                        KeyAction::Delete => delete_current(hwnd),
+                        KeyAction::ActualSize | KeyAction::Fit => {
+                            let one = act == KeyAction::ActualSize;
+                            APP.with_borrow_mut(|a| (a.zoom, a.off) = (if one { Some(1.0) } else { None }, (0.0, 0.0)));
+                            InvalidateRect(hwnd, null(), 0);
+                            title(hwnd);
+                        }
+                        KeyAction::Rotate(cw) => {
+                            // R: a quarter turn right (Shift: left); the view fits again
+                            APP.with_borrow_mut(|a| {
+                                if let Some(i) = a.img.as_ref() {
+                                    a.img = Some(decode::turned(i, cw));
+                                    a.img_gen = a.img_gen.wrapping_add(1);
+                                    (a.zoom, a.off) = (None, (0.0, 0.0));
+                                    a.small.clear();
+                                }
+                            });
+                            InvalidateRect(hwnd, null(), 0);
+                            title(hwnd);
+                        }
                     }
-                    VK_RIGHT | VK_SPACE | VK_NEXT => go(hwnd, |i, n| (i + 1).min(n.saturating_sub(1))),
-                    VK_LEFT | VK_BACK | VK_PRIOR => go(hwnd, |i, _| i.saturating_sub(1)),
-                    VK_HOME => go(hwnd, |_, _| 0),
-                    VK_END => go(hwnd, |_, n| n.saturating_sub(1)),
-                    VK_DELETE => delete_current(hwnd),
-                    0x52 => {
-                        // R: a quarter turn right (Shift: left); the view fits again
-                        let cw = GetKeyState(VK_SHIFT as i32) >= 0;
-                        APP.with_borrow_mut(|a| {
-                            if let Some(i) = a.img.as_ref() {
-                                a.img = Some(decode::turned(i, cw));
-                                a.img_gen = a.img_gen.wrapping_add(1);
-                                (a.zoom, a.off) = (None, (0.0, 0.0));
-                                a.small.clear();
-                            }
-                        });
-                        InvalidateRect(hwnd, null(), 0);
-                        title(hwnd);
-                    }
-                    k if k == b'1' as u16 || k == b'F' as u16 || k == b'0' as u16 => {
-                        APP.with_borrow_mut(|a| (a.zoom, a.off) = (if k == b'1' as u16 { Some(1.0) } else { None }, (0.0, 0.0)));
-                        InvalidateRect(hwnd, null(), 0);
-                        title(hwnd);
-                    }
-                    _ => {}
                 }
                 0
             }
@@ -355,5 +359,90 @@ fn main() {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum KeyAction { Close, Next, Prev, First, Last, Delete, ActualSize, Fit, Rotate(bool) }
+
+/// Maps a key press in PhotoView to its action, keeping navigation alternatives free from other tools' shortcuts.
+fn photo_key_action(table: &winrust_common::shortcuts::Table, vk: u32, mods: u32) -> Option<KeyAction> {
+    use winrust_common::shortcuts::{ALL, Action, Tool};
+    let is = |a: Action| table[a as usize].matches(mods, vk);
+    if vk == VK_ESCAPE as u32 && mods == 0 {
+        return Some(KeyAction::Close);
+    }
+    if is(Action::PhotoNext) { return Some(KeyAction::Next); }
+    if is(Action::PhotoPrev) { return Some(KeyAction::Prev); }
+    if is(Action::PhotoFirst) { return Some(KeyAction::First); }
+    if is(Action::PhotoLast) { return Some(KeyAction::Last); }
+    if is(Action::PhotoDelete) { return Some(KeyAction::Delete); }
+    if is(Action::PhotoActualSize) { return Some(KeyAction::ActualSize); }
+    if is(Action::PhotoFit) { return Some(KeyAction::Fit); }
+    if is(Action::PhotoRotateCw) { return Some(KeyAction::Rotate(true)); }
+    if is(Action::PhotoRotateCcw) { return Some(KeyAction::Rotate(false)); }
+    let taken = |m: u32, k: u32| ALL.iter().any(|&a| a.tool() == Tool::PhotoView && table[a as usize].matches(m, k));
+    if mods == 0 {
+        return match vk as u16 {
+            VK_SPACE | VK_NEXT if !taken(0, vk) => Some(KeyAction::Next),
+            VK_BACK | VK_PRIOR if !taken(0, vk) => Some(KeyAction::Prev),
+            k if k == b'0' as u16 && !taken(0, vk) => Some(KeyAction::Fit),
+            _ => None,
+        };
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winrust_common::shortcuts::{defaults, Action, Shortcut};
+
+    #[test]
+    fn navigation_alternatives_ignore_other_tools_shortcuts() {
+        let t = defaults();
+        // Explorer uses Space and Backspace, WizTree uses Backspace — PhotoView alternatives still work
+        assert_eq!(photo_key_action(&t, VK_SPACE as u32, 0), Some(KeyAction::Next));
+        assert_eq!(photo_key_action(&t, VK_NEXT as u32, 0), Some(KeyAction::Next));
+        assert_eq!(photo_key_action(&t, VK_BACK as u32, 0), Some(KeyAction::Prev));
+        assert_eq!(photo_key_action(&t, VK_PRIOR as u32, 0), Some(KeyAction::Prev));
+        assert_eq!(photo_key_action(&t, b'0' as u32, 0), Some(KeyAction::Fit));
+
+        // Rebinding another tool to PgDn / PgUp / 0 does not disable PhotoView's keys
+        let mut other = t;
+        other[Action::ExplorerRefresh as usize] = Shortcut::new(0, VK_NEXT as u32);
+        other[Action::DiskRefresh as usize] = Shortcut::new(0, VK_PRIOR as u32);
+        other[Action::TaskmgrRefresh as usize] = Shortcut::new(0, b'0' as u32);
+        assert_eq!(photo_key_action(&other, VK_NEXT as u32, 0), Some(KeyAction::Next));
+        assert_eq!(photo_key_action(&other, VK_PRIOR as u32, 0), Some(KeyAction::Prev));
+        assert_eq!(photo_key_action(&other, b'0' as u32, 0), Some(KeyAction::Fit));
+    }
+
+    #[test]
+    fn photo_view_shortcuts_override_navigation_alternatives() {
+        let mut t = defaults();
+        t[Action::PhotoFit as usize] = Shortcut::new(0, VK_SPACE as u32);
+        t[Action::PhotoDelete as usize] = Shortcut::new(0, VK_BACK as u32);
+        assert_eq!(photo_key_action(&t, VK_SPACE as u32, 0), Some(KeyAction::Fit));
+        assert_eq!(photo_key_action(&t, VK_BACK as u32, 0), Some(KeyAction::Delete));
+    }
+
+    #[test]
+    fn r_and_shift_r_rotate_and_first_last_are_configurable() {
+        let mut t = defaults();
+        assert_eq!(photo_key_action(&t, 0x52, 0), Some(KeyAction::Rotate(true)));
+        assert_eq!(photo_key_action(&t, 0x52, winrust_common::shortcuts::MOD_SHIFT), Some(KeyAction::Rotate(false)));
+        assert_eq!(photo_key_action(&t, VK_HOME as u32, 0), Some(KeyAction::First));
+        assert_eq!(photo_key_action(&t, VK_END as u32, 0), Some(KeyAction::Last));
+
+        t[Action::PhotoRotateCw as usize] = Shortcut::new(0, b'E' as u32);
+        t[Action::PhotoRotateCcw as usize] = Shortcut::new(0, b'Q' as u32);
+        t[Action::PhotoFirst as usize] = Shortcut::new(winrust_common::shortcuts::MOD_CONTROL, VK_HOME as u32);
+        t[Action::PhotoLast as usize] = Shortcut::new(winrust_common::shortcuts::MOD_CONTROL, VK_END as u32);
+        assert_eq!(photo_key_action(&t, b'E' as u32, 0), Some(KeyAction::Rotate(true)));
+        assert_eq!(photo_key_action(&t, b'Q' as u32, 0), Some(KeyAction::Rotate(false)));
+        assert_eq!(photo_key_action(&t, 0x52, 0), None);
+        assert_eq!(photo_key_action(&t, VK_HOME as u32, winrust_common::shortcuts::MOD_CONTROL), Some(KeyAction::First));
+        assert_eq!(photo_key_action(&t, VK_END as u32, winrust_common::shortcuts::MOD_CONTROL), Some(KeyAction::Last));
     }
 }

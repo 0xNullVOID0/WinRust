@@ -279,6 +279,43 @@ pub(super) fn menu_rows() -> Vec<Row> {
     rows
 }
 
+pub(super) fn shortcuts_rows() -> Vec<Row> {
+    use winrust_common::shortcuts::{self as sc, TOOLS};
+    let installed = sc::tool_exe().is_some();
+    let custom = sc::ALL.iter().filter(|&&a| sc::get(a) != a.default()).count();
+    let status = if custom == 0 {
+        t!("По умолчанию", "Defaults", ja: "既定", pt: "Padrão", zh: "默认").into()
+    } else {
+        tf!("Изменено: {}", "Modified: {}", ja: "変更: {}", pt: "Alterados: {}", zh: "已修改：{}", custom)
+    };
+    let action_label = if installed {
+        t!("Открыть настройку клавиш…", "Open WinRust Shortcuts…", ja: "ショートカット設定を開く…", pt: "Abrir Atalhos da WinRust…", zh: "打开快捷键设置工具…")
+    } else {
+        t!("Открыть shortcuts.txt в Блокноте…", "Edit shortcuts.txt in Notepad…", ja: "メモ帳で shortcuts.txt を編集…", pt: "Editar shortcuts.txt no Bloco de Notas…", zh: "用记事本编辑 shortcuts.txt…")
+    };
+    let mut rows = vec![
+        Row::Item(action_label.into(), status, Cmd::OpenShortcuts(None)),
+        Row::Info(
+            t!("Когда подействует", "Takes effect", ja: "反映されるタイミング", pt: "Quando vale", zh: "生效时间").into(),
+            t!("сразу в запущенных инструментах, перезапуск не нужен", "immediately in running tools, no restart needed", ja: "実行中のツールに即座に反映（再起動不要）", pt: "imediatamente nas ferramentas abertas, sem reiniciar", zh: "在运行中的工具里立即生效，无需重启").into(),
+        ),
+    ];
+    let tools: Vec<_> = TOOLS.into_iter().filter(|t| t.is_installed()).collect();
+    if tools.is_empty() {
+        rows.push(Row::Info(t!("Установленные инструменты", "Installed tools", ja: "インストール済みツール", pt: "Ferramentas instaladas", zh: "已安装工具").into(), t!("Не найдены", "None found", ja: "見つかりません", pt: "Nenhuma encontrada", zh: "未找到").into()));
+        return rows;
+    }
+    for tool in tools {
+        rows.push(Row::Header(tool.name().into()));
+        for &act in &sc::ALL {
+            if act.tool() == tool {
+                rows.push(Row::Item(act.label().into(), sc::get(act).display(), Cmd::OpenShortcuts(Some(tool.id()))));
+            }
+        }
+    }
+    rows
+}
+
 /// The rows of the pages that change by themselves; the others are built once.
 pub(super) fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<Vec<Row>> {
     match page {
@@ -294,6 +331,7 @@ pub(super) fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<V
         WU_PAGE => Some(wu_rows()),
         MENU_PAGE => Some(menu_rows()),
         SECURITY_PAGE => Some(security::rows()),
+        SHORTCUTS_PAGE => Some(shortcuts_rows()),
         _ => None,
     }
 }
@@ -417,6 +455,7 @@ pub(super) fn pages() -> Vec<Page> {
         },
         Page { title: t!("Меню правой кнопки", "Right-click menu", ja: "右クリック メニュー", pt: "Menu do botão direito", zh: "右键菜单", es: "Menú contextual", de: "Kontextmenü", fr: "Menu contextuel", tr: "Sağ tık menüsü", tw: "右鍵選單", ko: "마우스 오른쪽 버튼 메뉴").into(), rows: menu_rows() },
         Page { title: t!("Безопасность", "Security", ja: "セキュリティ", pt: "Segurança", zh: "安全", es: "Seguridad", de: "Sicherheit", fr: "Sécurité", tr: "Güvenlik", tw: "安全性", ko: "보안").into(), rows: security::rows() },
+        Page { title: t!("Горячие клавиши", "Shortcuts", ja: "ショートカット", pt: "Atalhos", zh: "快捷键").into(), rows: shortcuts_rows() },
         Page {
             title: t!("О системе", "About", ja: "バージョン情報", pt: "Sobre", zh: "关于", es: "Acerca de", de: "Info", fr: "À propos", tr: "Hakkında", tw: "關於", ko: "정보").into(),
             rows: {

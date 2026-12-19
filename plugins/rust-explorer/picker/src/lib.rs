@@ -215,6 +215,27 @@ unsafe fn refresh(h: HWND,v:&View,filters:&[(&str,&str)]) {
     SetDlgItemTextW(h,STATUS,w(&format!("{}  ·  {count}",t!("Элементы","Items",ja:"項目",pt:"Itens",zh:"项目"))).as_ptr());
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PickerKey { Up, Refresh, Address, Search }
+
+fn picker_shortcut(table: &winrust_common::shortcuts::Table, vk: u32, mods: u32, on_list: bool) -> Option<PickerKey> {
+    use winrust_common::shortcuts::{Action, MOD_ALT, MOD_CONTROL, MOD_WIN};
+    let allow_in_edit = mods & (MOD_CONTROL | MOD_ALT | MOD_WIN) != 0 || matches!(vk, 0x70..=0x87);
+    if on_list && table[Action::ExplorerParent as usize].matches(mods, vk) {
+        return Some(PickerKey::Up);
+    }
+    if (on_list || allow_in_edit) && table[Action::ExplorerRefresh as usize].matches(mods, vk) {
+        return Some(PickerKey::Refresh);
+    }
+    if (on_list || allow_in_edit) && table[Action::ExplorerAddress as usize].matches(mods, vk) {
+        return Some(PickerKey::Address);
+    }
+    if (on_list || allow_in_edit) && table[Action::ExplorerSearch as usize].matches(mods, vk) {
+        return Some(PickerKey::Search);
+    }
+    None
+}
+
 unsafe fn run(h: HWND,v: &View,folder: PathBuf, filters:&[(&str,&str)], host:HWND) -> Choice {
     let Ok(reader)=listing::Reader::new(h as isize) else { return Choice::Windows };
     let control=|id| GetDlgItem(h,id);
@@ -276,24 +297,29 @@ unsafe fn run(h: HWND,v: &View,folder: PathBuf, filters:&[(&str,&str)], host:HWN
             back=false;
             continue;
         }
-        let key=m.message==WM_KEYDOWN && (m.hwnd==h || IsChild(h,m.hwnd)!=0);
+        let key=(m.message==WM_KEYDOWN || m.message==WM_SYSKEYDOWN) && (m.hwnd==h || IsChild(h,m.hwnd)!=0);
         let action=if m.message==ACTION && m.hwnd==h {
             Some(((m.wParam & 0xffff) as i32,(m.wParam>>16) as u32))
         } else if key && m.hwnd != control(TYPES) {
+            let vk=m.wParam as u32;
+            let mods=winrust_common::shortcuts::current_mods();
+            let on_list=m.hwnd==control(LIST);
             match m.wParam as u16 {
                 VK_ESCAPE=>Some((IDCANCEL,0)),
                 VK_RETURN if m.lParam & (1<<30)!=0=>continue,
                 VK_RETURN if m.hwnd==control(LOCATION)=>Some((LOCATION,0)),
-                VK_RETURN if m.hwnd==control(LIST)=>Some((LIST,LBN_DBLCLK)),
+                VK_RETURN if on_list=>Some((LIST,LBN_DBLCLK)),
                 VK_RETURN if matches!(GetDlgCtrlID(m.hwnd),BACK|UP|NATIVE|IDCANCEL|1010..=1014)=>Some((GetDlgCtrlID(m.hwnd),0)),
                 VK_RETURN=>Some((IDOK,0)),
-                VK_BACK if m.hwnd==control(LIST)=>Some((UP,0)),
-                VK_F5=>Some((LOCATION,0)),
-                k @ (0x4c|0x46) if GetKeyState(VK_CONTROL as _) < 0=>{
-                    let c=control(if k==0x4c { LOCATION } else { QUERY });
-                    SetFocus(c);SendMessageW(c,EM_SETSEL,0,-1);continue;
-                }
-                _=>None,
+                _=>match picker_shortcut(&winrust_common::shortcuts::snapshot(), vk, mods, on_list) {
+                    Some(PickerKey::Up)=>Some((UP,0)),
+                    Some(PickerKey::Refresh)=>Some((LOCATION,0)),
+                    k @ Some(PickerKey::Address | PickerKey::Search)=>{
+                        let c=control(if k==Some(PickerKey::Address) { LOCATION } else { QUERY });
+                        SetFocus(c);SendMessageW(c,EM_SETSEL,0,-1);continue;
+                    }
+                    None=>None,
+                },
             }
         } else { None };
         if let Some((id,event))=action {
@@ -404,5 +430,26 @@ pub fn open(owner: HWND, folder: Option<&Path>, spec: &str, external: bool) -> C
         if IsWindow(h)!=0 { DestroyWindow(h); }
         if !parent.is_null() && IsWindow(parent)!=0 { SetActiveWindow(parent); }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picker_shortcuts_follow_registry_and_protect_text_edits() {
+        use winrust_common::shortcuts::{defaults, Action, Shortcut, MOD_CONTROL, MOD_SHIFT};
+        let t = defaults();
+        assert_eq!(picker_shortcut(&t, 0x08, 0, true), Some(PickerKey::Up));
+        assert_eq!(picker_shortcut(&t, 0x08, 0, false), None);
+        assert_eq!(picker_shortcut(&t, 0x74, 0, false), Some(PickerKey::Refresh));
+        assert_eq!(picker_shortcut(&t, 0x4C, MOD_CONTROL, false), Some(PickerKey::Address));
+        assert_eq!(picker_shortcut(&t, 0x46, MOD_CONTROL, false), Some(PickerKey::Search));
+
+        let mut custom = t;
+        custom[Action::ExplorerSearch as usize] = Shortcut::new(MOD_CONTROL | MOD_SHIFT, 0x46);
+        assert_eq!(picker_shortcut(&custom, 0x46, MOD_CONTROL, false), None);
+        assert_eq!(picker_shortcut(&custom, 0x46, MOD_CONTROL | MOD_SHIFT, false), Some(PickerKey::Search));
     }
 }

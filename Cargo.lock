@@ -2476,6 +2476,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust-shortcuts"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
+ "windows-sys 0.61.2",
+ "winrust-common",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

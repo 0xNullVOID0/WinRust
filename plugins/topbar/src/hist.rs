@@ -89,6 +89,22 @@ pub unsafe fn init(bar: HWND) {
     AddClipboardFormatListener(bar);
 }
 
+pub unsafe fn invalidate() {
+    PANEL.with_borrow(|p| {
+        if let Some(s) = p.as_ref() {
+            InvalidateRect(s.hwnd, null(), 0);
+        }
+    });
+}
+
+fn empty_hint(snip: winrust_common::shortcuts::Shortcut) -> String {
+    if snip.is_none() {
+        winrust_common::t!("Скопируйте текст или сделайте скриншот, чтобы сохранить изображение", "Copy text or take a screenshot to save an image", ja: "テキストのコピーやスクリーンショットで画像を保存できます", pt: "Copie texto ou faça uma captura de tela para salvar uma imagem", zh: "复制文本或截图以保存图片", es: "Copia texto o haz una captura de pantalla para guardar una imagen", de: "Text kopieren oder einen Screenshot für ein Bild machen", fr: "Copiez du texte ou faites une capture d’écran pour une image", tr: "Metin kopyala veya görsel kaydetmek için ekran görüntüsü al", tw: "複製文字或擷取螢幕畫面以儲存圖片").into()
+    } else {
+        winrust_common::tf!("Скопируйте текст или сделайте скриншот ({})", "Copy text or press {} to save an image", ja: "テキストのコピーや {} で画像を保存できます", pt: "Copie texto ou use {} para salvar uma imagem", zh: "复制文本或按 {} 截取图片", es: "Copia texto o pulsa {} para guardar una imagen", de: "Text kopieren oder {} für ein Bild drücken", fr: "Copiez du texte ou utilisez {} pour une image", tr: "Metin kopyala veya {} ile görsel yakala", tw: "複製文字或按 {} 擷取圖片", snip.format())
+    }
+}
+
 fn dib_dims(dib: &[u8]) -> Option<(i32, i32)> {
     if dib.len() < 40 {
         return None;
@@ -732,10 +748,10 @@ unsafe fn paint(hw: HWND) {
             let empty_t = winrust_common::t!("Буфер обмена пуст", "Nothing here yet", ja: "履歴は空です", pt: "Nada aqui ainda", zh: "剪贴板为空", es: "El portapapeles está vacío", de: "Zwischenablage ist leer", fr: "Presse-papiers vide", tr: "Pano geçmişi boş", tw: "剪貼簿是空的");
             crate::text(dc, empty_t, rc(PAD_X, HEAD_H + 66, PANEL_W - PAD_X, HEAD_H + 92), p.text, DT_CENTER);
             SelectObject(dc, f_small);
-            let empty_s = winrust_common::t!("Скопируйте текст или сделайте скриншот (Win+Shift+S)", "Copy text or press Win+Shift+S to save an image", ja: "テキストのコピーや Win+Shift+S で画像を保存できます", pt: "Copie texto ou use Win+Shift+S para salvar uma imagem", zh: "复制文本或按 Win+Shift+S 截取图片", es: "Copia texto o pulsa Win+Shift+S para guardar una imagen", de: "Text kopieren oder Win+Shift+S für ein Bild drücken", fr: "Copiez du texte ou utilisez Win+Shift+S pour une image", tr: "Metin kopyala veya Win+Shift+S ile görsel yakala", tw: "複製文字或按 Win+Shift+S 擷取圖片");
+            let empty_s = empty_hint(winrust_common::shortcuts::get(winrust_common::shortcuts::Action::BarSnip));
             let mut sr = rc(PAD_X + 12, HEAD_H + 96, PANEL_W - PAD_X - 12, HEAD_H + 146);
             SetTextColor(dc, p.dim);
-            let ws = crate::wide(empty_s);
+            let ws = crate::wide(&empty_s);
             DrawTextW(dc, ws.as_ptr(), -1, &mut sr, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
             return;
         }
@@ -1087,5 +1103,14 @@ mod tests {
         assert_eq!(clamp_to_work(2500, 400, 356, 300, work), (2500, 400));
         assert_eq!(clamp_to_work(3700, 900, 356, 300, work), (3476, 732));
         assert_eq!(clamp_to_work(1900, -20, 356, 300, work), (1928, 8));
+    }
+
+    #[test]
+    fn empty_hint_follows_snip_shortcut() {
+        use winrust_common::shortcuts::{Action, MOD_ALT, MOD_SHIFT, NONE, Shortcut};
+        assert!(empty_hint(Action::BarSnip.default()).contains("Win+Shift+S"));
+        assert!(empty_hint(Shortcut::new(MOD_ALT | MOD_SHIFT, b'A' as u32)).contains("Alt+Shift+A"));
+        let off = empty_hint(NONE);
+        assert!(!off.contains("Win+Shift+S") && !off.contains("none"), "{off}");
     }
 }

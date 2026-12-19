@@ -23,7 +23,7 @@
 #![windows_subsystem = "windows"]
 use std::{cell::RefCell, env, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}};
 use winrust_common::{t, tf, THIS_PC, is_this_pc_address};
-use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, InvalidateRect, ScreenToClient}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::{GetCapture, GetFocus, GetKeyState, IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT}, Shell::*, WindowsAndMessaging::*}};
+use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, InvalidateRect, ScreenToClient}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::{GetCapture, GetFocus, GetKeyState, IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus}, Shell::*, WindowsAndMessaging::*}};
 
 mod handlers;
 use handlers::*;
@@ -2271,6 +2271,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             if desk() { InvalidateRect(h, ptr::null(), 1); } else { ui::restyle(h); winrust_common::icons::apply(h, 1); }
             return 0;
         }
+        if m == winrust_common::shortcuts::msg() {
+            winrust_common::shortcuts::reload();
+            return 0;
+        }
         match m {
             WM_CREATE => on_create(h),
             WM_DPICHANGED => {
@@ -2665,54 +2669,105 @@ fn main() {
         };
         let mut msg = std::mem::zeroed();
         while GetMessageW(&mut msg, 0 as _, 0, 0) > 0 {
+            let list = ST.with_borrow(|st| st.list);
             // Before translating or dispatching to the focused child: the list, address/search
-            // edit and navigation all share this shortcut, but owned dialogs have their own root.
-            if msg.message == WM_KEYDOWN && msg.wParam == b'W' as usize
+            // edit and navigation all share the close-tab shortcut, but owned dialogs have their own root
+            // and bare/Shift-only bindings must not steal typing in text boxes.
+            if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)
                 && !browser.is_null() && GetAncestor(msg.hwnd, GA_ROOT) == browser && IsWindowEnabled(browser) != 0
-                && GetKeyState(VK_CONTROL as i32) < 0
-                && [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].into_iter().all(|vk| GetKeyState(vk as i32) >= 0)
             {
-                if msg.lParam & (1 << 30) == 0 { tab_close(browser); } // only the first key-down, never auto-repeat
-                continue;
+                let mods = winrust_common::shortcuts::current_mods();
+                if handlers::allow_close_tab_globally(msg.hwnd == list, mods)
+                    && winrust_common::shortcuts::get(winrust_common::shortcuts::Action::ExplorerCloseTab).matches(mods, msg.wParam as u32)
+                {
+                    if msg.lParam & (1 << 30) == 0 { tab_close(browser); }
+                    continue;
+                }
             }
-            // F11: the whole screen and back, as in Explorer (#779)
-            if msg.message == WM_KEYDOWN && msg.wParam == 0x7A /* VK_F11 */ && msg.lParam & (1 << 30) == 0
+            // F11 (configurable): the whole screen and back, as in Explorer (#779)
+            if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)
                 && !browser.is_null() && GetAncestor(msg.hwnd, GA_ROOT) == browser
             {
-                toggle_fullscreen(browser);
-                continue;
+                let mods = winrust_common::shortcuts::current_mods();
+                let vk = msg.wParam as u32;
+                if winrust_common::shortcuts::get(winrust_common::shortcuts::Action::ExplorerFullscreen).matches(mods, vk)
+                    && handlers::allow_fullscreen_key(focus_is_text_input(browser), mods, vk)
+                {
+                    if msg.lParam & (1 << 30) == 0 {
+                        toggle_fullscreen(browser);
+                    }
+                    continue;
+                }
             }
             // Ctrl+wheel over the icons: bigger or smaller, as in Explorer (the list itself would only scroll)
             if msg.message == WM_MOUSEWHEEL && msg.wParam & 0x0008 != 0 && msg.hwnd == ST.with_borrow(|st| st.list) { // 8 = MK_CONTROL
                 zoom(GetAncestor(msg.hwnd, GA_ROOT), (msg.wParam >> 16) as u16 as i16 as i32);
                 continue;
             }
-            if msg.message == WM_KEYDOWN && (msg.wParam == b'Z' as usize || msg.wParam == b'Y' as usize)
-                && GetKeyState(VK_CONTROL as i32) < 0
-                && [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].into_iter().all(|vk| GetKeyState(vk as i32) >= 0)
-            {
-                let root = GetAncestor(msg.hwnd, GA_ROOT);
-                let target = if !browser.is_null() { browser } else if desk() { FindWindowW(w("Progman").as_ptr(), w("rs-desktop").as_ptr()) } else { ptr::null_mut() };
-                if !target.is_null() && root == target && IsWindowEnabled(target) != 0 && !focus_is_text_input(target) {
-                    if msg.lParam & (1 << 30) == 0 {
-                        if msg.wParam == b'Z' as usize { undo_last(target); } else { redo_last(target); }
-                    } // first key-down only; edit boxes keep native text undo/redo
-                    continue;
+            if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
+                let mods = winrust_common::shortcuts::current_mods();
+                let is_undo = winrust_common::shortcuts::get(winrust_common::shortcuts::Action::ExplorerUndo).matches(mods, msg.wParam as u32);
+                let is_redo = winrust_common::shortcuts::get(winrust_common::shortcuts::Action::ExplorerRedo).matches(mods, msg.wParam as u32);
+                if is_undo || is_redo {
+                    let root = GetAncestor(msg.hwnd, GA_ROOT);
+                    let target = if !browser.is_null() { browser } else if desk() { FindWindowW(w("Progman").as_ptr(), w("rs-desktop").as_ptr()) } else { ptr::null_mut() };
+                    if !target.is_null() && root == target && IsWindowEnabled(target) != 0 && !focus_is_text_input(target) {
+                        if msg.lParam & (1 << 30) == 0 {
+                            if is_undo { undo_last(target); } else { redo_last(target); }
+                        } // first key-down only; edit boxes keep native text undo/redo
+                        continue;
+                    }
                 }
             }
             if desk() && desk::context_key(&msg) { continue; }
             // Shift+F10 arrives as WM_SYSKEYDOWN, which the list never reports as LVN_KEYDOWN: open the same menu as VK_APPS.
             // Only the list or the window itself: while an edit has focus its own menu must stay untouched (#670).
             if !desk() && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) && msg.wParam == 0x79 /* VK_F10 */
-                && GetKeyState(VK_SHIFT as i32) < 0 && msg.lParam & (1 << 30) == 0
+                && msg.lParam & (1 << 30) == 0
             {
-                let list = ST.with_borrow(|st| st.list);
+                let mods = winrust_common::shortcuts::current_mods();
+                let shift_f10_free = !winrust_common::shortcuts::ALL.iter().any(|&a| {
+                    a.tool() == winrust_common::shortcuts::Tool::Explorer
+                        && winrust_common::shortcuts::get(a).matches(winrust_common::shortcuts::MOD_SHIFT, 0x79)
+                });
                 let root = GetAncestor(msg.hwnd, GA_ROOT);
-                if msg.hwnd == list || msg.hwnd == root { keyboard_menu(root, list); continue; }
+                if mods == winrust_common::shortcuts::MOD_SHIFT && shift_f10_free && (msg.hwnd == list || msg.hwnd == root) {
+                    keyboard_menu(root, list);
+                    continue;
+                }
             }
-            // Alt+Left / Right / Up / Enter / D arrive as WM_SYSKEYDOWN at the list, which never reports them: handle them here
-            if msg.message == WM_SYSKEYDOWN && !desk() {
-                let act = match msg.wParam { 0x25 => 1, 0x27 => 2, 0x0D => 3, 0x26 => 4, 0x44 => 5, _ => 0 };
+            if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) && msg.hwnd == list {
+                let mods = winrust_common::shortcuts::current_mods();
+                if handlers::handle_list_key(GetAncestor(msg.hwnd, GA_ROOT), msg.wParam as u32, mods) {
+                    continue;
+                }
+                if msg.message == WM_SYSKEYDOWN && !desk() && msg.wParam == 0x26 {
+                    use winrust_common::shortcuts::{ALL, get, Action, Tool, MOD_ALT};
+                    let alt_up_free = !ALL.iter().any(|&a| a.tool() == Tool::Explorer && get(a).matches(MOD_ALT, 0x26));
+                    if !get(Action::ExplorerParent).is_none() && mods == MOD_ALT && alt_up_free {
+                        PostMessageW(GetAncestor(msg.hwnd, GA_ROOT), WM_NAV, 4, 0);
+                        continue;
+                    }
+                }
+            } else if msg.message == WM_SYSKEYDOWN && !desk() {
+                // Alt+Left / Right / Up / Enter / D arrive as WM_SYSKEYDOWN at the list, which never reports them: handle them here
+                use winrust_common::shortcuts::{ALL, current_mods, get, Action, Tool, MOD_ALT};
+                let (vk, mods) = (msg.wParam as u32, current_mods());
+                let alt_d_free = !ALL.iter().any(|&a| a.tool() == Tool::Explorer && get(a).matches(MOD_ALT, 0x44));
+                let alt_up_free = !ALL.iter().any(|&a| a.tool() == Tool::Explorer && get(a).matches(MOD_ALT, 0x26));
+                let act = if get(Action::ExplorerBack).matches(mods, vk) {
+                    1
+                } else if get(Action::ExplorerForward).matches(mods, vk) {
+                    2
+                } else if get(Action::ExplorerProperties).matches(mods, vk) {
+                    3
+                } else if vk == 0x26 && mods == MOD_ALT && !get(Action::ExplorerParent).is_none() && alt_up_free {
+                    4
+                } else if vk == 0x44 && mods == MOD_ALT && alt_d_free {
+                    5
+                } else {
+                    0
+                };
                 if act != 0 { PostMessageW(GetAncestor(msg.hwnd, GA_ROOT), WM_NAV, act, 0); continue; }
             }
             TranslateMessage(&msg);
@@ -2721,7 +2776,6 @@ fn main() {
     }
     undo::wait_for_deletes();
 }
-
 #[cfg(test)]
 mod tests {
     #[test]
