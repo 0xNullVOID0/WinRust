@@ -462,7 +462,7 @@ pub(super) fn layout(w: i32) -> Layout {
     let sz_idx = i18n::style::bar_size() as usize % 3;
     if show_labels() {
         let labeled: Vec<bool> = BTNS.with_borrow(|b| b.iter().take(primary_n()).enumerate().map(|(i, b)| i > 0 && !b.wins.is_empty()).collect());
-        let (icon_min, icon_max, label_max) = (sc(16), sc(44 + [-6, 0, 8][sz_idx]), sc(160 + [-12, 0, 20][sz_idx]));
+        let (icon_min, icon_max, label_max) = (sc(16), sc(44 + [-6, 0, 8][sz_idx] + spacing_delta()), sc(160 + [-12, 0, 20][sz_idx]));
         let labeled_n = labeled.iter().filter(|&&on| on).count() as i32;
         let idle_pins = labeled.iter().skip(1).filter(|&&on| !on).count() as i32;
         let compact_n = lead + i32::from(!sl) + idle_pins;
@@ -505,7 +505,7 @@ pub(super) fn layout(w: i32) -> Layout {
     // and never below 16 px.
     let total_n = (btns_len + lead).max(1); // + the search and Task View slots
     let group_n = (total_n - i32::from(sl)).max(1);
-    let pitch = fit::compact_width(icon_px(), sc(8)); // the number `fit_content_w()` reserves per compact button
+    let pitch = fit::compact_width(icon_px(), icon_air()); // the number `fit_content_w()` reserves per compact button
     let gear_air = if opt(Opt::NoGear) != 0 { 0 } else { sc(GEAR_X.1 + 6) };
     let left_min = sc(GEAR_X.0) + if sl { pitch + gap } else { 0 } + gear_air; // clear of the gear (and Start if pinned left)
     let room = (apps.0 - sc(8) - left_min).max(sc(16)); // from the left end of the row to the tray icons

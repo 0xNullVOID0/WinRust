@@ -353,7 +353,7 @@ fn row(w: i32, n: i32, gap: i32, min: i32, max: i32, side: i32, left: bool) -> (
 /// so both follow the chosen bar size.
 fn limits() -> (i32, i32, i32) {
     let s = i18n::style::bar_size() as usize % 3;
-    (sc(16), sc(44 + [-6, 0, 8][s]), sc(160 + [-12, 0, 20][s]))
+    (sc(16), sc(44 + [-6, 0, 8][s] + crate::spacing_delta()), sc(160 + [-12, 0, 20][s]))
 }
 
 /// The right group's width: the clock, the chevron and the `kept` tray icons this monitor shows (what `tray_x` draws).
@@ -473,7 +473,7 @@ unsafe fn slots(width: i32, list: &[usize], kept: usize) -> Vec<(i32, i32)> {
     let gap = sc(BTN_GAP);
     let side = side_w(kept);
     if !crate::uncombine() {
-        let (x0, bw) = row(width, list.len() as i32, gap, sc(16), sc(BTN_W), side, i18n::style::align_left());
+        let (x0, bw) = row(width, list.len() as i32, gap, sc(16), sc(BTN_W + crate::spacing_delta()), side, i18n::style::align_left());
         return (0..list.len()).map(|slot| (x0 + slot as i32 * (bw + gap), bw)).collect();
     }
     let own = crate::opt(crate::Opt::OwnMonitor) != 0;

@@ -17,6 +17,24 @@ pub(crate) fn opt(o: Opt) -> u32 {
     opt_vals()[o as usize].load(Relaxed)
 }
 
+/// The air on each side of an app icon, in logical px, by the Spacing option: normal, tight, tighter, wide, very wide.
+/// The settings list shows them narrowest first.
+pub(crate) const SPACING_AIR: [i32; 5] = [8, 4, 6, 11, 14];
+
+fn spacing_air() -> i32 {
+    SPACING_AIR.get(opt(Opt::Spacing) as usize).copied().unwrap_or(SPACING_AIR[0])
+}
+
+/// How much wider (or narrower) than normal an icon-only app button is, in logical px: both sides' air.
+pub(crate) fn spacing_delta() -> i32 {
+    2 * (spacing_air() - SPACING_AIR[0])
+}
+
+/// The air on each side of an app icon, scaled: what `fit::compact_width` adds to the icon.
+pub(crate) fn icon_air() -> i32 {
+    sc(spacing_air())
+}
+
 /// PrtSc and the island's Screenshot button share this choice. 1 selects an area, 2 captures the whole screen;
 /// unset defaults to the whole screen, regardless of the selected style.
 pub(crate) fn prtsc_region() -> bool {
@@ -154,5 +172,15 @@ mod tests {
         assert!(prtsc_region_of(1));
         assert!(!prtsc_region_of(2));
         assert!(!prtsc_region_of(u32::MAX));
+    }
+
+    #[test]
+    fn spacing_normal_keeps_the_old_air_and_the_choices_are_ordered() {
+        assert_eq!(SPACING_AIR[0], 8); // unset = the width every bar had before the option
+        let width = |i: usize| crate::fit::compact_width(24, SPACING_AIR[i]);
+        // narrowest first, as the settings list shows them: tight, tighter, normal, wide, very wide
+        let order = [1, 2, 0, 3, 4].map(width);
+        assert!(order.windows(2).all(|p| p[0] < p[1]), "{order:?}");
+        assert!(SPACING_AIR.iter().all(|&a| a > 0));
     }
 }

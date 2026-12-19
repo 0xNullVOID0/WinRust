@@ -107,7 +107,7 @@ pub(super) unsafe fn fit_content_w() -> Option<i32> {
     // the icon size setting moves that number, and reserving the fixed slot left the row wider than the bar — the
     // last buttons ran under the tray chevron and the widget pills (#540). This applies to compact buttons even when
     // labels are enabled; labeled buttons are accounted for separately by `labeled_n` and `label_max` below.
-    let compact_w = fit::compact_width(icon_px(), sc(8));
+    let compact_w = fit::compact_width(icon_px(), icon_air());
     let left = sc(GEAR_X.0)
         + if start_left { compact_w + gap } else { 0 }
         + if opt(Opt::NoGear) == 0 { sc(GEAR_X.1 + 6) } else { 0 };
