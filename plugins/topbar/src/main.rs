@@ -560,6 +560,8 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         // virtual desktops (#83). Task View lives in explorer's shell: without it Win+Tab does nothing (#120), so the button
         // opens our window grid instead (the Alt+Tab one: click a card, arrows + Enter, Esc or the button again closes)
         TASKVIEW if left && !find_other("Shell_TrayWnd").is_null() => keys(&[VK_LWIN, VK_TAB]),
+        // right click: the virtual desktops (#367). Windows' own shortcuts for them need Explorer, like Win+Tab above
+        TASKVIEW if !left && !mid && !find_other("Shell_TrayWnd").is_null() => desktops_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), TASKVIEW)),
         TASKVIEW if left => {
             if IsWindowVisible(SWWND.get()) != 0 {
                 SWITCHING.store(false, Relaxed);
@@ -1035,6 +1037,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             HOT.set(-1);
             InvalidateRect(hwnd, null(), 0);
         }
+        // the wheel on the Task View button goes through the virtual desktops (#367), with Explorer's own shortcuts
+        WM_MOUSEWHEEL if HOT.get() == TASKVIEW && !find_other("Shell_TrayWnd").is_null() => step_desktops(if (wp >> 16) as i16 > 0 { -1 } else { 1 }),
         WM_MOUSEWHEEL => {
             add_volume(if (wp >> 16) as i16 > 0 { 2 } else { -2 }); // wheel anywhere on the bar = volume
             press(VOL_I); // the speaker flashes so it is clear what the wheel changed
