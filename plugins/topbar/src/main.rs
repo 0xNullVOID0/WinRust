@@ -1155,6 +1155,23 @@ fn main() {
             GdiplusStartup(&mut tok, &inp, null_mut());
             fly::init(GetModuleHandleW(null()));
             fly::PREVIEW.store(true, Relaxed);
+            // as the running bar sees it, so the tiles that depend on it look the same: its own tray host window is not Explorer's
+            let pid = |h: HWND| {
+                let mut p = 0;
+                GetWindowThreadProcessId(h, &mut p);
+                p
+            };
+            let (bar, class) = (FindWindowW(wide("topbar").as_ptr(), null()), wide("Shell_TrayWnd"));
+            let mut h = null_mut();
+            EXPLORER_UP.store(
+                loop {
+                    h = FindWindowExW(null_mut(), h, class.as_ptr(), null());
+                    if h.is_null() || bar.is_null() || pid(h) != pid(bar) {
+                        break !h.is_null();
+                    }
+                },
+                Relaxed,
+            );
             if let Some(file) = std::env::var_os("OXID_PREVIEW_SHOT") {
                 let _ = liquid::PICTURE.set(file.into());
             }

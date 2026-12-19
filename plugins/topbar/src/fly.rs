@@ -46,6 +46,7 @@ enum Act {
     WifiScan, // look for networks again
     Tile(u8),
     WifiMore,
+    NightMenu, // the night light tile's arrow: a menu of the filter's strengths
     Net(usize),
     NetOff, // the connected network's Disconnect button (shown on hover)
     Ctx(u8), // an item of the Wi-Fi panel's right-click menu
@@ -200,7 +201,7 @@ thread_local! {
     static NET_READ: RefCell<ReadSlot<NetworkSnapshot>> = const { RefCell::new(ReadSlot::new()) };
     static QUICK_READ: RefCell<ReadSlot<QuickState>> = const { RefCell::new(ReadSlot::new()) };
     static BRIGHT_READ: RefCell<ReadSlot<i32>> = const { RefCell::new(ReadSlot::new()) };
-    static QUICK_CACHE: Cell<QuickState> = const { Cell::new(QuickState { access: false, saver: false, night_light: None }) };
+    static QUICK_CACHE: Cell<QuickState> = const { Cell::new(QuickState { access: false, saver: false, night_light: None, night_k: 0 }) };
 }
 
 /// One in-flight query per data source. Opening again or polling while it runs coalesces
@@ -1193,6 +1194,19 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             }
             _ => {}
         },
+        Act::NightMenu => {
+            let mut pt: POINT = zeroed();
+            GetCursorPos(&mut pt);
+            let now = if crate::quick::night_light() == Some(true) { crate::quick::night_kelvin() } else { 0 };
+            let mut items = vec![MItem::new(t!("Выкл.", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉")).on(now == 0)];
+            items.extend(crate::quick::NIGHT_STEPS.iter().map(|&k| MItem::new(night_step_label(k)).on(now == k)));
+            items[1].sep = true;
+            // WinRust Settings takes a moment to switch it: not on the panel's thread
+            menu(pt.x, None, items, |i| {
+                let k = i.checked_sub(1).and_then(|i| crate::quick::NIGHT_STEPS.get(i).copied()).unwrap_or(0);
+                std::thread::spawn(move || crate::quick::set_night_kelvin(k));
+            });
+        }
         Act::Media(j) => {
             if crate::quick::MEDIA.lock().unwrap().is_some() {
                 crate::quick::media(j);
@@ -1806,7 +1820,7 @@ unsafe fn tile_faces() -> (i32, [bool; TILES as usize], [(&'static str, String, 
         _ if NETS.with_borrow(|n| n.is_empty()) => t!("Выключен", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉").into(),
         _ => t!("Не подключено", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接", es: "No conectado", de: "Nicht verbunden", fr: "Non connecté", tr: "Bağlı değil", tw: "未連線").into(),
     };
-    let QuickState { access: acc, saver: eco, night_light: night } = QUICK_CACHE.get();
+    let QuickState { access: acc, saver: eco, night_light: night, night_k } = QUICK_CACHE.get();
     let (bt, air) = (crate::quick::bluetooth(), crate::quick::airplane());
     let onoff = |b: Option<bool>| match b {
         Some(true) => t!("Вкл.", "On", ja: "オン", pt: "Ligado", zh: "开", es: "Activado", de: "Ein", fr: "Activé", tr: "Açık", tw: "開啟").to_string(),
@@ -1823,7 +1837,7 @@ unsafe fn tile_faces() -> (i32, [bool; TILES as usize], [(&'static str, String, 
         ("\u{E945}", t!("Экономия энергии", "Energy saver", ja: "省エネ", pt: "Economia de energia", zh: "节能模式", es: "Modo ahorro", de: "Energiesparmodus", fr: "Économiseur d’énergie", tr: "Enerji tasarrufu", tw: "省電模式").to_string(), onoff(Some(eco))),
         ("\u{E7F0}", t!("Субтитры", "Live captions", ja: "ライブ キャプション", pt: "Legendas ao vivo", zh: "实时字幕", es: "Subtítulos", de: "Live-Untertitel", fr: "Sous-titres en direct", tr: "Canlı altyazılar", tw: "即時字幕").to_string(), String::new()),
         ("\u{E704}", t!("Точка доступа", "Mobile hotspot", ja: "モバイル ホットスポット", pt: "Hotspot móvel", zh: "移动热点", es: "Zona Wi-Fi", de: "Mobiler Hotspot", fr: "Point d’accès mobile", tr: "Mobil erişim noktası", tw: "行動熱點").to_string(), onoff(hot)),
-        ("\u{E708}", t!("Ночной свет", "Night light", ja: "夜間モード", pt: "Luz noturna", zh: "夜间模式", es: "Luz nocturna", de: "Nachtlicht", fr: "Éclairage nocturne", tr: "Gece ışığı", tw: "夜間光線", ko: "야간 모드").to_string(), onoff(night)),
+        ("\u{E708}", t!("Ночной свет", "Night light", ja: "夜間モード", pt: "Luz noturna", zh: "夜间模式", es: "Luz nocturna", de: "Nachtlicht", fr: "Éclairage nocturne", tr: "Gece ışığı", tw: "夜間光線", ko: "야간 모드").to_string(), if night == Some(true) && night_k > 0 { format!("{night_k} K") } else { onoff(night) }),
         ("\u{E7F4}", t!("Проецировать", "Project", ja: "表示", pt: "Projetar", zh: "投影", es: "Proyectar", de: "Projizieren", fr: "Projeter", tr: "Yansıt", tw: "投影").to_string(), String::new()),
     ];
     (q, states, tiles)
@@ -1844,6 +1858,7 @@ struct QuickState {
     access: bool,
     saver: bool,
     night_light: Option<bool>,
+    night_k: u32, // the own filter's strength, 0 when off
 }
 
 impl QuickState {
@@ -1853,6 +1868,7 @@ impl QuickState {
             access: quick::accessibility_on(),
             saver: quick::energy_saver(),
             night_light: quick::night_light(),
+            night_k: quick::night_kelvin(),
         }
     }
 }
@@ -2589,9 +2605,29 @@ mod tests {
     }
 }
 
+/// A row of the night light tile's menu, named as on WinRust Settings' Display page.
+fn night_step_label(k: u32) -> String {
+    match k {
+        5500 => tf!("Слабый · {} K", "Low · {} K", ja: "弱 · {} K", pt: "Fraco · {} K", zh: "弱 · {} K", es: "Baja · {} K", de: "Schwach · {} K", fr: "Faible · {} K", tr: "Düşük · {} K", tw: "低 · {} K", k),
+        4800 => tf!("Средний · {} K", "Medium · {} K", ja: "中 · {} K", pt: "Médio · {} K", zh: "中 · {} K", es: "Media · {} K", de: "Mittel · {} K", fr: "Moyen · {} K", tr: "Orta · {} K", tw: "中 · {} K", k),
+        4200 => tf!("Сильный · {} K", "Strong · {} K", ja: "強 · {} K", pt: "Forte · {} K", zh: "强 · {} K", es: "Fuerte · {} K", de: "Stark · {} K", fr: "Fort · {} K", tr: "Güçlü · {} K", tw: "強 · {} K", k),
+        3600 => tf!("Очень сильный · {} K", "Very strong · {} K", ja: "とても強 · {} K", pt: "Muito forte · {} K", zh: "很强 · {} K", es: "Muy fuerte · {} K", de: "Sehr stark · {} K", fr: "Très fort · {} K", tr: "Çok güçlü · {} K", tw: "很強 · {} K", k),
+        _ => tf!("Максимальный · {} K", "Maximum · {} K", ja: "最大 · {} K", pt: "Máximo · {} K", zh: "最高 · {} K", es: "Máxima · {} K", de: "Maximal · {} K", fr: "Maximal · {} K", tr: "En yüksek · {} K", tw: "最高 · {} K", k),
+    }
+}
+
 #[cfg(test)]
 mod tile_tests {
     use super::*;
+
+    #[test]
+    fn night_menu_lists_every_strength_light_to_strong() {
+        let k = crate::quick::NIGHT_STEPS;
+        assert!(k.windows(2).all(|w| w[0] > w[1]), "warmer down the list");
+        let labels: Vec<String> = k.iter().map(|&k| night_step_label(k)).collect();
+        assert!(labels.iter().zip(k).all(|(l, k)| l.ends_with(&format!("{k} K"))));
+        assert_eq!(labels.iter().collect::<std::collections::HashSet<_>>().len(), k.len(), "no two rows alike");
+    }
 
     #[test]
     fn saved_order_survives_junk_and_moves() {

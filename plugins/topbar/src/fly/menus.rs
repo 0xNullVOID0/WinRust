@@ -27,12 +27,14 @@ pub(super) fn r(l: i32, t: i32, rr: i32, b: i32) -> RECT {
     RECT { left: sc(l), top: sc(t), right: sc(rr), bottom: sc(b) }
 }
 
-/// The tile's corner button: Wi-Fi's network list, the settings pages of Bluetooth and the hotspot.
+/// The tile's corner button: Wi-Fi's network list, the settings pages of Bluetooth and the hotspot, the night light's
+/// strengths (WinRust Settings' own filter only: Windows' night light has one).
 pub(super) fn more(tile: u8) -> Option<Act> {
     match tile {
         0 => Some(Act::WifiMore),
         1 => Some(Act::Settings("ms-settings:bluetooth")),
         6 => Some(Act::Settings("ms-settings:network-mobilehotspot")),
+        7 if crate::quick::night_strengths() => Some(Act::NightMenu),
         _ => None,
     }
 }

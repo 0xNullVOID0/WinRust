@@ -307,7 +307,7 @@ const NIGHT: &str = r"Software\WinRust\NightLight";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// The strengths on offer: Kelvin (0 = off).
-pub const NIGHT_STEPS: [u32; 5] = [0, 5500, 4800, 4200, 3600];
+pub const NIGHT_STEPS: [u32; 6] = [0, 5500, 4800, 4200, 3600, 2500];
 
 pub fn night_kelvin() -> u32 {
     sys::dword(HKEY_CURRENT_USER, NIGHT, "Kelvin").unwrap_or(0)
@@ -324,6 +324,8 @@ pub fn night_text() -> String {
 pub fn set_night(k: u32) {
     sys::set_hkcu_dword(NIGHT, "Kelvin", k);
     if k > 0 {
+        // the strength chosen last: the bar's Night light tile turns the filter back on at it, not at a fixed 4800 K
+        sys::set_hkcu_dword(NIGHT, "LastKelvin", k);
         if let Ok(exe) = std::env::current_exe() {
             sys::set_hkcu_string(RUN, "WinRustNightLight", &format!("\"{}\" --nightlight", exe.display()));
             use std::os::windows::process::CommandExt;
@@ -344,7 +346,12 @@ pub fn gains(kelvin: u32) -> [f32; 3] {
 }
 
 fn ramp(k: u32) -> [[u16; 256]; 3] {
-    let g = if k == 0 { [1.0; 3] } else { gains(k) };
+    ramp_toward(k, 1.0)
+}
+
+/// `k`'s ramp taken only `share` (0..=1) of the way from neutral.
+fn ramp_toward(k: u32, share: f32) -> [[u16; 256]; 3] {
+    let g = if k == 0 { [1.0; 3] } else { gains(k).map(|c| 1.0 - share * (1.0 - c)) };
     let mut r = [[0u16; 256]; 3];
     for (c, ch) in r.iter_mut().enumerate() {
         for (i, v) in ch.iter_mut().enumerate() {
@@ -378,7 +385,20 @@ fn each_display(mut f: impl FnMut(windows_sys::Win32::Graphics::Gdi::HDC)) {
 
 fn apply_ramp(k: u32) {
     let r = ramp(k);
-    each_display(|dc| unsafe { _ = windows_sys::Win32::UI::ColorSystem::SetDeviceGammaRamp(dc, r.as_ptr() as _) });
+    each_display(|dc| unsafe {
+        use windows_sys::Win32::UI::ColorSystem::SetDeviceGammaRamp;
+        // Windows refuses ramps far from neutral (warmer than about 3600 K) unless
+        // HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ICM GdiIcmGammaRange is 256: then the warmest ramp it
+        // takes, found in 7 halvings, instead of none at all
+        if SetDeviceGammaRamp(dc, r.as_ptr() as _) == 0 && k > 0 {
+            let (mut lo, mut hi) = (0.0f32, 1.0f32);
+            for _ in 0..7 {
+                let mid = (lo + hi) / 2.0;
+                if SetDeviceGammaRamp(dc, ramp_toward(k, mid).as_ptr() as _) != 0 { lo = mid } else { hi = mid }
+            }
+            SetDeviceGammaRamp(dc, ramp_toward(k, lo).as_ptr() as _);
+        }
+    });
 }
 
 /// The ramp each display shows now; zeros for one that cannot be read.
@@ -592,6 +612,11 @@ mod tests {
         assert_eq!(r[0][255], 65535);
         assert!(r[2][255] < r[0][255]);
         assert_eq!(ramp(0)[2][255], 65535);
+        // part of the way: between neutral and the full filter
+        let (full, half) = (ramp(2500)[2][255], ramp_toward(2500, 0.5)[2][255]);
+        assert!(full < half && half < 65535);
+        assert_eq!(ramp_toward(2500, 0.0)[2][255], 65535);
+        assert_eq!(ramp_toward(2500, 1.0), ramp(2500));
     }
 
     #[test]

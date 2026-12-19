@@ -314,8 +314,35 @@ pub fn night_light_blob(d: &[u8], on: bool) -> Option<Vec<u8>> {
 /// Without Explorer Windows' own night light stops working after sleep (#225): then the tile switches WinRust Settings'
 /// filter, the same one as on its Display page.
 fn own_filter() -> Option<std::path::PathBuf> {
-    let exe = std::path::PathBuf::from(std::env::var_os("ProgramFiles")?).join(r"rust-settings\rust-settings.exe");
-    (!super::EXPLORER_UP.load(std::sync::atomic::Ordering::Relaxed) && exe.is_file()).then_some(exe)
+    // looked for once: the tile's arrow asks on every pointer move over the panel
+    static EXE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let exe = EXE.get_or_init(|| Some(std::path::PathBuf::from(std::env::var_os("ProgramFiles")?).join(r"rust-settings\rust-settings.exe")).filter(|p| p.is_file()));
+    exe.clone().filter(|_| !super::EXPLORER_UP.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+const NIGHT_KEY: &str = r"HKCU\Software\WinRust\NightLight";
+
+/// The filter's strengths, light to strong: the same as WinRust Settings' Display page.
+pub const NIGHT_STEPS: [u32; 5] = [5500, 4800, 4200, 3600, 2500];
+
+/// Whether the tile can pick a strength: only WinRust Settings' own filter has them, Windows' night light has one.
+pub fn night_strengths() -> bool {
+    own_filter().is_some()
+}
+
+/// The own filter's strength in Kelvin, 0 when it is off.
+pub fn night_kelvin() -> u32 {
+    winrust_common::reg::get_dword(NIGHT_KEY, "Kelvin").unwrap_or(0)
+}
+
+/// Turns the own filter on at `k` Kelvin, or off with 0; WinRust Settings remembers it as the strength to come back to.
+pub fn set_night_kelvin(k: u32) -> bool {
+    if k == 0 {
+        return set_night_light(false);
+    }
+    let Some(exe) = own_filter() else { return false };
+    set_windows_night_light(false); // only one filter at a time
+    std::process::Command::new(exe).args(["--nightset", &k.to_string()]).status().is_ok()
 }
 
 pub fn night_light() -> Option<bool> {
@@ -323,7 +350,7 @@ pub fn night_light() -> Option<bool> {
     if own_filter().is_none() {
         return windows;
     }
-    let own = winrust_common::reg::get_dword(r"HKCU\Software\WinRust\NightLight", "Kelvin").unwrap_or(0) > 0;
+    let own = night_kelvin() > 0;
     Some(own || windows == Some(true))
 }
 
@@ -331,8 +358,14 @@ pub fn set_night_light(on: bool) -> bool {
     let Some(exe) = own_filter() else { return set_windows_night_light(on) };
     if !on {
         set_windows_night_light(false); // whichever of the two was on
+        // remember the strength in use (Settings writes it too; this covers a strength set before it did)
+        if let Some(k) = winrust_common::reg::get_dword(NIGHT_KEY, "Kelvin").filter(|&k| k > 0) {
+            winrust_common::reg::set_dword(NIGHT_KEY, "LastKelvin", k);
+        }
     }
-    std::process::Command::new(exe).args(["--nightset", if on { "4800" } else { "0" }]).status().is_ok()
+    // back on at the strength chosen last, not a fixed light one; 4800 K the first time
+    let k = if on { winrust_common::reg::get_dword(NIGHT_KEY, "LastKelvin").filter(|&k| k > 0).unwrap_or(4800) } else { 0 };
+    std::process::Command::new(exe).args(["--nightset", &k.to_string()]).status().is_ok()
 }
 
 fn set_windows_night_light(on: bool) -> bool {
