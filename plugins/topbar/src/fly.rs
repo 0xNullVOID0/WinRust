@@ -676,6 +676,11 @@ pub fn close() {
         return;
     }
     unsafe {
+        // closed mid-drag (it lost the focus with the button held): the release never comes here, so the slider
+        // would stay grabbed and the next click in a later flyout would end it (with the volume sound)
+        if DRAG.replace(0) != 0 && GetCapture() == h {
+            ReleaseCapture();
+        }
         repaint_bar(); // the search pill drops the typed text
         kill_ghost();
         GHOST.set((h, now_ms(), FIN.get()));
@@ -2143,6 +2148,13 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 ReleaseCapture();
                 if d == 2 {
                     set_brightness(BRIGHT.get());
+                }
+                // the volume slider let go: a short sound at the new level, so it can be heard (the Default Beep of the
+                // sound scheme, at the system sounds level; none when muted or at 0, or with the "No Sounds" scheme)
+                if d == 1 && VOL.get().0 > 0 && !VOL.get().1 {
+                    use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT, SND_SYSTEM};
+                    let name: Vec<u16> = ".Default\0".encode_utf16().collect();
+                    let _ = PlaySoundW(windows::core::PCWSTR(name.as_ptr()), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT | SND_SYSTEM);
                 }
             }
         }
