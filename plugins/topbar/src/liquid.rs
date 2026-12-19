@@ -53,7 +53,8 @@ static TX: OnceLock<Mutex<Sender<(Job, SyncSender<Vec<u8>>)>>> = OnceLock::new()
 static READY: AtomicBool = AtomicBool::new(false);
 /// 0 = not tried, 1 = starting, 2 = running, 3 = no GPU (or it stopped answering).
 static STATE: AtomicU8 = AtomicU8::new(0);
-static FAILS: AtomicU8 = AtomicU8::new(0);
+static FAILS: AtomicU8 = AtomicU8::new(0); // renders in a row the GPU did not answer
+static PAUSED: AtomicU64 = AtomicU64::new(0); // plain surfaces until this moment, ms
 
 /// Starts the GPU worker in the background (it takes seconds on a cold start). Safe to call often.
 pub(crate) fn warm() {
@@ -90,7 +91,7 @@ pub(crate) fn warm() {
 }
 
 pub(crate) fn ready() -> bool {
-    READY.load(Relaxed) && STATE.load(Relaxed) == 2
+    READY.load(Relaxed) && STATE.load(Relaxed) == 2 && unsafe { crate::now_ms() } >= PAUSED.load(Relaxed)
 }
 
 struct Scene {
@@ -585,8 +586,12 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
                 let job = Job { w: lw as u32, h: lh as u32, ppp: crate::SCALE.get() * k, bg, shape: [m as f32 * k, m as f32 * k, w as f32 * k, h as f32 * k, radius as f32 * k], mat, tint: cfg.tint as f32 / 100.0, clarity: cfg.clarity as f32 / 100.0, light };
                 let sent = TX.get().and_then(|t| t.lock().ok()).is_some_and(|t| t.send((job, reply)).is_ok());
                 glass = if sent { got.recv_timeout(Duration::from_millis(400)).ok().filter(|px| px.len() == (lw * lh * 4) as usize) } else { None };
-                if glass.is_none() && FAILS.fetch_add(1, Relaxed) >= 2 {
-                    STATE.store(3, Relaxed); // the GPU does not answer: plain surfaces from now on
+                // a busy GPU (4K, capture overlays) misses a few frames: pause and try again, never give up for good (#928)
+                if glass.is_some() {
+                    FAILS.store(0, Relaxed);
+                } else if FAILS.fetch_add(1, Relaxed) >= 2 {
+                    FAILS.store(0, Relaxed);
+                    PAUSED.store(unsafe { crate::now_ms() } + 30_000, Relaxed);
                 }
             }
             let mut baked = vec![0xFF00_0000 | flat(mat, light); frame.len()];

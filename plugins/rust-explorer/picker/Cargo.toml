@@ -13,3 +13,6 @@ windows-sys = { version = "0.61.2", features = ["Win32_System_StationsAndDesktop
 
 [lints]
 workspace = true
+
+[lib]
+doctest = false # there are none, and not every toolchain ships rustdoc
