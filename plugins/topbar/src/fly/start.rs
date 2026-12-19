@@ -616,56 +616,14 @@ fn catalog() -> Vec<(String, String, Option<String>, u64)> {
     }).collect()
 }
 
-/// (display name, app id) of everything in the shell's Apps folder (what the Windows Start menu lists).
+/// (display name, app id) of everything in the shell's Apps folder (what the Windows Start menu lists). Shared with the
+/// search card, which finds Store apps by the same list.
 pub fn apps_folder() -> Vec<(String, String)> {
-    use windows::Win32::{
-        System::Com::CoTaskMemFree,
-        UI::Shell::{BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT, SHGetKnownFolderItem, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING},
-    };
-    let mut out = vec![];
-    unsafe {
-        let _com = Apartment::new();
-        let Ok(folder) = SHGetKnownFolderItem::<IShellItem>(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) else { return out };
-        let Ok(en) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else { return out };
-        loop {
-            let mut items = [None];
-            let mut got = 0u32;
-            if en.Next(&mut items, Some(&mut got)).is_err() || got == 0 {
-                break;
-            }
-            let Some(it) = items[0].take() else { break };
-            let name = |k: SIGDN| {
-                it.GetDisplayName(k).ok().map(|p| {
-                    let s = p.to_string().unwrap_or_default();
-                    CoTaskMemFree(Some(p.0 as *const _));
-                    s
-                })
-            };
-            if let (Some(n), Some(id)) = (name(SIGDN_NORMALDISPLAY), name(SIGDN_PARENTRELATIVEPARSING)) {
-                out.push((n, id));
-            }
-        }
-    }
-    out
+    winrust_common::apps::apps_folder()
 }
 
-/// Zero-allocation scorer on precomputed lowercase name and word initials.
-pub(super) fn score_pre(lower: &str, initials: &str, q: &str, q_chars: usize) -> Option<u8> {
-    if q.is_empty() {
-        return None;
-    }
-    if lower.starts_with(q) {
-        Some(0)
-    } else if lower.split(|c: char| !c.is_alphanumeric()).any(|w| !w.is_empty() && w.starts_with(q)) {
-        Some(1)
-    } else if q_chars >= 2 && initials.starts_with(q) {
-        Some(2)
-    } else if lower.contains(q) {
-        Some(3)
-    } else {
-        None
-    }
-}
+/// Zero-allocation scorer on precomputed lowercase name and word initials (the search card ranks apps with it too).
+pub(super) use winrust_common::apps::score_pre;
 
 /// How well an app name matches the query (both lower-case): 0 the name starts with it, 1 a word does, 2 the word
 /// initials do ("vsc" = Visual Studio Code), 3 it is somewhere inside; None = no match.
@@ -790,11 +748,14 @@ pub(super) fn loose_worker() -> &'static (Mutex<Option<(u64, String, isize)>>, C
                 if EXE_GEN.load(Relaxed) != gen_ {
                     continue;
                 }
+                // the folders the Start shortcuts' programs run from: an .exe in there is a helper (OutlookUriLauncher.exe), no app
+                let windir = std::env::var("SystemRoot").unwrap_or_default();
+                let app_dirs = APP_NAMES.lock().unwrap().as_ref().map(|(exes, _)| crate::loose::app_dirs(exes.keys().map(String::as_str), &windir)).unwrap_or_default();
                 let mut apps = APPS.lock().unwrap();
                 apps.retain(|a| !a.loose);
-                // one row per name, no build output or temp copies, nothing Start already lists under that name
+                // one row per name, no build output or temp copies, no app's helpers, nothing Start already lists under that name
                 let listed: Vec<&str> = apps.iter().map(|a| a.lower.as_str()).collect();
-                let picked: Vec<(String, Vec<u16>)> = crate::loose::pick(&found, &listed, 12).into_iter().map(|(n, p)| (n, wide(p))).collect();
+                let picked: Vec<(String, Vec<u16>)> = crate::loose::pick(&found, &listed, &app_dirs, 12).into_iter().map(|(n, p)| (n, wide(p))).collect();
                 let added = !picked.is_empty();
                 for (name, w) in picked {
                     apps.push(AppEntry::new(name, w, true));
@@ -900,16 +861,7 @@ fn filtered_all() -> (Vec<usize>, Seg) {
         let q_chars = q.chars().count();
         let fq_chars = fq.chars().count();
         let same_layout = fq == q;
-        let mut usage_guard = USAGE.lock().unwrap();
-        let usage_map = usage_guard.get_or_insert_with(|| {
-            std::fs::read_to_string(appdata_file("topbar-usage.txt"))
-                .unwrap_or_default()
-                .lines()
-                .filter_map(|l| l.rsplit_once('\t'))
-                .filter_map(|(k, n)| Some((k.to_string(), n.parse().ok()?)))
-                .collect()
-        });
-        let mut v: Vec<(u8, u32, usize)> = apps
+        let mut v: Vec<(u8, u32, u8, usize)> = winrust_common::usage::with(|usage_map| apps
             .iter()
             .enumerate()
             .filter(|(_, a)| !a.is_group)
@@ -917,12 +869,11 @@ fn filtered_all() -> (Vec<usize>, Seg) {
                 let s = score_pre(&a.lower, &a.initials, &q, q_chars)
                     .or_else(|| if same_layout { None } else { score_pre(&a.lower, &a.initials, &fq, fq_chars).map(|s| s + 4) })?;
                 let u = usage_map.get(&a.lower).copied().unwrap_or(0);
-                Some((s, u32::MAX - u, i))
+                Some((winrust_common::apps::rank_level(s), u32::MAX - u, s, i))
             })
-            .collect();
-        drop(usage_guard);
-        v.sort_unstable(); // best match, then most launched, then alphabetical (the list is sorted by name)
-        v.into_iter().map(|x| x.2).collect()
+            .collect());
+        v.sort_unstable(); // kind of match (rank_level), then most launched, then best match, then alphabetical (the list is sorted by name)
+        v.into_iter().map(|x| x.3).collect()
     };
     FILTER_CACHE.set(Some((key, res.clone(), seg)));
     (res, seg)

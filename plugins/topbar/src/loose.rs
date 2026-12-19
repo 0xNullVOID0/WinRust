@@ -7,7 +7,8 @@
 /// false for a copy that is not an installed program: build output, a temp folder, the ClickOnce cache, the Recycle Bin.
 pub(crate) fn worth_listing(path: &str) -> bool {
     let p = path.to_lowercase().replace('/', "\\");
-    if [r"\appdata\local\temp\", r"\windows\temp\", r"\appdata\local\apps\2.0\"].iter().any(|s| p.contains(s)) {
+    // WindowsApps: a Store app's own files, started by its app id (the Apps folder lists the app), never by its .exe
+    if [r"\appdata\local\temp\", r"\windows\temp\", r"\appdata\local\apps\2.0\", r"\windowsapps\"].iter().any(|s| p.contains(s)) {
         return false;
     }
     let parts: Vec<&str> = p.split('\\').collect();
@@ -24,9 +25,32 @@ pub(crate) fn worth_listing(path: &str) -> bool {
     true
 }
 
+/// The folders installed apps run from, lower case and ending in `\`: the folder of each Start shortcut's program
+/// (`targets`, lower case). Folders under Windows' own (System32 holds hundreds of separate tools) do not count.
+pub(crate) fn app_dirs<'a>(targets: impl IntoIterator<Item = &'a str>, windir: &str) -> Vec<String> {
+    let windir = format!("{}\\", windir.trim_end_matches('\\').to_lowercase());
+    let mut dirs: Vec<String> = targets
+        .into_iter()
+        .filter_map(|t| t.rsplit_once('\\').map(|(dir, _)| format!("{dir}\\")))
+        .filter(|d| d.len() > 3 && !d.starts_with(&windir))
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
+/// A helper program of an installed app rather than an app: it sits in the folder an app runs from or one folder below
+/// it (Office's OutlookUriHandler\OutlookUriLauncher.exe next to WINWORD.EXE). Started alone, such helpers do nothing.
+/// Deeper folders stay: a game under Steam's steamapps\common is a program of its own.
+pub(crate) fn is_helper(path: &str, app_dirs: &[String]) -> bool {
+    let p = path.to_lowercase().replace('/', "\\");
+    app_dirs.iter().any(|d| p.strip_prefix(d.as_str()).is_some_and(|rest| rest.matches('\\').count() <= 1))
+}
+
 /// The rows to add for `found` (paths from rust-search, best first): .exe files and desktop shortcuts worth listing, one per name, none whose
-/// name `listed` already has (lower-case names of the rows Start shows), at most `max`. Returns (name, path).
-pub(crate) fn pick<'a>(found: &'a [String], listed: &[&str], max: usize) -> Vec<(String, &'a str)> {
+/// name `listed` already has (lower-case names of the rows Start shows), no helper of an app in `app_dirs`, at most `max`.
+/// Returns (name, path).
+pub(crate) fn pick<'a>(found: &'a [String], listed: &[&str], app_dirs: &[String], max: usize) -> Vec<(String, &'a str)> {
     let mut out: Vec<(String, &str)> = Vec::new();
     for line in found {
         if out.len() >= max {
@@ -35,7 +59,7 @@ pub(crate) fn pick<'a>(found: &'a [String], listed: &[&str], max: usize) -> Vec<
         let low = line.to_lowercase();
         // and the shortcuts lying on a desktop: nothing else in Start lists them (#610)
         let shortcut = low.ends_with(".lnk") && low.contains(r"\desktop\");
-        if !(low.ends_with(".exe") || shortcut) || !worth_listing(line) {
+        if !(low.ends_with(".exe") || shortcut) || !worth_listing(line) || (!shortcut && is_helper(line, app_dirs)) {
             continue;
         }
         let name = std::path::Path::new(line.as_str()).file_stem().unwrap_or_default().to_string_lossy().to_string();
@@ -87,7 +111,7 @@ mod tests {
     #[test]
     fn a_desktop_shortcut_is_a_row_any_other_shortcut_is_not() {
         let found = vec![r"C:\Users\Me\Desktop\Game.lnk".to_string(), r"C:\Users\Me\AppData\Roaming\Microsoft\Windows\Recent\Doc.lnk".to_string()];
-        assert_eq!(pick(&found, &[], 12), vec![("Game".to_string(), r"C:\Users\Me\Desktop\Game.lnk")]);
+        assert_eq!(pick(&found, &[], &[], 12), vec![("Game".to_string(), r"C:\Users\Me\Desktop\Game.lnk")]);
     }
 
     #[test]
@@ -104,9 +128,33 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let got = pick(&found, &["ozone"], 12);
+        let got = pick(&found, &["ozone"], &[], 12);
         assert_eq!(got, vec![("OZ".to_string(), r"C:\Games\oz\OZ.exe"), ("gozip".to_string(), r"C:\tools\gozip.exe")]);
-        assert_eq!(pick(&found, &[], 1).len(), 1);
-        assert!(pick(&found, &["oz", "gozip", "ozone"], 12).is_empty());
+        assert_eq!(pick(&found, &[], &[], 1).len(), 1);
+        assert!(pick(&found, &["oz", "gozip", "ozone"], &[], 12).is_empty());
+    }
+
+    #[test]
+    fn helpers_of_installed_apps_and_store_files_are_not_programs() {
+        let targets = [
+            r"c:\program files\microsoft office\root\office16\winword.exe",
+            r"c:\games\steam\steam.exe",
+            r"c:\windows\system32\cmd.exe",
+        ];
+        let dirs = app_dirs(targets, r"C:\Windows");
+        assert_eq!(dirs, vec![r"c:\games\steam\".to_string(), r"c:\program files\microsoft office\root\office16\".to_string()]);
+        let found: Vec<String> = [
+            r"C:\Program Files\Microsoft Office\root\Office16\OutlookUriHandler\OutlookUriLauncher.exe",
+            r"C:\Program Files\Microsoft Office\root\Office16\MSOHTMED.EXE",
+            r"C:\Program Files\WindowsApps\microsoft.windowscommunicationsapps_16005.14326.22342.0_x64__8wekyb3d8bbwe\HxOutlook.exe",
+            r"D:\WindowsApps\Some.App_1.0_x64__abc\App.exe",
+            r"C:\Games\Steam\steamapps\common\Outlook Saga\OutlookSaga.exe",
+            r"C:\Windows\System32\mmc.exe",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let got: Vec<&str> = pick(&found, &[], &dirs, 12).into_iter().map(|r| r.1).collect();
+        assert_eq!(got, vec![r"C:\Games\Steam\steamapps\common\Outlook Saga\OutlookSaga.exe", r"C:\Windows\System32\mmc.exe"]);
     }
 }

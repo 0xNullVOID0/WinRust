@@ -55,14 +55,9 @@ pub(crate) fn set_opt(o: Opt, v: u32) {
     let _ = if v == 0 { std::fs::remove_file(f) } else { std::fs::write(f, v.to_string()) };
 }
 
+/// Launches of the app called `name` (lower case). Shared with the search card, which counts its launches too.
 pub(super) fn uses(name: &str) -> u32 {
-    USAGE
-        .lock()
-        .unwrap()
-        .get_or_insert_with(|| std::fs::read_to_string(appdata_file("topbar-usage.txt")).unwrap_or_default().lines().filter_map(|l| l.rsplit_once('\t')).filter_map(|(k, n)| Some((k.to_string(), n.parse().ok()?))).collect())
-        .get(name)
-        .copied()
-        .unwrap_or(0)
+    winrust_common::usage::count(name)
 }
 
 /// Counts one launch of the shortcut at `path` (by file name, so the same app pinned and in Start counts together).
@@ -73,12 +68,7 @@ pub(super) fn bump(path: &str) {
 /// Counts one launch of the app called `name` (Start search ranks by it).
 pub(super) fn bump_name(name: &str) {
     let name = name.to_lowercase();
-    uses(&name); // loads the file first
-    let mut g = USAGE.lock().unwrap();
-    let m = g.as_mut().unwrap();
-    *m.entry(name.clone()).or_insert(0) += 1;
-    let _ = std::fs::write(appdata_file("topbar-usage.txt"), m.iter().map(|(k, n)| format!("{k}\t{n}\n")).collect::<String>());
-    drop(g);
+    winrust_common::usage::bump(&name); // on top of what the search card counted since
     stamp(&name);
     RECENT_GEN.fetch_add(1, Relaxed); // also when the stamp was too fresh to write: the count changed
 }
