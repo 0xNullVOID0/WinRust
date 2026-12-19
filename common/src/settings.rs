@@ -201,15 +201,28 @@ fn explorer_is_configured_shell() -> bool {
     shell.is_none_or(|s| s.trim().is_empty() || s.to_ascii_lowercase().trim_matches('"').ends_with("explorer.exe"))
 }
 
+/// Pure gate for [`wait_for_explorer`]: matches `rs-shell`'s `DesktopPolicy` where `NativeDesktop = 1`
+/// overrides `ReplaceExplorer = 1` and keeps Windows Explorer alive as the real desktop shell.
+fn should_wait_for_explorer(explorer_up: bool, replace_explorer: bool, native_desktop: bool, explorer_configured: bool) -> bool {
+    !explorer_up && (!replace_explorer || native_desktop) && explorer_configured
+}
+
 /// At sign-in Explorer and WinRust start together, and Explorer becomes the shell only if no other desktop (Progman) or
 /// taskbar (Shell_TrayWnd) is there yet: with the bar or the rust-explorer desktop up first, the session had no shell
-/// Explorer at all, and so no Settings (Win+I did nothing or left the desktop black). While Explorer is meant to stay the
-/// shell (ReplaceExplorer off), our windows wait for it. Returns at once in every other case, gives up when no explorer.exe
-/// has appeared within 10 s (it is not coming) and after `max` in any case. True when Explorer is the shell.
+/// Explorer at all, and so no Settings or Game Bar (COM activation fails with 0x80040900). While Explorer is meant to stay
+/// the shell (`ReplaceExplorer` off, or `NativeDesktop = 1` overriding replacement), our windows wait for it. Returns at
+/// once in every other case, gives up when no explorer.exe has appeared within 10 s (it is not coming) and after `max` in
+/// any case. True when Explorer is the shell.
 pub fn wait_for_explorer(max: Duration) -> bool {
     let up = || explorer_shell() && explorer_tray();
-    if up() || crate::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1) || !explorer_is_configured_shell() {
-        return up();
+    let already_up = up();
+    if already_up {
+        return true;
+    }
+    let replace = crate::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1);
+    let native = crate::reg::get_dword(r"HKCU\Software\rs-shell", "NativeDesktop") == Some(1);
+    if !should_wait_for_explorer(already_up, replace, native, explorer_is_configured_shell()) {
+        return false;
     }
     let t = std::time::Instant::now();
     while !up() {
@@ -359,7 +372,24 @@ pub fn open_and_wait(uri: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::own_page;
+    use super::{own_page, should_wait_for_explorer};
+
+    #[test]
+    fn wait_for_explorer_honors_native_desktop_override() {
+        // Explorer is already up -> never wait.
+        assert!(!should_wait_for_explorer(true, false, false, true));
+        assert!(!should_wait_for_explorer(true, true, true, true));
+        // Explorer is not the configured Winlogon shell -> never wait.
+        assert!(!should_wait_for_explorer(false, false, false, false));
+        assert!(!should_wait_for_explorer(false, true, true, false));
+        // Explorer stays the shell (ReplaceExplorer off) -> wait.
+        assert!(should_wait_for_explorer(false, false, false, true));
+        assert!(should_wait_for_explorer(false, false, true, true));
+        // Explorer is being replaced (ReplaceExplorer on, NativeDesktop off) -> do not wait.
+        assert!(!should_wait_for_explorer(false, true, false, true));
+        // NativeDesktop = 1 overrides ReplaceExplorer = 1 -> must wait so topbar/rs-shell do not race Explorer.
+        assert!(should_wait_for_explorer(false, true, true, true));
+    }
 
     #[test]
     fn lent_marker_lives_as_long_as_its_handle() {
