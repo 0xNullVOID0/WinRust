@@ -42,6 +42,7 @@ mod desk_alpha; // unified 32-bit ARGB dirty-rect desktop compositor (live wallp
 mod desk_metrics; // icon / cell / label numbers for the desktop size presets (pure, tested without Windows)
 mod places;
 mod desktop;
+mod layouts; // desktop icon history, manual checkpoints and undo restore
 mod listing;
 mod actions;
 mod undo; // Ctrl+Z / Ctrl+Y: undo and redo file operations made through this window
@@ -1856,12 +1857,23 @@ mod desk {
         put(list, LVM_SETITEMPOSITION32, i, &p as *const _ as isize);
     }
 
-    /// Writes every icon's position (after a move or a fresh layout).
+    pub fn snapshot(list: HWND) -> (String, Vec<String>) {
+        let names = names();
+        if names.is_empty() || put(list, LVM_GETITEMCOUNT, 0, 0) as usize != names.len() { return (String::new(), Vec::new()); }
+        let lines: String = names.iter().enumerate().map(|(i, n)| { let (x, y) = pos(list, i); format!("{x}\t{y}\t{n}\n") }).collect();
+        (lines, names)
+    }
+
     pub fn save(list: HWND) {
-        let lines: String = names().iter().enumerate().map(|(i, n)| { let (x, y) = pos(list, i); format!("{x}\t{y}\t{n}\n") }).collect();
-        let f = pos_file();
-        let _ = fs::create_dir_all(f.parent().unwrap_or(&f));
-        let _ = fs::write(f, lines);
+        let (text, _) = snapshot(list);
+        if !text.is_empty() { layouts::persist(list, &text); }
+    }
+
+    // Like relayout, do not pin a temporary fit while a monitor is unavailable.
+    pub fn temporary_fit(list: HWND, names: &[String]) -> bool {
+        let (g, old) = (Grid::of(list), saved());
+        let mut taken = HashSet::new();
+        names.iter().filter_map(|n| old.get(n)).any(|&p| g.cell(p).is_none_or(|c| !taken.insert(c)))
     }
 
     /// The work area of the monitor at `m`; both in desktop window coordinates, (vx, vy) = the virtual screen's corner.
@@ -1923,6 +1935,7 @@ mod desk {
 
     /// Fills the (non-virtual) desktop list with `n` rows and puts every icon on its saved cell, new ones on free cells.
     pub fn fill(list: HWND, n: usize) {
+        layouts::on_first_fill(list);
         for i in 0..n {
             let mut it: LVITEMW = unsafe { std::mem::zeroed() };
             it.mask = LVIF_TEXT | LVIF_IMAGE;
