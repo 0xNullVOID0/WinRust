@@ -31,7 +31,18 @@ fn shell_pid() -> Option<u32> {
 }
 
 pub fn explorer_shell() -> bool {
-    shell_pid().is_some_and(|p| proc::list().iter().any(|(i, n)| *i == p && n.eq_ignore_ascii_case("explorer.exe")))
+    shell_is("explorer.exe")
+}
+
+fn shell_is(exe: &str) -> bool {
+    shell_pid().is_some_and(|p| proc::list().iter().any(|(i, n)| *i == p && n.eq_ignore_ascii_case(exe)))
+}
+
+/// A shell that can show Settings: Explorer, or ShellAppRuntime (since the Windows update of December 2026 it hosts the
+/// immersive shell without Explorer; rs-shell starts it once Explorer is gone, #242). With it, Settings opens straight away:
+/// lending the shell to Explorer only took our desktop away until Settings was closed.
+fn settings_shell() -> bool {
+    explorer_shell() || shell_is("ShellAppRuntime.exe")
 }
 
 /// The shell's own taskbar comes last (the topbar has a Shell_TrayWnd of its own, so only one that belongs to the shell process counts).
@@ -234,7 +245,7 @@ fn run(uri: &str) {
     kill_stale();
     let mut started = false;
     let mut lent = std::ptr::null_mut();
-    if !explorer_shell() {
+    if !settings_shell() {
         lent = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, w(LENT).as_ptr()) };
         // our desktop is a window of class Progman too: with it up Explorer thinks a shell exists and starts as a plain folder host
         proc::pids("rust-explorer.exe").into_iter().filter(|&p| has_desktop(p)).for_each(proc::kill);
@@ -251,7 +262,7 @@ fn run(uri: &str) {
     }
     // through explorer.exe: the page opens with the user's normal token even when this process is elevated
     // Explorer that never became the shell would take the address for a folder and show a file window (#328)
-    for _ in 0..if explorer_shell() { 2 } else { 0 } {
+    for _ in 0..if settings_shell() { 2 } else { 0 } {
         let _ = Command::new(r"C:\Windows\explorer.exe").arg(uri).status();
         wait(80, || !proc::pids(SETTINGS).is_empty());
         // a cold start takes several seconds to make its window: raise it once it is there, not at a fixed moment
@@ -288,7 +299,10 @@ fn run(uri: &str) {
         proc::kill_shell_explorers();
         let rx = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join(r"rust-explorer\rust-explorer.exe");
         if rx.is_file() && !proc::pids("rust-explorer.exe").into_iter().any(has_desktop) {
-            let _ = Command::new(rx).arg("--desktop").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+            // with the user's normal token: the bar runs elevated and calls this from its own process, and an elevated desktop
+            // shuts out wallpaper apps (Wallpaper Engine, Lively): Windows refuses their 0x052C request for the window behind
+            // the icons, sent from a normal process to an elevated one (UIPI, #840)
+            let _ = crate::launch::executable_args(&rx, &["--desktop"]);
         }
     }
     if !lent.is_null() {
