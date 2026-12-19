@@ -387,6 +387,7 @@ unsafe fn draw(lp: LPARAM) -> LRESULT {
     match cd.nmcd.dwDrawStage {
         CDDS_PREPAINT => (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize,
         CDDS_POSTPAINT => {
+            ui::clear_below_rows(list, dc, cr, count() as isize);
             if count() == 0 {
                 let big = ui::font(44, 400, winrust_common::style::icon_face()) as HFONT;
                 SetBkMode(dc, TRANSPARENT as i32);

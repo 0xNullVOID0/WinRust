@@ -462,6 +462,30 @@ fn items_text(k: usize) -> String {
     }
 }
 
+/// Top of the empty area below the last details row, or `None` when rows fill the view.
+fn empty_below_top(hdr_h: i32, last_bottom: Option<i32>, client_bottom: i32) -> Option<i32> {
+    let top = last_bottom.unwrap_or(hdr_h).max(hdr_h);
+    (top < client_bottom).then_some(top)
+}
+
+/// Paints over comctl32's themed `LVP_COLUMNDETAIL` divider lines below the last row in Details view.
+pub(crate) unsafe fn clear_below_rows(list: HWND, dc: HDC, cr: RECT, count: isize) {
+    let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
+    let mut hr: RECT = std::mem::zeroed();
+    let hdr_h = if !hdr.is_null() && GetWindowRect(hdr, &mut hr) != 0 { hr.bottom - hr.top } else { 0 };
+    let last_bottom = if count > 0 {
+        let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
+        if SendMessageW(list, LVM_GETITEMRECT, (count - 1) as usize, &mut r as *mut _ as isize) != 0 { Some(r.bottom) } else { Some(cr.bottom) }
+    } else {
+        None
+    };
+    if let Some(top) = empty_below_top(hdr_h, last_bottom, cr.bottom) {
+        let b = CreateSolidBrush(listbg());
+        FillRect(dc, &rc(0, top, cr.right, cr.bottom), b);
+        DeleteObject(b);
+    }
+}
+
 /// The details rows, painted by hand (NM_CUSTOMDRAW of the list): a rounded accent pill with a marker for the selection,
 /// a soft one under the pointer, the name bright and the rest dimmed. The thumbnail view keeps the list's own drawing.
 pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
@@ -476,7 +500,9 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
     match cd.nmcd.dwDrawStage {
         CDDS_PREPAINT => (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize,
         CDDS_POSTPAINT => {
-            if SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == 0 {
+            let n = SendMessageW(list, LVM_GETITEMCOUNT, 0, 0);
+            clear_below_rows(list, dc, cr, n);
+            if n == 0 {
                 // an empty folder says so instead of showing a blank list
                 let (f_big, f_txt) = (font(40, 400, winrust_common::style::icon_face()) as HFONT, font(14, 400, ui_face()) as HFONT);
                 SetBkMode(dc, TRANSPARENT as i32);
@@ -2355,7 +2381,7 @@ mod tip_tests {
 
 #[cfg(test)]
 mod link_ext_tests {
-    use super::keep_link_ext;
+    use super::{empty_below_top, keep_link_ext};
     #[test]
     fn a_renamed_shortcut_stays_a_shortcut() {
         let f = |from: &str, new: &str| keep_link_ext(std::path::Path::new(from), new.into());
@@ -2363,5 +2389,13 @@ mod link_ext_tests {
         assert_eq!(f(r"C:\d\a.LNK", "new.lnk"), "new.lnk");
         assert_eq!(f(r"C:\d\a.url", "v1.2"), "v1.2.url");
         assert_eq!(f(r"C:\d\a.txt", "b"), "b");
+    }
+    #[test]
+    fn empty_below_top_covers_only_the_gap_below_the_last_row() {
+        assert_eq!(empty_below_top(28, None, 400), Some(28));
+        assert_eq!(empty_below_top(28, Some(180), 400), Some(180));
+        assert_eq!(empty_below_top(28, Some(10), 400), Some(28));
+        assert_eq!(empty_below_top(28, Some(400), 400), None);
+        assert_eq!(empty_below_top(28, Some(460), 400), None);
     }
 }
