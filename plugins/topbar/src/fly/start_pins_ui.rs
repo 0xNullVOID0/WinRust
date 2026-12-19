@@ -149,6 +149,11 @@ pub(super) fn all_grid() -> bool {
     crate::opt(crate::Opt::StartGrid) != 0 && QUERY.with_borrow(|q| q.is_empty())
 }
 
+fn visible_pin_count(query_empty: bool) -> usize {
+    let pin_count = if query_empty { lock_pins().items.len() } else { 0 };
+    crate::start_pins::visible_pin_count(crate::opt(crate::Opt::NoStartPins), query_empty, pin_count)
+}
+
 pub(super) fn letter_bucket(name: &str) -> String {
     match name.trim_start().chars().next() {
         Some(c) if c.is_alphabetic() => c.to_uppercase().to_string(),
@@ -160,7 +165,7 @@ pub(super) fn letter_bucket(name: &str) -> String {
 pub(super) fn start_layout(w: i32) -> StartLayout {
     let query_empty = QUERY.with_borrow(|q| q.is_empty());
     let grid_all = all_grid();
-    let pin_count = if query_empty { lock_pins().items.len() } else { 0 };
+    let pin_count = visible_pin_count(query_empty);
     let f = filtered();
     let app_count = f.len();
     let mut nodes = Vec::with_capacity(pin_count + app_count + 32);
@@ -378,7 +383,7 @@ pub(super) fn move_start_sel(w: i32, wp: usize) -> bool {
 
 pub(super) unsafe fn activate_start_sel(w: i32) -> bool {
     let query_empty = QUERY.with_borrow(|q| q.is_empty());
-    let pin_count = if query_empty { lock_pins().items.len() } else { 0 };
+    let pin_count = visible_pin_count(query_empty);
     let sel = SEL.get();
     if sel < pin_count {
         activate_pin_item(w, sel)

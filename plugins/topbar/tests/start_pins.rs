@@ -4,6 +4,27 @@ mod start_pins;
 use start_pins::{DropAction, PinLayout, StartItem, classify_drop, reorder_index};
 
 #[test]
+fn pinned_page_is_enabled_by_default() {
+    assert!(start_pins::pins_page_on(0));
+}
+
+#[test]
+fn disabled_setting_hides_all_pins() {
+    assert_eq!(start_pins::visible_pin_count(1, true, 3), 0);
+}
+
+#[test]
+fn search_hides_pins_even_when_the_pinned_page_is_enabled() {
+    assert_eq!(start_pins::visible_pin_count(0, false, 3), 0);
+    assert_eq!(start_pins::visible_pin_count(0, true, 3), 3);
+}
+
+#[test]
+fn enabled_pinned_page_with_no_pins_has_no_visible_pins() {
+    assert_eq!(start_pins::visible_pin_count(0, true, 0), 0);
+}
+
+#[test]
 fn round_trip_parse_and_serialize_preserves_order_and_groups() {
     let raw = "\
 C:\\Apps\\Firefox.lnk

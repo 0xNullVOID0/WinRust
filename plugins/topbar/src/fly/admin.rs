@@ -104,7 +104,7 @@ pub(crate) fn start_admin_key(msg: &MSG) -> bool {
     let held = |key: u16| unsafe { GetKeyState(key as i32) < 0 };
     if !chord(held(VK_CONTROL), held(VK_SHIFT), [VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(held)) { return false; }
     if msg.lParam & (1 << 30) != 0 { return true; }
-    let index = match enter_target() {
+    let index = match enter_target(FH.get()) {
         Act::Fav(ai) => Some(ai),
         Act::App(i) => filtered().get(i).copied(),
         _ => None,

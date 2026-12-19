@@ -168,6 +168,17 @@ pub(super) fn fav_on() -> bool {
 fn fav_show() -> bool {
     crate::mac() && i18n::style::glass_cfg().favorites && !favorites().is_empty()
 }
+
+/// Whether favourites lead: the query is empty and no list row was explicitly chosen.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn favorites_lead(query_empty: bool, favorites_visible: bool, chosen: bool) -> bool {
+    query_empty && favorites_visible && !chosen
+}
+
+/// Whether the macOS-style favourites lead: only until the user chooses a list row explicitly.
+pub(super) fn favs_lead() -> bool {
+    favorites_lead(QUERY.with_borrow(|q| q.is_empty()), fav_on(), CHOSEN.get())
+}
 /// Start's quick access in the macOS style: the apps pinned to Start, then the ones opened most. As many rows of
 /// six as the settings ask for (two unless changed); more pins than those hold open further rows, up to four
 /// (indices into APPS; folders are left out).
@@ -877,4 +888,91 @@ fn filtered_all() -> (Vec<usize>, Seg) {
     };
     FILTER_CACHE.set(Some((key, res.clone(), seg)));
     (res, seg)
+}
+
+/// The row the arrows pick. With no explicit selection, Down starts at the first row and Up at the last;
+/// otherwise they move by a list row or grid row and clamp to the available entries.
+pub(super) fn arrow_row(chosen: Option<usize>, down: bool, step: usize, n: usize) -> usize {
+    debug_assert!(step > 0);
+    debug_assert!(n > 0);
+    match chosen {
+        None if down => 0,
+        None => (n - 1) / step * step,
+        Some(i) if down => i.saturating_add(step).min(n - 1),
+        Some(i) => i.saturating_sub(step),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum EnterHover {
+    App(usize),
+    Favorite(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum EnterTarget {
+    Row(usize),
+    Favorite(usize),
+}
+
+/// Enter follows a live hover when the pointer is inside Start, then the selected row; favorites are the untouched default.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn enter_choice(pointer_inside: bool, hover: Option<EnterHover>, chosen: bool, selected: usize, first_favorite: Option<usize>) -> EnterTarget {
+    if pointer_inside {
+        match hover {
+            Some(EnterHover::App(i)) => return EnterTarget::Row(i),
+            Some(EnterHover::Favorite(i)) => return EnterTarget::Favorite(i),
+            None => {}
+        }
+    }
+    if !chosen {
+        if let Some(i) = first_favorite {
+            return EnterTarget::Favorite(i);
+        }
+    }
+    EnterTarget::Row(selected)
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    #[test]
+    fn first_down_selects_first_row() {
+        assert_eq!(arrow_row(None, true, 1, 5), 0);
+    }
+
+    #[test]
+    fn first_up_selects_last_grid_row() {
+        assert_eq!(arrow_row(None, false, 2, 5), 4);
+    }
+
+    #[test]
+    fn arrows_move_by_step_and_clamp() {
+        assert_eq!(arrow_row(Some(0), true, 2, 5), 2);
+        assert_eq!(arrow_row(Some(4), true, 2, 5), 4);
+        assert_eq!(arrow_row(Some(1), false, 2, 5), 0);
+    }
+
+    #[test]
+    fn favourites_lead_only_until_selection_or_search() {
+        assert!(favorites_lead(true, true, false));
+        assert!(!favorites_lead(true, true, true));
+        assert!(!favorites_lead(false, true, false));
+        assert!(!favorites_lead(true, false, false));
+    }
+
+    #[test]
+    fn enter_prefers_hover_over_default_or_keyboard_selection() {
+        assert_eq!(enter_choice(true, Some(EnterHover::App(3)), false, 0, Some(8)), EnterTarget::Row(3));
+        assert_eq!(enter_choice(true, Some(EnterHover::Favorite(4)), true, 2, None), EnterTarget::Favorite(4));
+        assert_eq!(enter_choice(false, Some(EnterHover::App(3)), false, 2, Some(8)), EnterTarget::Favorite(8));
+    }
+
+    #[test]
+    fn enter_uses_keyboard_selection_before_default_favorite() {
+        assert_eq!(enter_choice(false, None, true, 2, Some(8)), EnterTarget::Row(2));
+        assert_eq!(enter_choice(false, None, false, 0, Some(8)), EnterTarget::Favorite(8));
+        assert_eq!(enter_choice(false, None, false, 0, None), EnterTarget::Row(0));
+    }
 }

@@ -188,6 +188,7 @@ thread_local! {
     static ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // by path: the app list is reloaded and reordered
     static ICON_RETRY: RefCell<HashSet<Vec<u16>>> = RefCell::new(HashSet::new()); // paths whose icon failed once: retried once
     static SEL: Cell<usize> = const { Cell::new(0) }; // Start: the row Enter opens (arrow keys move it)
+    static CHOSEN: Cell<bool> = const { Cell::new(false) }; // Start: an arrow explicitly chose SEL; otherwise favourites lead
     static OVER: Cell<Option<Act>> = const { Cell::new(None) };
     static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider
     static MENU_X: Cell<i32> = const { Cell::new(0) };
@@ -375,6 +376,17 @@ pub fn any_open() -> bool {
 pub(super) unsafe fn invalidate() {
     let h = FH.get();
     if !h.is_null() { InvalidateRect(h, null(), 0); }
+}
+
+/// Keeps Start's selection and any open pin interaction in sync with the pinned-page setting.
+pub(crate) unsafe fn pinned_page_option_changed() {
+    if !is_open(Kind::Start) || crate::mac() {
+        return;
+    }
+    close_pin_group(FH.get(), false);
+    cancel_pin_drag(true);
+    clamp_start_scroll(size(Kind::Start).0);
+    invalidate();
 }
 
 /// Short status line shown at the bottom of the open panel (Start: "Added to Start: ...").
@@ -1010,6 +1022,7 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
         SCROLL.set(0);
         SCROLL_Y.set(0);
         SEL.set(0);
+        CHOSEN.set(false);
         PASS.set(None);
         NOTE.set(String::new());
         CONFIRM.set(-1);
@@ -1156,13 +1169,35 @@ unsafe fn slide(a: Act, x: i32, rect: RECT) {
 }
 
 // Keep plain and elevated Enter on the same result, including the initial favourites view.
-fn enter_target() -> Act {
-    if SEL.get() == 0 && QUERY.with_borrow(|q| q.is_empty()) && fav_on()
-        && let Some(&ai) = favorites().first()
-    {
-        return Act::Fav(ai);
+fn enter_target(hw: HWND) -> Act {
+    // Plain and elevated Enter share the same live hover / keyboard / default target.
+    let (pointer_inside, act) = unsafe { pointer_target(hw) };
+    let first_favorite = if QUERY.with_borrow(|q| q.is_empty()) && fav_on() {
+        favorites().first().copied()
+    } else {
+        None
+    };
+    let hover = act.and_then(|act| match act {
+        Act::App(i) => Some(EnterHover::App(i)),
+        Act::Fav(i) => Some(EnterHover::Favorite(i)),
+        _ => None,
+    });
+    match enter_choice(pointer_inside, hover, CHOSEN.get(), SEL.get(), first_favorite) {
+        EnterTarget::Row(i) => Act::App(i),
+        EnterTarget::Favorite(i) => Act::Fav(i),
     }
-    Act::App(SEL.get())
+}
+
+/// Resolve the live pointer against Start, not the last WM_MOUSEMOVE (the window may not have received one).
+unsafe fn pointer_target(hw: HWND) -> (bool, Option<Act>) {
+    let mut pt: POINT = zeroed();
+    if GetCursorPos(&mut pt) == 0 || WindowFromPoint(pt) != hw {
+        return (false, None);
+    }
+    if ScreenToClient(hw, &mut pt) == 0 {
+        return (false, None);
+    }
+    (true, act_at(Kind::Start, pt.x, pt.y).map(|(_, act)| act))
 }
 
 /// Starts the i-th app of the filtered Start list and counts the launch (search ranks by it). false = no such row.
@@ -1720,7 +1755,7 @@ unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> bool, [f_txt, 
         let y = fav_y() + fav_h() - 3;
         fill(dc, r(20, y, w - 20, y + 1), line, 0);
     }
-    let lead = q.is_empty() && fav_on(); // nothing typed: the favourites lead, no row is lit
+    let lead = favs_lead(); // until a row is explicitly chosen, the macOS-style favourites lead
     // the recent apps lead the list: a caption says which part is on top, a hairline closes it
     let seg = SEG.get();
     let top = SCROLL.get();
@@ -1795,7 +1830,7 @@ unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> bool, [f_txt, 
             }
         }
         // at the right: what Enter does, or that the app is new; the name has the rest of the row
-        let kind = if chosen && !q.is_empty() { "↵" } else if fresh { t!("Новое", "New") } else { "" };
+        let kind = if chosen { "↵" } else if fresh { t!("Новое", "New") } else { "" };
         let tag = if kind.is_empty() { sc(14) } else { sc(58) };
         SelectObject(dc, f_txt);
         text(dc, &app.name, RECT { left: rc.left + sc(46), top: rc.top, right: rc.right - tag, bottom: rc.bottom }, ink(pal().text), DT_LEFT | DT_END_ELLIPSIS);
@@ -2281,6 +2316,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 SCROLL.set(0);
                 SCROLL_Y.set(0);
                 SEL.set(0);
+                CHOSEN.set(false);
             } else {
                 close();
                 return 0;
@@ -2308,7 +2344,14 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             let n = filtered().len();
             if n > 0 {
                 let st = if wp == VK_DOWN as usize || wp == VK_UP as usize { start_step() } else { 1 };
-                let s = if wp == VK_DOWN as usize || wp == VK_RIGHT as usize { (SEL.get() + st).min(n - 1) } else { SEL.get().saturating_sub(st) };
+                let down = wp == VK_DOWN as usize || wp == VK_RIGHT as usize;
+                let chosen = CHOSEN.get().then_some(SEL.get());
+                let s = if grid() && (wp == VK_LEFT as usize || wp == VK_RIGHT as usize) {
+                    arrow_row(Some(SEL.get()), down, st, n)
+                } else {
+                    arrow_row(chosen, down, st, n)
+                };
+                CHOSEN.set(true);
                 SEL.set(s);
                 let row = s - s % start_step(); // the grid scrolls by whole rows
                 SCROLL.set(SCROLL.get().min(row).max((row + start_step()).saturating_sub(start_rows())));
@@ -2369,7 +2412,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                             return 0;
                         }
                     } else {
-                        run_act(enter_target(), zeroed(), 0);
+                        run_act(enter_target(hw), zeroed(), 0);
                         return 0;
                     }
                 } else {
@@ -2398,6 +2441,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                         SCROLL.set(0);
                         SCROLL_Y.set(0);
                         SEL.set(0);
+                        CHOSEN.set(false);
                         find_loose_exes(hw);
                     }
                 }

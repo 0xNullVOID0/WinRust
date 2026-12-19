@@ -6,6 +6,16 @@ use std::collections::HashSet;
 
 const DEFAULT_GROUP_NAME: &str = "New group";
 
+/// Whether Start's pinned page is enabled (0 is the unset/default value).
+pub fn pins_page_on(setting: u32) -> bool {
+    setting == 0
+}
+
+/// Number of pins included in Start's layout for the current setting and search state.
+pub fn visible_pin_count(setting: u32, query_empty: bool, pin_count: usize) -> usize {
+    if pins_page_on(setting) && query_empty { pin_count } else { 0 }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StartItem {
     App(String),
