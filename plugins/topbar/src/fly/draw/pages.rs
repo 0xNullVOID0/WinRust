@@ -747,17 +747,10 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
     SelectObject(dc, f_glyph);
     text(dc, "\u{E721}", r(28, 20, 56, 56), pal().dim, DT_CENTER);
     SelectObject(dc, f_txt);
-    if q.is_empty() {
-        text(dc, t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用", es: "Escribe para buscar aplicaciones", de: "Zum Suchen nach Apps tippen", fr: "Saisissez du texte pour rechercher des applications", tr: "Uygulama aramak için yaz", tw: "輸入以搜尋應用程式"), r(64, 20, w - 64, 56), pal().dim, DT_LEFT);
-    } else {
-        text(dc, &q, r(64, 20, w - 64, 56), if SELALL.get() { pal().accent } else { pal().text }, DT_LEFT);
+    let field = r(64, 20, w - 64, 56);
+    if !ime::paint(dc, &q, field) {
+        text(dc, t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用", es: "Escribe para buscar aplicaciones", de: "Zum Suchen nach Apps tippen", fr: "Saisissez du texte pour rechercher des applications", tr: "Uygulama aramak için yaz", tw: "輸入以搜尋應用程式"), field, pal().dim, DT_LEFT);
     }
-    let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    if !q.is_empty() {
-        DrawTextW(dc, wide(&q).as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
-    }
-    let cx = (sc(64) + tr.right).min(sc(w - 64)) + sc(1);
-    fill(dc, RECT { left: cx, top: sc(28), right: cx + sc(1).max(1), bottom: sc(48) }, pal().accent, 0);
     let (kr, ka) = (r(w - 58, 24, w - 26, 52), Act::Keyboard);
     g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
     SelectObject(dc, f_glyph);

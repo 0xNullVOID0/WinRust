@@ -10,6 +10,7 @@ mod menus;
 mod admin;
 pub(super) use admin::{Launcher, start_admin_key};
 mod draw;
+mod ime;
 pub(crate) use appicons::*;
 pub(crate) use start::*;
 use radio::*;
@@ -1024,6 +1025,7 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
     unsafe {
         HV.with_borrow_mut(|m| m.retain(|k, _| *k < 1_000_000)); // flyout keys are >= 1_000_000: no stale glow from the last panel
         CTX.set(None);
+        ime::reset();
         QUERY.set(String::new());
         QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
         SELALL.set(false);
@@ -1718,17 +1720,9 @@ unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> bool, [f_txt, 
     SelectObject(dc, big);
     let q = QUERY.with_borrow(|q| q.clone());
     let field = r(58, 18, w - 64, 58);
-    if q.is_empty() {
+    if !ime::paint(dc, &q, field) {
         text(dc, t!("Поиск приложений", "Search apps", ja: "アプリを検索", pt: "Pesquisar apps", zh: "搜索应用"), field, mix(pal().dim, pal().bg, 0.2), DT_LEFT);
-    } else {
-        text(dc, &q, field, if SELALL.get() { pal().accent } else { pal().text }, DT_LEFT);
     }
-    let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    if !q.is_empty() {
-        DrawTextW(dc, wide(&q).as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
-    }
-    let cx = (sc(58) + tr.right).min(sc(w - 64)) + sc(1);
-    fill(dc, RECT { left: cx, top: sc(26), right: cx + sc(2).max(1), bottom: sc(50) }, pal().accent, sc(2));
     SelectObject(dc, f_txt);
     DeleteObject(big);
     DeleteObject(gbig);
@@ -2059,6 +2053,16 @@ fn glass_radius(k: Kind) -> i32 {
 
 // ---------- window proc ----------
 
+unsafe fn query_changed(hw: HWND) {
+    close_pin_group(hw, false);
+    cancel_pin_drag(true);
+    QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
+    SCROLL.set(0);
+    SCROLL_Y.set(0);
+    SEL.set(0);
+    find_loose_exes(hw);
+}
+
 /// The panel's messages run at the scale of the monitor it is on (it is per-monitor aware, see `open`).
 unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hw);
@@ -2077,6 +2081,11 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         return DefWindowProcW(hw, msg, wp, lp); // ghost or a window still being created
     }
     let Some(k) = FLY.get() else { return DefWindowProcW(hw, msg, wp, lp) };
+    if k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_none())
+        && let Some(result) = ime::message(hw, msg, wp, lp)
+    {
+        return result;
+    }
     let (x, y) = ((lp & 0xffff) as i16 as i32, (lp >> 16 & 0xffff) as i16 as i32);
     match msg {
         READS_READY => deliver_reads(hw, k),
@@ -2482,14 +2491,8 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                         }
                     });
                     if changed {
-                        close_pin_group(hw, false);
-                        cancel_pin_drag(true);
-                        QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
-                        SCROLL.set(0);
-                        SCROLL_Y.set(0);
-                        SEL.set(0);
                         CHOSEN.set(false);
-                        find_loose_exes(hw);
+                        query_changed(hw);
                     }
                 }
             }
