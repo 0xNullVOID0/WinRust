@@ -234,8 +234,7 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
         Ok(sh::MenuChoice::Custom(id @ (MENU_CUT | MENU_COPY))) => if let Err(e) = sh::clip_set(h, paths, id == MENU_CUT) { warn(h, &e.message()) },
         Ok(sh::MenuChoice::Custom(MENU_COPY_PATH)) => if let Err(e) = sh::clip_text(h, &path_text(paths)) { warn(h, &e.message()) },
         Ok(sh::MenuChoice::Custom(MENU_DELETE)) | Ok(sh::MenuChoice::Delete) => {
-            delete_to_bin(h, paths, dir);
-            reload(h);
+            delete_in_background(h, paths);
         }
         Ok(sh::MenuChoice::Paste) => {
             let target = match paths { [p] if p.is_dir() => p.clone(), _ => dir.to_path_buf() };

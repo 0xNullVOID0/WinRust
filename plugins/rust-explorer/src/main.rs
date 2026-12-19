@@ -1990,7 +1990,7 @@ mod desk {
             let target = ST.with_borrow(|st| st.rows.get(tgt as usize).filter(|r| r.dir || r.name == BIN).map(|r| st.dir.join(&r.name)));
             if let Some(t) = target.filter(|_| !paths.is_empty()) {
                 let _ = dir;
-                if is_bin(&t) { delete_to_bin(h, &paths, &t); } // onto the Recycle Bin icon: into the bin
+                if is_bin(&t) { delete_in_background(h, &paths); } // onto the Recycle Bin icon: into the bin
                 else { move_to(h, &paths, &t); }
                 unsafe { PostMessageW(h, WM_APP, 0, 0) }; // reload: the moved icons are gone from here
                 return true;
@@ -2621,6 +2621,7 @@ fn main() {
             DispatchMessageW(&msg);
         }
     }
+    undo::wait_for_deletes();
 }
 
 #[cfg(test)]

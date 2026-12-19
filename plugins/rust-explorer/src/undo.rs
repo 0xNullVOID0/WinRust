@@ -2,6 +2,8 @@
 //! (rename, new folder / file, delete to the Recycle Bin, and paste when the destination is known).
 //! (split out of main.rs; shares its items through `super::*`).
 
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 use super::*;
 use std::cell::Cell;
 
@@ -188,23 +190,69 @@ pub(super) fn move_to(h: HWND, paths: &[PathBuf], dir: &Path) {
 
 /// Delete to the Recycle Bin through the shell. The progress sink reports the recycle-bin items created by this
 /// operation, so there is no full "scan every drive before and after" on the UI thread.
-/// true = all of it was deleted; false = the shell failed or the user cancelled.
+/// true = all of it was deleted; false = the shell failed or the user cancelled. Blocks: only for a drop, which has to
+/// tell its source what happened; everything else uses `delete_in_background`.
 pub(super) fn delete_to_bin(h: HWND, paths: &[PathBuf], _dir: &Path) -> bool {
+    let (done, history) = recycle_paths(h, paths);
+    match history {
+        Some(HistoryEvent::Action(action)) => record(action),
+        Some(HistoryEvent::Unsupported) => record_unsupported(),
+        None => {}
+    }
+    done
+}
+
+/// The delete itself, on the calling thread: whether all of it was done, and what the undo history should remember.
+fn recycle_paths(h: HWND, paths: &[PathBuf]) -> (bool, Option<HistoryEvent>) {
     let r = sh::delete_recycle(h, paths);
     if matches!(r.outcome, sh::Outcome::Cancelled) {
-        return false;
+        return (false, None);
     }
     let mut fresh: Vec<recycle::Item> = r.new_paths.iter().filter_map(|p| recycle::item_for_data(p)).collect();
     if fresh.is_empty() && !r.deleted.is_empty() {
         // Some shell versions do not expose the new recycle-bin item to the sink: look only on the involved volumes.
         fresh = recycle::list_for(&r.deleted);
     }
-    if !fresh.is_empty() {
-        record(UndoAction::Recycle(fresh));
+    let history = if !fresh.is_empty() {
+        Some(HistoryEvent::Action(UndoAction::Recycle(fresh)))
     } else if !r.deleted.is_empty() || (matches!(r.outcome, sh::Outcome::Done) && paths.iter().any(|p| fs::symlink_metadata(p).is_err())) {
-        record_unsupported(); // went somewhere we cannot put back (a phone, a permanent delete)
+        Some(HistoryEvent::Unsupported) // went somewhere we cannot put back (a phone, a permanent delete)
+    } else {
+        None
+    };
+    (matches!(r.outcome, sh::Outcome::Done), history)
+}
+
+static DELETING: AtomicUsize = AtomicUsize::new(0);
+
+/// Delete to the Recycle Bin on a thread of its own, so the window stays usable during a long one (#881). The shell's
+/// progress box gets no owner: an owned one would disable the window. WM_JOB records the undo and reloads.
+pub(super) fn delete_in_background(h: HWND, paths: &[PathBuf]) {
+    let (hw, paths) = (h as usize, paths.to_vec()); // HWND is not Send
+    DELETING.fetch_add(1, Relaxed);
+    std::thread::spawn(move || {
+        sh::init(); // the shell's file operation needs an STA of its own
+        let (_, history) = recycle_paths(std::ptr::null_mut(), &paths);
+        let (undo, invalidate_undo) = match history {
+            Some(HistoryEvent::Action(action)) => (Some(action), false),
+            Some(HistoryEvent::Unsupported) => (None, true),
+            None => (None, false),
+        };
+        let done = Box::into_raw(Box::new(jobs::JobDone { err: None, undo, invalidate_undo }));
+        unsafe {
+            if PostMessageW(hw as HWND, WM_JOB, done as usize, 0) == 0 {
+                drop(Box::from_raw(done)); // the window is gone
+            }
+        }
+        DELETING.fetch_sub(1, Relaxed);
+    });
+}
+
+/// The last window closed while files are still being deleted: the process stays until they are done.
+pub(super) fn wait_for_deletes() {
+    while DELETING.load(Relaxed) > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    matches!(r.outcome, sh::Outcome::Done)
 }
 
 fn already_exists_text(path: &Path) -> String {
