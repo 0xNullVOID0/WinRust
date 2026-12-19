@@ -14,6 +14,7 @@ pub(super) unsafe fn create_host() {
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(tray_proc), hInstance: hi, lpszClassName: tc.as_ptr(), ..zeroed() }); // again after explorer_gone: fails, the class stays
     let host = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, tc.as_ptr(), null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), hi, null());
     HOST.set(host);
+    HOST_HWND.store(host as isize, Relaxed);
     // The bar may run elevated while apps and explorer do not; UIPI would drop their messages to us (icon data).
     for m in [WM_COPYDATA, SET_OVERLAY, DESKTOP_SWIPE, SH_MSG.get()] {
         ChangeWindowMessageFilterEx(host, m, MSGFLT_ALLOW, null_mut());
@@ -47,8 +48,12 @@ pub(super) unsafe fn watch_explorer(bar: HWND, tray: HWND) {
 /// TYPE_E_ELEMENTNOTFOUND) and showed on every desktop. Like at sign-in (wait_for_explorer), the host is gone until the new
 /// Explorer is the shell with its taskbar up, or 15 s have passed; at once when no Explorer is coming (rs-shell lent it).
 pub(super) unsafe fn explorer_gone(bar: HWND) {
+    if CLOSING.load(Relaxed) {
+        return;
+    }
     WATCHED.set(0);
     let host = HOST.replace(null_mut());
+    HOST_HWND.store(0, Relaxed);
     if host.is_null() {
         return;
     }
@@ -66,6 +71,10 @@ pub(super) unsafe fn explorer_gone(bar: HWND) {
 /// HOST_TIMER: the host comes back once the new Explorer was ready on two ticks in a row (it may still be starting up when
 /// its taskbar appears), and the apps register their icons with us again.
 pub(super) unsafe fn host_back(bar: HWND) {
+    if CLOSING.load(Relaxed) {
+        KillTimer(bar, HOST_TIMER);
+        return;
+    }
     let (due, was) = HOST_WAIT.get();
     let ready = winrust_common::settings::explorer_ready();
     HOST_WAIT.set((due, ready));
@@ -75,6 +84,26 @@ pub(super) unsafe fn host_back(bar: HWND) {
     KillTimer(bar, HOST_TIMER);
     create_host();
     announce();
+}
+
+/// Tears down our Shell_TrayWnd host while handing the shell back to Explorer (or on exit).
+pub(super) unsafe fn release_host(bar: HWND) {
+    KillTimer(bar, HOST_TIMER);
+    WATCHED.set(0);
+    let host = HOST.replace(null_mut());
+    HOST_HWND.store(0, Relaxed);
+    if !host.is_null() {
+        DestroyWindow(host);
+    }
+    NOTIFY.set(null_mut());
+}
+
+/// Restores our Shell_TrayWnd host after a failed or timed-out Explorer handoff.
+pub(super) unsafe fn restore_host() {
+    if HOST.get().is_null() {
+        create_host();
+        announce();
+    }
 }
 
 /// The tray part of the bar in its client coordinates: from the first tray icon to the end of the clock (`span`, along the
@@ -117,10 +146,10 @@ pub(crate) unsafe fn sync_host() {
 
 /// First top-level window of the class that is not our own tray host (explorer's real taskbar).
 pub(crate) unsafe fn find_other(class: &str) -> HWND {
-    let (c, mut h) = (wide(class), null_mut());
+    let (c, own, mut h) = (wide(class), HOST_HWND.load(Relaxed) as HWND, null_mut());
     loop {
         h = FindWindowExW(null_mut(), h, c.as_ptr(), null());
-        if h.is_null() || h != HOST.get() {
+        if h.is_null() || h != own {
             return h;
         }
     }
@@ -129,13 +158,13 @@ pub(crate) unsafe fn find_other(class: &str) -> HWND {
 /// Explorer's taskbars: the primary first (may be null), then one per other monitor. All of them: a second monitor's taskbar
 /// left visible made every tick re-hide the others, which explorer then showed again (5 Hz flicker, #252).
 pub(crate) unsafe fn tray() -> Vec<HWND> {
-    let (c, mut h, mut v) = (wide("Shell_SecondaryTrayWnd"), null_mut(), vec![find_other("Shell_TrayWnd")]);
+    let (c, own, mut h, mut v) = (wide("Shell_SecondaryTrayWnd"), HOST_HWND.load(Relaxed) as HWND, null_mut(), vec![find_other("Shell_TrayWnd")]);
     loop {
         h = FindWindowExW(null_mut(), h, c.as_ptr(), null());
         if h.is_null() {
             return v;
         }
-        if h != HOST.get() {
+        if h != own {
             v.push(h);
         }
     }
