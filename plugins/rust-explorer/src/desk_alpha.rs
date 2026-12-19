@@ -131,17 +131,18 @@ pub fn blur_alpha_5x5(src: &[u8], w: usize, h: usize) -> Vec<u8> {
     cur
 }
 
-/// Composites crisp white glyph alpha over a shifted Gaussian black shadow into premultiplied PARGB.
-pub fn composite_white_over_shadow(text_alpha: &[u8], w: usize, h: usize, shadow_dy: usize) -> Vec<u32> {
+/// Composites crisp white glyph alpha over a soft black drop shadow into premultiplied PARGB: the glyphs blurred and moved
+/// `dx`, `dy` pixels down and right, like Explorer's desktop labels. (Growing the glyphs before blurring gave a thick dark
+/// outline that read as a heavy smudge.)
+pub fn composite_white_over_shadow(text_alpha: &[u8], w: usize, h: usize, dx: usize, dy: usize) -> Vec<u32> {
     let blur = blur_alpha_5x5(text_alpha, w, h);
     let mut out = vec![0u32; w * h];
     for y in 0..h {
         let row = y * w;
-        let srow = if y >= shadow_dy { (y - shadow_dy) * w } else { usize::MAX };
         for x in 0..w {
             let ta = text_alpha[row + x] as u32;
-            let ba = if srow != usize::MAX { blur[srow + x] as u32 } else { 0 };
-            let sa = ((ba * 295) >> 8).min(225);
+            let ba = if y >= dy && x >= dx { blur[(y - dy) * w + x - dx] as u32 } else { 0 };
+            let sa = ((ba * 563) >> 8).min(200); // about 2.2x: a blurred thin stroke would otherwise fade to almost nothing
             let out_a = ta + ((sa * (255 - ta) + 127) / 255);
             out[row + x] = (out_a << 24) | (ta << 16) | (ta << 8) | ta;
         }
@@ -188,7 +189,8 @@ unsafe fn open_gp_font(font_px: f32) -> Option<(*mut GpFontFamily, *mut GpFont)>
 }
 
 unsafe fn build_cached_label(key: &LabelKey) -> Option<CachedLabel> {
-    let (font_px, max_w, pad) = (key.px10 as f32 / 10.0, key.max_w.max(24), 4i32);
+    let font_px = key.px10 as f32 / 10.0;
+    let (max_w, pad) = (key.max_w.max(24), 5i32); // the blur reaches 4 px, the shadow sits 1 px down and right
     let line_h = (font_px * 1.38).ceil() as i32;
     let max_h = (line_h * key.lines as i32).max(line_h);
     let (fam, font) = open_gp_font(font_px)?;
@@ -236,7 +238,7 @@ unsafe fn build_cached_label(key: &LabelKey) -> Option<CachedLabel> {
     GdipDeleteStringFormat(fmt); GdipDeleteFont(font); GdipDeleteFontFamily(fam);
 
     let alpha_mask: Vec<u8> = mask_argb.iter().map(|&p| (p >> 24) as u8).collect();
-    let mut final_px = composite_white_over_shadow(&alpha_mask, bw as usize, bh as usize, 1).into_boxed_slice();
+    let mut final_px = composite_white_over_shadow(&alpha_mask, bw as usize, bh as usize, 1, 1).into_boxed_slice();
     let mut gp: *mut GpBitmap = ptr::null_mut();
     if GdipCreateBitmapFromScan0(bw, bh, bw * 4, PX_PARGB, final_px.as_mut_ptr() as *mut u8, &mut gp) != 0 || gp.is_null() { return None; }
     Some(CachedLabel { gp, w: bw, h: bh, text_h: measured_h, pad, _buf: final_px })
@@ -775,7 +777,7 @@ mod tests {
     fn gaussian_shadow_preserves_premultiplied_alpha_invariant() {
         let mut mask = vec![0u8; 16 * 16];
         for y in 6..10 { for x in 6..10 { mask[y * 16 + x] = 255; } }
-        let out = composite_white_over_shadow(&mask, 16, 16, 1);
+        let out = composite_white_over_shadow(&mask, 16, 16, 1, 1);
         for &p in &out {
             let (a, r, g, b) = ((p >> 24) & 0xFF, (p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF);
             assert!(r <= a && g <= a && b <= a);
@@ -783,6 +785,18 @@ mod tests {
         assert_eq!(out[7 * 16 + 7], 0xFFFF_FFFF);
         let below = out[11 * 16 + 7];
         assert!((below >> 24) > 0 && (below & 0x00FF_FFFF) == 0);
+    }
+
+    #[test]
+    fn thin_strokes_get_a_soft_shadow_down_right() {
+        // a 1 px vertical stroke: visibly darker beside it on the right, lighter on the left, never a hard outline
+        let mut mask = vec![0u8; 16 * 16];
+        for y in 3..13 { mask[y * 16 + 8] = 255; }
+        let out = composite_white_over_shadow(&mask, 16, 16, 1, 1);
+        let (right, left) = (out[8 * 16 + 9] >> 24, out[8 * 16 + 7] >> 24);
+        assert!((60..=200).contains(&right), "right alpha {right}");
+        assert!(left < right, "left {left} right {right}");
+        assert_eq!(out[8 * 16 + 9] & 0x00FF_FFFF, 0);
     }
 
     #[test]
