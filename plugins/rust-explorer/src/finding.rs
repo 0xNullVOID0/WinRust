@@ -150,6 +150,7 @@ pub(super) fn reset_thumbs() {
         ImageList_Remove(himl as _, -1);
         if ghiml != 0 { ImageList_Remove(ghiml as _, -1); }
     }
+    THUMB_ICONS.with_borrow_mut(|m| m.clear());
 }
 
 /// Walk in small batches. A fast SSD can otherwise drive hundreds of thousands

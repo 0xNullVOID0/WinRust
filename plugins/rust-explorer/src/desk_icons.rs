@@ -123,6 +123,20 @@ unsafe fn build_scaled(idx: i32, px: i32) -> Option<(Box<[u32]>, *mut GpBitmap)>
     Some((out, dst))
 }
 
+/// The icon at `idx` of the system image list as a `px` x `px` 32-bit premultiplied DIB (high-DPI source, uncached);
+/// the caller deletes it. Null when GDI+ is not running or the icon cannot be read.
+pub unsafe fn icon_hbitmap(idx: i32, px: i32) -> HBITMAP {
+    let Some((buf, gp)) = build_scaled(idx, px) else { return ptr::null_mut() };
+    GdipDisposeImage(gp as *mut GpImage);
+    let mut bi: BITMAPINFO = std::mem::zeroed();
+    bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: px, biHeight: -px, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
+    let mut bits: *mut core::ffi::c_void = ptr::null_mut();
+    let dib = CreateDIBSection(ptr::null_mut(), &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+    if dib.is_null() || bits.is_null() { return ptr::null_mut(); }
+    ptr::copy_nonoverlapping(buf.as_ptr(), bits as *mut u32, (px * px) as usize);
+    dib
+}
+
 pub unsafe fn clear_cache(new_px: i32) {
     PX.set(new_px.max(1));
     CACHE.with_borrow_mut(|m| m.clear());

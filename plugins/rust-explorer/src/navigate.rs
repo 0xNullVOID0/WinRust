@@ -220,6 +220,7 @@ pub(super) fn set_thumb_size(h: HWND, size: i32) {
             ImageList_SetIconSize(himl as _, px, px);
             if ghiml != 0 { ImageList_SetIconSize(ghiml as _, px, px + ui::sc(GROUP_HEAD_PAD)); }
         }
+        THUMB_ICONS.with_borrow_mut(|m| m.clear()); // the waiting icons went with the pictures, and were the old size
         if on { reload(h); } // the pictures again, at the new size, spaced anew
     }
     if !on { toggle_view(h); }

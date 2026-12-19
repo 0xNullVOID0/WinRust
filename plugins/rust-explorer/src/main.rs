@@ -11,7 +11,7 @@
 // details), Ctrl+Shift+1..4 / 6 pick a thumbnail size / details (on the desktop: Ctrl+wheel and Ctrl+Shift+2..4 set the icon size).
 // F3 search, Alt+D address bar, Shift+drag moves.
 // shortcuts: std::fs listing (not FindFirstFileEx large fetch), icons are extension-based (exe/lnk/ico/url/scr
-// per file) and synchronous (thumbnails: one background thread, 96px, no disk cache), internal copy/cut clipboard, silent rename errors,
+// per file) and synchronous (thumbnails: four background threads, 96px, no disk cache), internal copy/cut clipboard, silent rename errors,
 // search blocks the UI while it waits for the service (no async), the service pipe is admin-only so run as admin,
 // drops always land in the current folder (not on a folder row), tabs remember only the folder (no selection/scroll).
 // upgrade: each of those one at a time; then register as the folder-open handler.
@@ -87,6 +87,25 @@ fn saved_thumb_size() -> i32 {
     fs::read_to_string(thumb_size_file()).ok().and_then(|s| s.trim().parse().ok()).filter(|v| THUMB_SIZES.contains(v)).unwrap_or(64)
 }
 const GROUP_HEAD_PAD: i32 = 20; // top padding of the grouped icon view's pictures, so its 36 px date heading clears them
+thread_local! {
+    /// Thumbnail view: the file-type icon shown until an item's picture arrives, per system icon -> its thumbnail-list index.
+    static THUMB_ICONS: RefCell<std::collections::HashMap<i32, i32>> = RefCell::new(std::collections::HashMap::new());
+}
+
+/// The thumbnail list's copy of system icon `sys` (made once per listing and size), shown while the item's picture
+/// loads, as Explorer does. Not under an ST borrow: making the icon can pump messages (#722).
+fn thumb_icon(himl: isize, sys: i32) -> Option<i32> {
+    if sys < 0 || himl == 0 { return None; }
+    if let Some(i) = THUMB_ICONS.with_borrow(|m| m.get(&sys).copied()) { return Some(i); }
+    let i = unsafe {
+        let bmp = desk_icons::icon_hbitmap(sys, thumb());
+        if bmp.is_null() { return None; }
+        let i = ImageList_Add(himl as _, bmp as _, ptr::null_mut());
+        windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp as _);
+        i
+    };
+    (i >= 0).then(|| { THUMB_ICONS.with_borrow_mut(|m| { m.insert(sys, i); }); i })
+}
 const WM_THUMB: u32 = WM_APP + 2; // worker -> UI: wp = Box<(era, row, HBITMAP)>
 static GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); // bumped on every new listing; stale thumbnails are dropped
 const WM_GO: u32 = WM_APP + 1; // address bar: Enter (wp 13) / Esc (wp 27)
@@ -620,24 +639,32 @@ mod sh {
         }
     }
 
-    /// Background thumbnail loader: GetImage for each (era, row, path) asked for, result posted to the main window.
+    /// Background thumbnail loaders: GetImage for each (era, row, path) asked for, result posted to the main window.
+    /// Four threads: a folder seen for the first time has its pictures made one by one by their handlers (3D models,
+    /// videos, folders made of their contents), and with one thread the last one waited for all the others.
     pub fn start_thumbs(main: isize) -> std::sync::mpsc::Sender<(u32, usize, PathBuf)> {
         let (tx, rx) = std::sync::mpsc::channel::<(u32, usize, PathBuf)>();
-        std::thread::spawn(move || unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            for (era, row, path) in rx {
-                if era != super::GEN.load(std::sync::atomic::Ordering::Relaxed) { continue; }
-                let norm = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
-                let t = super::thumb();
-                let Ok(f) = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(&norm).as_ptr()), None) else { continue };
-                let Ok(bmp) = f.GetImage(SIZE { cx: t, cy: t }, SIIGBF_BIGGERSIZEOK) else { continue };
-                let padded = pad(bmp.0, t);
-                windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp.0 as _);
-                if padded.is_null() { continue; }
-                let b = Box::new((era, row, padded as isize));
-                let _ = PostMessageW(Some(HWND(main as *mut c_void)), super::WM_THUMB, WPARAM(Box::into_raw(b) as usize), LPARAM(0));
-            }
-        });
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+        for _ in 0..4 {
+            let rx = rx.clone();
+            std::thread::spawn(move || unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                loop {
+                    let next = rx.lock().map(|r| r.recv());
+                    let Ok(Ok((era, row, path))) = next else { break };
+                    if era != super::GEN.load(std::sync::atomic::Ordering::Relaxed) { continue; }
+                    let norm = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
+                    let t = super::thumb();
+                    let Ok(f) = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(&norm).as_ptr()), None) else { continue };
+                    let Ok(bmp) = f.GetImage(SIZE { cx: t, cy: t }, SIIGBF_BIGGERSIZEOK) else { continue };
+                    let padded = pad(bmp.0, t);
+                    windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp.0 as _);
+                    if padded.is_null() { continue; }
+                    let b = Box::new((era, row, padded as isize));
+                    let _ = PostMessageW(Some(HWND(main as *mut c_void)), super::WM_THUMB, WPARAM(Box::into_raw(b) as usize), LPARAM(0));
+                }
+            });
+        }
         tx
     }
 

@@ -188,7 +188,7 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                 // a request that arrives while ST is borrowed is skipped; icon extraction runs outside the borrow (#722)
                 let need_icon = ST.with(|c| {
                     let Ok(mut st) = c.try_borrow_mut() else { return None };
-                    let State { dir, rows, labels, thumbs, .. } = &mut *st;
+                    let State { dir, rows, labels, thumbs, himl, grouped_icons, .. } = &mut *st;
                     let drives = this_pc(dir) && !ui::searching();
                     let i = usize::try_from(it.iItem).ok()?;
                     let n = rows.len();
@@ -215,12 +215,17 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                             if let Some(tx) = TX.get() { let _ = tx.send((GEN.load(std::sync::atomic::Ordering::Relaxed), i, dir.join(&r.name))); }
                         }
                         it.iImage = if r.thumb >= 0 { r.thumb } else { I_IMAGENONE };
+                        // until the picture comes: the file type's icon, not an empty square (made below, outside the borrow).
+                        // Not in the date-grouped icon view: its pictures sit in their own, taller image list (ghiml).
+                        if r.thumb < 0 && !*grouped_icons {
+                            return Some((r.icon, (r.icon < 0).then(|| (dir.clone(), r.name.clone(), r.dir)), i, Some(*himl)));
+                        }
                     } else if it.mask & LVIF_IMAGE != 0 {
-                        return Some((r.icon, (r.icon < 0).then(|| (dir.clone(), r.name.clone(), r.dir)), i));
+                        return Some((r.icon, (r.icon < 0).then(|| (dir.clone(), r.name.clone(), r.dir)), i, None));
                     }
                     None
                 });
-                if let Some((cached, fetch, i)) = need_icon {
+                if let Some((cached, fetch, i, thumb_list)) = need_icon {
                     let sys = match fetch {
                         Some((dir, name, is_dir)) => {
                             let idx = icon_of(&dir.join(&name), is_dir);
@@ -229,7 +234,11 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                         }
                         None => cached,
                     };
-                    it.iImage = if desk() { desktop_icon(sys) } else { sys };
+                    it.iImage = match thumb_list {
+                        Some(himl) => thumb_icon(himl, sys).unwrap_or(I_IMAGENONE),
+                        None if desk() => desktop_icon(sys),
+                        None => sys,
+                    };
                 }
             }
             LVN_ODFINDITEMW if nm.hwndFrom == list => {
