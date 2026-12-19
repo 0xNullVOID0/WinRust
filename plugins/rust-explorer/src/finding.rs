@@ -76,12 +76,12 @@ pub(super) fn search(h: HWND, q: &str) {
             if GetFocus() == glist { SetFocus(main_list); }
         }
     }
+    reset_thumbs(); // before the rows change, as in load()
     let list = ST.with_borrow_mut(|st| {
         if st.grouped_icons { st.list = st.main_list; st.grouped_icons = false; st.hidden = std::array::from_fn(|_| Vec::new()); }
         st.rows = rows; st.list
     });
     list_view(list, false);
-    reset_thumbs();
     put(list, LVM_DELETEALLITEMS, 0, 0);
     put(list, LVM_SETITEMCOUNT, n, 0);
 }

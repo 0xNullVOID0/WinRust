@@ -434,6 +434,9 @@ pub(super) fn load(h: HWND, dir: PathBuf) {
     if grouped && !grouped_icons { hidden = insert_headers(&mut rows, collapsed); }
     SEEN_CHANGE.set(seen);
     if !desk() { unsafe { SetWindowTextW(h, w(&address_text(&dir)).as_ptr()) }; }
+    // before the rows change: anything below may repaint the list, and a picture asked for then under the old
+    // listing's number was dropped on arrival while its row stayed "asked", blank until Refresh
+    reset_thumbs();
     let (list, main_list, glist, tab, edit, active, n) = ST.with_borrow_mut(|st| {
         if let Some(t) = st.tabs.get_mut(st.active) { *t = dir.clone(); }
         st.dir = dir.clone(); st.rows = rows; st.hidden = hidden; st.collapsed = collapsed;
@@ -457,7 +460,6 @@ pub(super) fn load(h: HWND, dir: PathBuf) {
     if !desk() { list_view(list, this_pc(&dir)); ui::place_edit(tab); }
     tab_text(tab, active, &label(&dir), false);
     ui::nav_dirty(); // the pane highlights where we are
-    reset_thumbs();
     if desk() {
         put(list, LVM_DELETEALLITEMS, 0, 0);
         desk::fill(list, n);
