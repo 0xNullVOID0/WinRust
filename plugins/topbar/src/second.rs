@@ -779,7 +779,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
         }
         WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
-            press_button(hwnd, hit(hwnd, x), msg, wp);
+            let h = over();
+            in_system(|| press_button(hwnd, h, msg, wp)); // what a click does belongs to the rest of the bar: its scale, its screen
             InvalidateRect(hwnd, null(), 0);
         }
         WM_RBUTTONDOWN => {
