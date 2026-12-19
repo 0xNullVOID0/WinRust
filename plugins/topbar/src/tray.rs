@@ -4,6 +4,77 @@ use super::*;
 thread_local! {
     pub(super) static SH_MSG: Cell<u32> = const { Cell::new(0) }; // "SHELLHOOK": window events for the shell (we are the shell hook window without explorer)
     static NOTIFY: Cell<HWND> = const { Cell::new(null_mut()) }; // the host's "TrayNotifyWnd" child, as in Explorer's taskbar
+    static WATCHED: Cell<u32> = const { Cell::new(0) }; // the explorer process watch_explorer waits on
+    static HOST_WAIT: Cell<(u64, bool)> = const { Cell::new((0, false)) }; // host gone: give up waiting at (ms), explorer ready last tick
+}
+
+/// Our own Shell_TrayWnd (hidden, topmost, so apps find it before explorer's): apps register their tray icons here.
+pub(super) unsafe fn create_host() {
+    let (hi, tc) = (GetModuleHandleW(null()), wide("Shell_TrayWnd"));
+    RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(tray_proc), hInstance: hi, lpszClassName: tc.as_ptr(), ..zeroed() }); // again after explorer_gone: fails, the class stays
+    let host = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, tc.as_ptr(), null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), hi, null());
+    HOST.set(host);
+    // The bar may run elevated while apps and explorer do not; UIPI would drop their messages to us (icon data).
+    for m in [WM_COPYDATA, SET_OVERLAY, DESKTOP_SWIPE, SH_MSG.get()] {
+        ChangeWindowMessageFilterEx(host, m, MSGFLT_ALLOW, null_mut());
+    }
+    // ITaskbarList::HrInit reads the task band from this property of the first Shell_TrayWnd, which is ours: without it
+    // HrInit failed (E_NOTIMPL) for every app while the bar ran. DeleteTab / AddTab then come here (tray_proc).
+    SetPropW(host, wide("TaskbandHWND").as_ptr(), host);
+}
+
+/// Posts EXPLORER_GONE to the bar when the process that owns explorer's taskbar `tray` ends (crash, killed, signed out).
+pub(super) unsafe fn watch_explorer(bar: HWND, tray: HWND) {
+    let pid = if tray.is_null() { 0 } else { window_pid(tray) };
+    if pid == 0 || WATCHED.replace(pid) == pid {
+        return;
+    }
+    use windows_sys::Win32::System::Threading::{INFINITE, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    let p = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+    if p.is_null() {
+        return;
+    }
+    let (p, bar) = (p as usize, bar as usize);
+    thread::spawn(move || unsafe {
+        WaitForSingleObject(p as HANDLE, INFINITE);
+        CloseHandle(p as HANDLE);
+        PostMessageW(bar as HWND, EXPLORER_GONE, 0, 0);
+    });
+}
+
+/// Explorer's process ended, and Winlogon starts a new one at once. That one becomes the shell only in part when it finds
+/// our Shell_TrayWnd before its own: windows opened from then on got no virtual desktop (GetWindowDesktopId failed with
+/// TYPE_E_ELEMENTNOTFOUND) and showed on every desktop. Like at sign-in (wait_for_explorer), the host is gone until the new
+/// Explorer is the shell with its taskbar up, or 15 s have passed; at once when no Explorer is coming (rs-shell lent it).
+pub(super) unsafe fn explorer_gone(bar: HWND) {
+    WATCHED.set(0);
+    let host = HOST.replace(null_mut());
+    if host.is_null() {
+        return;
+    }
+    DestroyWindow(host); // and its TrayNotifyWnd child
+    NOTIFY.set(null_mut());
+    if !winrust_common::settings::explorer_comes() {
+        create_host();
+        announce();
+        return;
+    }
+    HOST_WAIT.set((now_ms() + 15_000, false));
+    SetTimer(bar, HOST_TIMER, 500, None);
+}
+
+/// HOST_TIMER: the host comes back once the new Explorer was ready on two ticks in a row (it may still be starting up when
+/// its taskbar appears), and the apps register their icons with us again.
+pub(super) unsafe fn host_back(bar: HWND) {
+    let (due, was) = HOST_WAIT.get();
+    let ready = winrust_common::settings::explorer_ready();
+    HOST_WAIT.set((due, ready));
+    if !(ready && was) && now_ms() < due {
+        return;
+    }
+    KillTimer(bar, HOST_TIMER);
+    create_host();
+    announce();
 }
 
 /// The tray part of the bar in its client coordinates: from the first tray icon to the end of the clock (`span`, along the
@@ -21,6 +92,9 @@ fn notify_rect(span: (i32, i32), client: RECT, vertical: bool) -> RECT {
 /// host stays hidden but takes the bar's rectangle, and a TrayNotifyWnd child the tray's. Once a second, with the re-raise.
 pub(crate) unsafe fn sync_host() {
     let (host, bar) = (HOST.get(), BAR.load(Relaxed) as HWND);
+    if host.is_null() {
+        return; // gone while a new explorer starts (explorer_gone)
+    }
     let (mut r, mut c) = (RECT::default(), RECT::default());
     if GetWindowRect(bar, &mut r) == 0 || GetClientRect(bar, &mut c) == 0 {
         SetWindowPos(host, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);

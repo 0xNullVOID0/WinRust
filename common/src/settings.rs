@@ -201,6 +201,18 @@ fn explorer_is_configured_shell() -> bool {
     shell.is_none_or(|s| s.trim().is_empty() || s.to_ascii_lowercase().trim_matches('"').ends_with("explorer.exe"))
 }
 
+/// Explorer is the shell and its own taskbar is up.
+pub fn explorer_ready() -> bool {
+    explorer_shell() && explorer_tray()
+}
+
+/// Windows starts Explorer as the shell: at sign-in, and again at once when it crashes or is killed (Winlogon restarts it),
+/// unless rs-shell replaces it (ReplaceExplorer) or another shell is configured.
+pub fn explorer_comes() -> bool {
+    (crate::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") != Some(1) || crate::reg::get_dword(r"HKCU\Software\rs-shell", "NativeDesktop") == Some(1))
+        && explorer_is_configured_shell()
+}
+
 /// Pure gate for [`wait_for_explorer`]: matches `rs-shell`'s `DesktopPolicy` where `NativeDesktop = 1`
 /// overrides `ReplaceExplorer = 1` and keeps Windows Explorer alive as the real desktop shell.
 fn should_wait_for_explorer(explorer_up: bool, replace_explorer: bool, native_desktop: bool, explorer_configured: bool) -> bool {
@@ -225,7 +237,7 @@ pub fn wait_for_explorer(max: Duration) -> bool {
         return false;
     }
     let t = std::time::Instant::now();
-    while !up() {
+    while !explorer_ready() {
         let e = t.elapsed();
         if e >= max || (e >= Duration::from_secs(10) && proc::pids("explorer.exe").is_empty()) {
             return false;
