@@ -263,6 +263,7 @@ fn main() {
         }
     }
     app.tick();
+    app.apply_speed(); // сохранённая частота обновления (в том числе «Приостановлено»)
 
     // горячая клавиша Ctrl+Alt+T
     let hwnd = app.win.handle.hwnd().unwrap();

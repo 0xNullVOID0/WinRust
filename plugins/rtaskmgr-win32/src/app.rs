@@ -146,11 +146,25 @@ pub enum Act {
     Exit,
     Toggle,
     Go(Page),
+    /// Страница «Производительность», ЦП: вид графика (0 общий, 1 логические процессоры, 2 узлы NUMA).
+    CpuGraph(u8),
+    ToggleKernelTimes,
+    ToggleSummary,
+    RefreshNow,
+    SetSpeed(u8),
+    CopyPerf,
 }
+
+/// `Ui::last_click` key of a click on the Performance graph (double-click there toggles the graph summary view).
+const PERF_GRAPH: &str = "\0perf-graph";
 
 pub enum MI {
     Item(&'static str, Act),
     Check(&'static str, Act, bool),
+    /// Переключатель из набора: помечается точкой, а не галочкой («Изменить график на»).
+    Radio(&'static str, Act, bool),
+    /// Недоступный (серый) пункт, как «Узлы NUMA».
+    Dim(&'static str),
     Sep,
     Sub(&'static str, Vec<MI>),
 }
@@ -277,11 +291,17 @@ impl App {
         }
         match ui.page {
             Page::Performance => {
-                lay.perf_list = R::new(body.l, body.t, body.l + px(268.0), body.b);
-                let n = perf_kinds(d).len().max(1) as i32;
-                let item_h = px(76.0).min((body.h() - px(16.0)) / n); // при множестве устройств пункты сжимаются
-                lay.perf_items = (0..n).map(|i| R::new(lay.perf_list.l + px(6.0), body.t + px(8.0) + i * item_h, lay.perf_list.r - px(6.0), body.t + px(8.0) + (i + 1) * item_h)).collect();
-                lay.perf_main = R::new(lay.perf_list.r + px(24.0), body.t + px(16.0), body.r - px(24.0), body.b - px(12.0));
+                // «Сводка графиков»: список ресурсов убран, график занимает всю страницу
+                if d.cfg.summary {
+                    lay.perf_list = R::new(body.l, body.t, body.l, body.b);
+                    lay.perf_main = R::new(body.l + px(16.0), body.t + px(8.0), body.r - px(16.0), body.b - px(8.0));
+                } else {
+                    lay.perf_list = R::new(body.l, body.t, body.l + px(268.0), body.b);
+                    let n = perf_kinds(d).len().max(1) as i32;
+                    let item_h = px(76.0).min((body.h() - px(16.0)) / n); // при множестве устройств пункты сжимаются
+                    lay.perf_items = (0..n).map(|i| R::new(lay.perf_list.l + px(6.0), body.t + px(8.0) + i * item_h, lay.perf_list.r - px(6.0), body.t + px(8.0) + (i + 1) * item_h)).collect();
+                    lay.perf_main = R::new(lay.perf_list.r + px(24.0), body.t + px(16.0), body.r - px(24.0), body.b - px(12.0));
+                }
             }
             Page::Settings => {
                 let ids = [SettingId::Theme, SettingId::Tray, SettingId::Autostart, SettingId::Etw, SettingId::GpuTemp];
@@ -727,6 +747,18 @@ impl App {
             }
             Hit::Setting(i) => self.on_setting(i, x),
             Hit::None => {
+                // double-click on the Performance graph switches the graph summary view, as in Windows' Task Manager
+                let toggle = {
+                    let mut ui = self.ui.borrow_mut();
+                    let on_graph = ui.page == Page::Performance && ui.lay.as_ref().is_some_and(|l| l.perf_main.contains(x, y));
+                    let now = Instant::now();
+                    let dbl = on_graph && ui.last_click.as_ref().is_some_and(|(t, k)| k == PERF_GRAPH && now.duration_since(*t) < Duration::from_millis(450));
+                    ui.last_click = on_graph.then(|| (now, PERF_GRAPH.to_string())).filter(|_| !dbl);
+                    dbl
+                };
+                if toggle {
+                    return self.do_act(Act::ToggleSummary);
+                }
                 // clicking an empty spot in the list drops the selection and lets the auto-sort resume
                 let mut ui = self.ui.borrow_mut();
                 let in_rows = ui.lay.as_ref().is_some_and(|l| l.rows_area.contains(x, y));
@@ -764,6 +796,24 @@ impl App {
             let ui = self.ui.borrow();
             self.hit_test(&ui, x, y)
         };
+        if self.ui.borrow().page == Page::Performance {
+            let inside = self.ui.borrow().lay.as_ref().is_some_and(|l| l.body.contains(x, y));
+            if inside {
+                if let Hit::PerfItem(i) = hit {
+                    let kinds = perf_kinds(&self.data.borrow());
+                    if let Some(k) = kinds.get(i) {
+                        self.ui.borrow_mut().perf_sel = *k;
+                    }
+                    self.invalidate();
+                }
+                let items = self.perf_menu();
+                let (px, py) = self.to_screen(hwnd, x, y);
+                if let Some(a) = self.show_menu(hwnd, &items, px, py) {
+                    self.do_act(a);
+                }
+            }
+            return;
+        }
         if let Hit::Row(i) | Hit::Chevron(i) = hit {
             {
                 let mut ui = self.ui.borrow_mut();
@@ -792,6 +842,10 @@ impl App {
             let ui = self.ui.borrow();
             (ui.page, ui.rows.len())
         };
+        // Ctrl+C на «Производительности» копирует выбранный ресурс, как в диспетчере задач Windows
+        if ctrl && vk == 'C' as u32 && self.ui.borrow().page == Page::Performance {
+            return self.do_act(Act::CopyPerf);
+        }
         if ctrl && vk == 'F' as u32 && self.ui.borrow().page_has_search() {
             unsafe { SetFocus(self.search.handle.hwnd().unwrap_or(hwnd)) };
             return;
@@ -964,12 +1018,12 @@ impl App {
             return; // the table, the page lists and the repaint wait until the window is shown
         }
         {
-            let (page, ticks) = (self.ui.borrow().page, self.data.borrow().ticks);
+            let page = self.ui.borrow().page;
             let mut d = self.data.borrow_mut();
-            if page == Page::Startup && ticks % 10 == 0 {
+            if page == Page::Startup && d.every(10) {
                 d.load_startup();
             }
-            if page == Page::History && ticks % 30 == 0 {
+            if page == Page::History && d.every(30) {
                 d.load_history();
             }
         }
@@ -1114,6 +1168,56 @@ impl App {
         .collect()
     }
 
+    /// Меню по правой кнопке на странице «Производительность», как в диспетчере задач Windows.
+    /// «Изменить график на» и «Показать время ядра» относятся только к ЦП.
+    fn perf_menu(&self) -> Vec<MI> {
+        let d = self.data.borrow();
+        let cpu = self.ui.borrow().perf_sel == PerfKind::Cpu;
+        let g = d.cfg.cpu_graph;
+        let mut v: Vec<MI> = vec![];
+        if cpu {
+            v.push(MI::Sub(t!("Изменить график на", "Change graph to", ja: "グラフの変更", pt: "Alterar gráfico para", zh: "将图形更改为", es: "Cambiar gráfico a", de: "Diagramm ändern in", fr: "Modifier le graphique en", tr: "Grafiği şuna değiştir", tw: "變更圖表為"), vec![
+                MI::Radio(t!("Общая загрузка", "Overall utilization", ja: "全体の使用率", pt: "Utilização geral", zh: "总体利用率", es: "Uso general", de: "Gesamtauslastung", fr: "Utilisation globale", tr: "Genel kullanım", tw: "整體使用率"), Act::CpuGraph(0), g == 0),
+                MI::Radio(t!("Логические процессоры", "Logical processors", ja: "論理プロセッサ", pt: "Processadores lógicos", zh: "逻辑处理器", es: "Procesadores lógicos", de: "Logische Prozessoren", fr: "Processeurs logiques", tr: "Mantıksal işlemciler", tw: "邏輯處理器"), Act::CpuGraph(1), g == 1),
+                // вида по узлам NUMA пока нет: пункт серый на любой машине, а не включённый, но рисующий общую загрузку
+                MI::Dim(t!("Узлы NUMA", "NUMA nodes", ja: "NUMA ノード", pt: "Nós NUMA", zh: "NUMA 节点", es: "Nodos NUMA", de: "NUMA-Knoten", fr: "Nœuds NUMA", tr: "NUMA düğümleri", tw: "NUMA 節點")),
+            ]));
+            v.push(MI::Check(t!("Показать время ядра", "Show kernel times", ja: "カーネル時間を表示", pt: "Mostrar tempos de kernel", zh: "显示内核时间", es: "Mostrar tiempos de kernel", de: "Kernelzeiten anzeigen", fr: "Afficher les temps du noyau", tr: "Çekirdek sürelerini göster", tw: "顯示核心時間"), Act::ToggleKernelTimes, d.cfg.kernel_times));
+            v.push(MI::Sep);
+        }
+        v.push(MI::Check(t!("Сводка графиков", "Graph summary view", ja: "グラフ概要ビュー", pt: "Exibição de resumo do gráfico", zh: "图表摘要视图", es: "Vista de resumen de gráficos", de: "Diagrammzusammenfassung", fr: "Vue résumée du graphique", tr: "Grafik özeti görünümü", tw: "圖表摘要檢視"), Act::ToggleSummary, d.cfg.summary));
+        v.push(MI::Sub(t!("Вид", "View", ja: "表示", pt: "Exibir", zh: "查看", es: "Ver", de: "Ansicht", fr: "Affichage", tr: "Görünüm", tw: "檢視"), vec![
+            MI::Item(t!("Обновить сейчас", "Refresh now", ja: "今すぐ更新", pt: "Atualizar agora", zh: "立即刷新", es: "Actualizar ahora", de: "Jetzt aktualisieren", fr: "Actualiser maintenant", tr: "Şimdi yenile", tw: "立即重新整理"), Act::RefreshNow),
+            MI::Sub(t!("Частота обновления", "Update speed", ja: "更新頻度", pt: "Velocidade de atualização", zh: "更新速度", es: "Velocidad de actualización", de: "Aktualisierungsgeschwindigkeit", fr: "Vitesse de mise à jour", tr: "Güncelleme hızı", tw: "更新速度"), vec![
+                MI::Radio(t!("Высокая", "High", ja: "高", pt: "Alta", zh: "高", es: "Alta", de: "Hoch", fr: "Élevée", tr: "Yüksek", tw: "高"), Act::SetSpeed(0), d.cfg.speed == 0),
+                MI::Radio(t!("Обычная", "Normal", ja: "標準", pt: "Normal", zh: "正常", es: "Normal", de: "Normal", fr: "Normale", tr: "Normal", tw: "一般"), Act::SetSpeed(1), d.cfg.speed == 1),
+                MI::Radio(t!("Низкая", "Low", ja: "低", pt: "Baixa", zh: "低", es: "Baja", de: "Niedrig", fr: "Faible", tr: "Düşük", tw: "低"), Act::SetSpeed(2), d.cfg.speed == 2),
+                MI::Radio(t!("Приостановлено", "Paused", ja: "一時停止", pt: "Pausado", zh: "已暂停", es: "En pausa", de: "Angehalten", fr: "Suspendu", tr: "Duraklatıldı", tw: "已暫停"), Act::SetSpeed(3), d.cfg.speed == 3),
+            ]),
+        ]));
+        v.push(MI::Sep);
+        v.push(MI::Item(t!("Копировать\tCtrl+C", "Copy\tCtrl+C", ja: "コピー\tCtrl+C", pt: "Copiar\tCtrl+C", zh: "复制\tCtrl+C", es: "Copiar\tCtrl+C", de: "Kopieren\tStrg+C", fr: "Copier\tCtrl+C", tr: "Kopyala\tCtrl+C", tw: "複製\tCtrl+C"), Act::CopyPerf));
+        v
+    }
+
+    /// Текст выбранного ресурса для буфера обмена: заголовок, устройство, показатели и сведения.
+    fn perf_text(&self) -> String {
+        let d = self.data.borrow();
+        let sel = self.ui.borrow().perf_sel;
+        let items = perf_items(&d);
+        let Some(it) = items.iter().find(|i| i.kind == sel).or_else(|| items.first()) else { return String::new() };
+        let mut out = it.big_title.clone();
+        if !it.device.is_empty() {
+            out += &format!("\t{}", it.device);
+        }
+        out.push('\n');
+        for (k, v) in it.stats.iter().chain(it.facts.iter()) {
+            // подписи кончаются на «:», «：» (китайский, японский) или « :» (французский)
+            out += &format!("{}\t{}\n", k.trim_end_matches([':', '：']).trim_end(), v);
+        }
+        out
+    }
+
     pub fn tray_menu(&self) -> Vec<MI> {
         let d = self.data.borrow();
         vec![
@@ -1223,6 +1327,39 @@ impl App {
                 return;
             }
             Act::Export => return self.export(),
+            Act::CpuGraph(v) => {
+                self.data.borrow_mut().cfg.cpu_graph = v;
+                self.save_settings();
+                return self.invalidate();
+            }
+            Act::ToggleKernelTimes => {
+                let mut d = self.data.borrow_mut();
+                d.cfg.kernel_times = !d.cfg.kernel_times;
+                drop(d);
+                self.save_settings();
+                return self.invalidate();
+            }
+            Act::ToggleSummary => {
+                let mut d = self.data.borrow_mut();
+                d.cfg.summary = !d.cfg.summary;
+                drop(d);
+                self.ui.borrow_mut().lay = None; // раскладка другая: список ресурсов появляется или исчезает
+                self.save_settings();
+                return self.invalidate();
+            }
+            // целый такт, а не только сбор данных: и сообщения правил, и таблицы, и перерисовка (в том числе на паузе)
+            Act::RefreshNow => return self.tick(),
+            Act::SetSpeed(v) => {
+                self.data.borrow_mut().cfg.speed = v;
+                self.apply_speed();
+                self.save_settings();
+                return;
+            }
+            Act::CopyPerf => {
+                let text = self.perf_text();
+                nwg::Clipboard::set_data_text(&self.win, &text);
+                return self.toast(t!("Скопировано", "Copied", ja: "コピーしました", pt: "Copiado", zh: "已复制", es: "Copiado", de: "Kopiert", fr: "Copié", tr: "Kopyalandı", tw: "已複製"));
+            }
             _ => {}
         }
         let page = self.ui.borrow().page;
@@ -1507,6 +1644,28 @@ impl App {
         }
     }
 
+    /// Частота обновления из параметров — в таймер окна; «Приостановлено» просто останавливает его.
+    #[allow(deprecated)]
+    pub fn apply_speed(&self) {
+        let speed = self.data.borrow().cfg.speed;
+        self.timer.stop();
+        if let Some(ms) = Self::speed_ms(speed) {
+            self.data.borrow_mut().tick_ms = ms; // на паузе графики остаются в шаге последней частоты
+            self.timer.set_interval(ms);
+            self.timer.start();
+        }
+    }
+
+    /// Период такта для частоты обновления; None — приостановлено.
+    pub fn speed_ms(speed: u8) -> Option<u32> {
+        match speed {
+            0 => Some(500),
+            2 => Some(4000),
+            3 => None,
+            _ => Some(1000),
+        }
+    }
+
     pub fn save_settings(&self) {
         let ui = self.ui.borrow();
         let mut d = self.data.borrow_mut();
@@ -1601,6 +1760,21 @@ fn build_menu(items: &[MI], acts: &mut Vec<Act>) -> HMENU {
                     acts.push(*a);
                     AppendMenuW(m, MF_STRING | if *on { MF_CHECKED } else { 0 }, acts.len(), wide(t).as_ptr());
                 }
+                MI::Radio(t, a, on) => {
+                    acts.push(*a);
+                    let mut text = wide(t);
+                    let mut mii: MENUITEMINFOW = std::mem::zeroed();
+                    mii.cbSize = size_of::<MENUITEMINFOW>() as u32;
+                    mii.fMask = MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_STRING;
+                    mii.fType = MFT_STRING | MFT_RADIOCHECK;
+                    mii.fState = if *on { MFS_CHECKED } else { 0 };
+                    mii.wID = acts.len() as u32;
+                    mii.dwTypeData = text.as_mut_ptr();
+                    InsertMenuItemW(m, GetMenuItemCount(m) as u32, 1, &mii);
+                }
+                MI::Dim(t) => {
+                    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, wide(t).as_ptr());
+                }
                 MI::Sep => {
                     AppendMenuW(m, MF_SEPARATOR, 0, null());
                 }
@@ -1656,6 +1830,15 @@ fn priority_rule_menu() -> MI {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn update_speed_matches_the_windows_choices() {
+        use super::App;
+        assert_eq!(App::speed_ms(0), Some(500)); // высокая
+        assert_eq!(App::speed_ms(1), Some(1000)); // обычная
+        assert_eq!(App::speed_ms(2), Some(4000)); // низкая
+        assert_eq!(App::speed_ms(3), None); // приостановлено: такта нет вовсе
+    }
+
     #[test]
     fn theme_changes_only_in_system_mode() {
         for dark in [true, false] {

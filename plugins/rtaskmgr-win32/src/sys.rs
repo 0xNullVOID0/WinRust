@@ -433,29 +433,70 @@ pub fn process_user(pid: u32) -> Option<String> {
 /// Сумма по всем ядрам: (время ЦП всего, DPC, прерывания), в 100-нс единицах.
 pub type CpuTimes = (i64, i64, i64);
 
-pub fn cpu_times() -> Option<CpuTimes> {
+/// Счётчики одного логического процессора, в 100-нс единицах, как их отдаёт ядро.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Spi {
+    pub idle: i64,
+    pub kernel: i64, // включает idle
+    pub user: i64,
+    pub dpc: i64,
+    pub interrupt: i64,
+    pub count: u32,
+}
+
+/// Счётчики по каждому логическому процессору (их порядок — порядок номеров ЦП), в `buf`, который переиспользуется
+/// между тактами; false — ядро не ответило.
+///
+/// Класс 8 (SystemProcessorPerformanceInformation) отдаёт только группу процессоров вызывающего потока, то есть не больше
+/// 64 логических процессоров: на машинах с несколькими группами плитки и общая загрузка видят только её. Для всех групп
+/// нужен SystemProcessorPerformanceInformationEx (класс 100) по каждой группе.
+pub fn cpu_times_each(buf: &mut Vec<Spi>) -> bool {
     #[link(name = "ntdll")]
     unsafe extern "system" {
         fn NtQuerySystemInformation(class: u32, info: *mut std::ffi::c_void, len: u32, ret: *mut u32) -> i32;
     }
-    #[repr(C)]
-    #[derive(Clone, Copy, Default)]
-    struct Spi {
-        idle: i64,
-        kernel: i64, // включает idle
-        user: i64,
-        dpc: i64,
-        interrupt: i64,
-        count: u32,
-    }
-    let mut buf = vec![Spi::default(); 1024];
+    const GROUP_MAX: usize = 64; // больше одна группа не вмещает
+    buf.clear();
+    buf.resize(GROUP_MAX, Spi::default());
     let mut ret = 0u32;
     let st = unsafe { NtQuerySystemInformation(8 /*SystemProcessorPerformanceInformation*/, buf.as_mut_ptr() as *mut _, (buf.len() * size_of::<Spi>()) as u32, &mut ret) };
     if st < 0 {
-        return None;
+        return false;
     }
-    let n = ret as usize / size_of::<Spi>();
-    Some(buf[..n].iter().fold((0, 0, 0), |a, c| (a.0 + c.kernel + c.user, a.1 + c.dpc, a.2 + c.interrupt)))
+    buf.truncate(ret as usize / size_of::<Spi>());
+    true
+}
+
+/// Счётчики всех процессоров, сложенные в один: так же считается загрузка системы целиком.
+pub fn fold_cpu_times(v: &[Spi]) -> Spi {
+    v.iter().fold(Spi::default(), |mut a, c| {
+        (a.idle, a.kernel, a.user, a.dpc, a.interrupt) = (a.idle + c.idle, a.kernel + c.kernel, a.user + c.user, a.dpc + c.dpc, a.interrupt + c.interrupt);
+        a
+    })
+}
+
+pub fn totals(s: &Spi) -> CpuTimes {
+    (s.kernel + s.user, s.dpc, s.interrupt)
+}
+
+#[cfg(test)]
+pub fn cpu_times() -> Option<CpuTimes> {
+    let mut buf = vec![];
+    cpu_times_each(&mut buf).then(|| totals(&fold_cpu_times(&buf)))
+}
+
+/// Загрузка одного ядра между двумя замерами: (всего %, из них в режиме ядра %).
+/// `kernel` счётчика включает простой, поэтому занятость — это (kernel + user) − idle, а «время ядра» — kernel − idle.
+pub fn core_load(a: &Spi, b: &Spi) -> (f32, f32) {
+    let span = (b.kernel + b.user - a.kernel - a.user) as f64;
+    if span <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let idle = (b.idle - a.idle) as f64;
+    let busy = (span - idle).clamp(0.0, span);
+    let krnl = ((b.kernel - a.kernel) as f64 - idle).clamp(0.0, busy);
+    ((busy / span * 100.0) as f32, (krnl / span * 100.0) as f32)
 }
 
 /// (DPC %, прерывания %) между двумя замерами.
@@ -604,6 +645,23 @@ pub fn run_unelevated(donors: &[u32], cmdline: &str) -> bool {
 #[cfg(test)]
 mod diag_tests {
     use super::*;
+
+    #[test]
+    fn core_load_splits_busy_time_into_kernel_and_user() {
+        let z = Spi::default();
+        // счётчик kernel включает простой: занято 500 из 1000, из них 200 в режиме ядра
+        let b = Spi { idle: 500, kernel: 700, user: 300, ..z };
+        assert_eq!(core_load(&z, &b), (50.0, 20.0));
+        // ядро простаивало весь интервал
+        assert_eq!(core_load(&z, &Spi { idle: 1000, kernel: 1000, user: 0, ..z }), (0.0, 0.0));
+        // всё время в режиме ядра
+        assert_eq!(core_load(&z, &Spi { idle: 0, kernel: 800, user: 200, ..z }), (100.0, 80.0));
+        // два одинаковых замера (счётчики не сдвинулись) не делят на ноль
+        assert_eq!(core_load(&b, &b), (0.0, 0.0));
+        // время ядра никогда не больше занятости: при рассинхроне счётчиков его обрезает
+        let (total, kernel) = core_load(&z, &Spi { idle: 900, kernel: 950, user: 50, ..z });
+        assert!(kernel <= total, "kernel {kernel} > total {total}");
+    }
 
     #[test]
     fn dpc_share_and_times() {
