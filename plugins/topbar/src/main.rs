@@ -711,6 +711,11 @@ fn net_right_click(has_wifi: bool) -> NetRightClick {
     if has_wifi { NetRightClick::WifiFlyout } else { NetRightClick::SettingsMenu }
 }
 
+/// Screen coordinate along the bar's main axis for a client-area click `(x, y)` on the primary bar.
+fn bar_click_axis(vertical: bool, bar_x: i32, x: i32, y: i32) -> i32 {
+    if vertical { y } else { bar_x + x }
+}
+
 /// Screen x of the middle of a bar element, for its tooltip and menus.
 unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
     // along the bar: screen x for a bottom bar, screen y for a side bar
@@ -1026,14 +1031,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     return 0;
                 }
             }
-            let x = if vert() { (lp >> 16) as i16 as i32 } else { x }; // position along the bar
             hide_tip(hwnd);
             thumbs::hide_preview();
             if h != NONE {
                 press(h);
             }
             if h == NONE && msg == WM_RBUTTONDOWN {
-                fly::context_menu(x); // right click on an empty spot
+                fly::context_menu(bar_click_axis(vert(), if vert() { 0 } else { bar_x_w().0 }, x, y)); // right click on an empty spot
             } else if h >= 1 && msg == WM_RBUTTONDOWN {
                 app_menu(hwnd, h);
             } else {
@@ -2008,5 +2012,12 @@ mod announce_tests {
         assert!(!left_for_real(true, true, 100)); // the front changed just now: give it a moment
         assert!(!left_for_real(false, true, 5000)); // still shown: a mode switch, wait it out
         assert!(!left_for_real(true, false, 5000)); // no other program's window in front (none, or its own)
+    }
+
+    #[test]
+    fn empty_bar_right_click_uses_screen_axis() {
+        assert_eq!(super::bar_click_axis(false, 0, 240, 20), 240);
+        assert_eq!(super::bar_click_axis(false, 560, 240, 20), 800);
+        assert_eq!(super::bar_click_axis(true, 1860, 20, 310), 310);
     }
 }

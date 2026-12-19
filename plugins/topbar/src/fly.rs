@@ -864,6 +864,20 @@ pub fn preview_start(mut catalog: Option<std::thread::JoinHandle<()>>) {
     open_panel(Kind::Start, catalog);
 }
 
+/// Screen x of a horizontal flyout (`w` px wide) anchored to a bar at `[bar_x, bar_x + bar_w)` on a screen `sw` px wide.
+/// Right-side flyouts (Quick, Wi-Fi, Calendar) align to the bar's right edge, left-aligned Start aligns to its left edge,
+/// and centered Start aligns to the bar's center — covering full-width bars, floating docks, Oxid, and content-fitted bars.
+fn flyout_x(k: Kind, w: i32, sw: i32, bar_x: i32, bar_w: i32, start_left: bool, menu_x: i32, margin: i32) -> i32 {
+    let hi = sw - w - margin;
+    let raw = match k {
+        Kind::Start if start_left => bar_x,
+        Kind::Start => bar_x + (bar_w - w) / 2,
+        Kind::Menu => menu_x,
+        Kind::Quick | Kind::Wifi | Kind::Cal => bar_x + bar_w - w,
+    };
+    raw.min(hi).max(margin)
+}
+
 fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
     // The panel counts as open only while its window is alive: Alt+F4 (or anything else destroying the window behind our
     // back) leaves the state saying "open", and then every Win press would only "close" a dead window and never open a new
@@ -932,13 +946,12 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
         let (w, h) = size(k);
         let (w, h) = (sc(w), sc(h));
         let sw = GetSystemMetrics(SM_CXSCREEN);
-        let x = if vert() { side_x(w) } else { match k {
-            Kind::Start => if i18n::style::start_left() || i18n::style::align_left() { sc(8) } else { (sw - w) / 2 },
-            Kind::Menu => MENU_X.get().min(sw - w - sc(8)).max(sc(8)),
-            // the macOS dock: panels line up with its right end, not the screen's
-            _ if crate::mac_dock() => { let (bx, bw) = crate::bar_x_w(); (bx + bw - w).min(sw - w - sc(8)).max(sc(8)) }
-            _ => sw - w - sc(8),
-        } };
+        let x = if vert() {
+            side_x(w)
+        } else {
+            let (bx, bw) = crate::bar_x_w();
+            flyout_x(k, w, sw, bx, bw, i18n::style::start_left() || i18n::style::align_left(), MENU_X.get(), sc(8))
+        };
         let quiet = PREVIEW.load(Relaxed) && crate::liquid::PICTURE.get().is_some(); // drawn into a picture, not shown
         let class = wide("topbar_fly");
         // min/max, not clamp: a page taller than the screen (the bar page at 150 %) made clamp panic and the menu never
@@ -2553,5 +2566,42 @@ mod tile_tests {
         assert_eq!(visible_order(reordered, none), vec![8, 3, 4, 5, 7]);
         assert_eq!(visible_order(reordered, TileCaps { wifi: true, bluetooth: false, airplane: true, hotspot: true }), vec![0, 2, 8, 3, 4, 5, 6, 7]);
         assert_eq!(tile_rows_for(9), 3);
+    }
+}
+
+#[cfg(test)]
+mod flyout_pos_tests {
+    use super::{Kind, flyout_x};
+
+    #[test]
+    fn flyouts_align_with_full_width_dock_and_fitted_bars() {
+        // Full-width bar [0, 1920): keeps the 8 px margin from screen edges
+        assert_eq!(flyout_x(Kind::Quick, 360, 1920, 0, 1920, false, 0, 8), 1552);
+        assert_eq!(flyout_x(Kind::Wifi, 360, 1920, 0, 1920, false, 0, 8), 1552);
+        assert_eq!(flyout_x(Kind::Cal, 360, 1920, 0, 1920, false, 0, 8), 1552);
+        assert_eq!(flyout_x(Kind::Start, 520, 1920, 0, 1920, true, 0, 8), 8);
+        assert_eq!(flyout_x(Kind::Start, 520, 1920, 0, 1920, false, 0, 8), 700);
+        assert_eq!(flyout_x(Kind::Menu, 240, 1920, 0, 1920, false, 400, 8), 400);
+
+        // Floating Dock (60% width: [384, 1536))
+        assert_eq!(flyout_x(Kind::Quick, 360, 1920, 384, 1152, false, 0, 8), 1176); // right edge = 1536
+        assert_eq!(flyout_x(Kind::Wifi, 360, 1920, 384, 1152, false, 0, 8), 1176);
+        assert_eq!(flyout_x(Kind::Cal, 360, 1920, 384, 1152, false, 0, 8), 1176);
+        assert_eq!(flyout_x(Kind::Start, 520, 1920, 384, 1152, true, 0, 8), 384); // left edge = 384
+        assert_eq!(flyout_x(Kind::Start, 520, 1920, 384, 1152, false, 0, 8), 700);
+
+        // "Length fits the contents" bar ([640, 1280))
+        assert_eq!(flyout_x(Kind::Quick, 360, 1920, 640, 640, false, 0, 8), 920); // right edge = 1280
+        assert_eq!(flyout_x(Kind::Cal, 360, 1920, 640, 640, false, 0, 8), 920);
+        assert_eq!(flyout_x(Kind::Start, 520, 1920, 640, 640, true, 0, 8), 640); // left edge = 640
+        assert_eq!(flyout_x(Kind::Start, 520, 1920, 640, 640, false, 0, 8), 700);
+
+        // Nearly full-width fitted bar ([3, 1917)): respects screen margins
+        assert_eq!(flyout_x(Kind::Quick, 360, 1920, 3, 1914, false, 0, 8), 1552);
+        assert_eq!(flyout_x(Kind::Start, 520, 1920, 3, 1914, true, 0, 8), 8);
+
+        // Narrow bar (240 px) and screen narrower than flyout: stays on screen without panicking
+        assert_eq!(flyout_x(Kind::Quick, 360, 1920, 840, 240, false, 0, 8), 720);
+        assert_eq!(flyout_x(Kind::Start, 520, 400, 0, 400, false, 0, 8), 8);
     }
 }
