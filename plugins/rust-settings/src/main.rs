@@ -534,6 +534,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
+/// The page index a CLI argument selects, or None for the home grid (no arg, blank, or bare `ms-settings:` in any case).
+fn start_page(arg: Option<&str>) -> Option<usize> {
+    let a = arg?.trim();
+    (!a.is_empty() && !a.eq_ignore_ascii_case("ms-settings:")).then(|| page_for(a))
+}
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--nightlight") {
         return ext::night_helper(); // the colour filter's background process, see ext.rs
@@ -549,10 +555,9 @@ fn main() {
         windows_sys::Win32::Graphics::GdiPlus::GdiplusStartup(&mut token, &input, null_mut()); // for the smooth rounded shapes
         SetProcessDPIAware();
         let dpi = GetDpiForSystem() as i32;
-        let arg = std::env::args().nth(1).filter(|a| a != "ms-settings:");
-        let start = arg.as_deref().map_or(0, page_for);
+        let start = start_page(std::env::args().nth(1).as_deref());
         let (pg, lay) = (pages(), display::layout()); // read before the borrow: COM calls inside can run the window procedure
-        APP.with_borrow_mut(|a| (a.pages, a.page, a.dpi, a.layout) = (pg, start, dpi, lay));
+        APP.with_borrow_mut(|a| (a.pages, a.page, a.dpi, a.layout) = (pg, start.unwrap_or(0), dpi, lay));
         refresh_fonts();
         let (inst, class) = (GetModuleHandleW(null()), wide("WinRustSettings"));
         let wc = WNDCLASSW { style: 0, lpfnWndProc: Some(proc), cbClsExtra: 0, cbWndExtra: 0, hInstance: inst, hIcon: LoadIconW(inst, 1 as _), hCursor: LoadCursorW(null_mut(), IDC_ARROW), hbrBackground: null_mut(), lpszMenuName: null(), lpszClassName: class.as_ptr() };
@@ -563,8 +568,8 @@ fn main() {
         winrust_common::icons::apply(hwnd, 1);
         MAIN.store(hwnd as isize, std::sync::atomic::Ordering::Relaxed);
         wifi::watch(hwnd);
-        if arg.is_some() {
-            goto(hwnd, start); // reads the page fresh and starts what it needs (a Wi-Fi scan, the Bluetooth lists)
+        if let Some(page) = start {
+            goto(hwnd, page); // reads the page fresh and starts what it needs (a Wi-Fi scan, the Bluetooth lists)
         } else {
             APP.with_borrow_mut(|a| a.home = true);
         }
@@ -680,5 +685,7 @@ mod tests {
         assert_eq!((page_for("ms-settings:sound"), page_for("ms-settings:personalization-colors")), (1, 7));
         assert_eq!((page_for("bluetooth"), page_for("apps"), page_for("update"), page_for("network")), (BT_PAGE, APPS_PAGE, WU_PAGE, NET_PAGE));
         assert_eq!((page_for("ms-settings:powersleep"), page_for("ms-settings:storagesense")), (2, 2));
+        assert_eq!((start_page(None), start_page(Some("")), start_page(Some("  ")), start_page(Some("ms-settings:")), start_page(Some(" MS-Settings: "))), (None, None, None, None, None));
+        assert_eq!((start_page(Some("ms-settings:display")), start_page(Some("sound"))), (Some(0), Some(1)));
     }
 }

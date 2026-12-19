@@ -335,19 +335,26 @@ fn run(uri: &str) {
     }
 }
 
-/// The rust-settings page that stands for an exact `ms-settings:` address (a bare `ms-settings:` is Win+I: the first page).
+#[derive(Debug, PartialEq, Eq)]
+enum Own {
+    Home,
+    Page(&'static str),
+}
+
+/// The rust-settings target for an exact `ms-settings:` address (a bare `ms-settings:` is Win+I: the home grid).
 /// Only these: any other address keeps going to Windows' own Settings.
-fn own_page(uri: &str) -> Option<&'static str> {
+fn own_page(uri: &str) -> Option<Own> {
     match uri.trim().to_ascii_lowercase().as_str() {
-        "ms-settings:" | "ms-settings:display" | "ms-settings:nightlight" => Some("display"),
-        "ms-settings:sound" => Some("sound"),
-        "ms-settings:personalization" | "ms-settings:colors" | "ms-settings:personalization-colors" | "ms-settings:themes" => Some("personalization"),
-        "ms-settings:powersleep" | "ms-settings:storagesense" | "ms-settings:batterysaver" => Some("power"),
-        "ms-settings:network-status" | "ms-settings:network-wifi" | "ms-settings:network-wifisettings" | "ms-settings:network-vpn" | "ms-settings:network-proxy" | "ms-settings:network-mobilehotspot" => Some("network"),
-        "ms-settings:bluetooth" | "ms-settings:network-airplanemode" => Some("bluetooth"),
-        "ms-settings:appsfeatures" => Some("apps"),
-        "ms-settings:windowsupdate" => Some("update"),
-        "ms-settings:about" => Some("about"),
+        "ms-settings:" => Some(Own::Home),
+        "ms-settings:display" | "ms-settings:nightlight" => Some(Own::Page("display")),
+        "ms-settings:sound" => Some(Own::Page("sound")),
+        "ms-settings:personalization" | "ms-settings:colors" | "ms-settings:personalization-colors" | "ms-settings:themes" => Some(Own::Page("personalization")),
+        "ms-settings:powersleep" | "ms-settings:storagesense" | "ms-settings:batterysaver" => Some(Own::Page("power")),
+        "ms-settings:network-status" | "ms-settings:network-wifi" | "ms-settings:network-wifisettings" | "ms-settings:network-vpn" | "ms-settings:network-proxy" | "ms-settings:network-mobilehotspot" => Some(Own::Page("network")),
+        "ms-settings:bluetooth" | "ms-settings:network-airplanemode" => Some(Own::Page("bluetooth")),
+        "ms-settings:appsfeatures" => Some(Own::Page("apps")),
+        "ms-settings:windowsupdate" => Some(Own::Page("update")),
+        "ms-settings:about" => Some(Own::Page("about")),
         _ => None,
     }
 }
@@ -361,8 +368,12 @@ fn own_exe() -> Option<std::path::PathBuf> {
 
 /// A second call while the first still waits is harmless.
 pub fn open(uri: &str) {
-    if let (Some(page), Some(exe)) = (own_page(uri), own_exe()) {
-        if Command::new(exe).arg(page).stdin(Stdio::null()).creation_flags(0x0800_0000).spawn().is_ok() {
+    if let (Some(target), Some(exe)) = (own_page(uri), own_exe()) {
+        let mut cmd = Command::new(exe);
+        if let Own::Page(page) = target {
+            cmd.arg(page);
+        }
+        if cmd.stdin(Stdio::null()).creation_flags(0x0800_0000).spawn().is_ok() {
             return;
         }
     }
@@ -384,7 +395,7 @@ pub fn open_and_wait(uri: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{own_page, should_wait_for_explorer};
+    use super::{Own, own_page, should_wait_for_explorer};
 
     #[test]
     fn wait_for_explorer_honors_native_desktop_override() {
@@ -415,16 +426,18 @@ mod tests {
 
     #[test]
     fn only_exact_addresses_go_to_rust_settings() {
-        assert_eq!(own_page("ms-settings:"), Some("display"));
-        assert_eq!(own_page("MS-Settings:Sound"), Some("sound"));
-        assert_eq!(own_page("ms-settings:themes"), Some("personalization"));
-        assert_eq!(own_page("ms-settings:powersleep"), Some("power"));
-        assert_eq!(own_page("ms-settings:network-status"), Some("network"));
+        assert_eq!(own_page("ms-settings:"), Some(Own::Home));
+        assert_eq!(own_page("  MS-Settings: "), Some(Own::Home));
+        assert_eq!(own_page("ms-settings:display"), Some(Own::Page("display")));
+        assert_eq!(own_page("MS-Settings:Sound"), Some(Own::Page("sound")));
+        assert_eq!(own_page("ms-settings:themes"), Some(Own::Page("personalization")));
+        assert_eq!(own_page("ms-settings:powersleep"), Some(Own::Page("power")));
+        assert_eq!(own_page("ms-settings:network-status"), Some(Own::Page("network")));
         assert_eq!(own_page("ms-settings:personalization-background"), None);
-        assert_eq!(own_page("ms-settings:network-wifi"), Some("network"));
-        assert_eq!(own_page("ms-settings:bluetooth"), Some("bluetooth"));
-        assert_eq!(own_page("ms-settings:network-mobilehotspot"), Some("network"));
-        assert_eq!(own_page("ms-settings:windowsupdate"), Some("update"));
+        assert_eq!(own_page("ms-settings:network-wifi"), Some(Own::Page("network")));
+        assert_eq!(own_page("ms-settings:bluetooth"), Some(Own::Page("bluetooth")));
+        assert_eq!(own_page("ms-settings:network-mobilehotspot"), Some(Own::Page("network")));
+        assert_eq!(own_page("ms-settings:windowsupdate"), Some(Own::Page("update")));
         assert_eq!(own_page("ms-settings:easeofaccess"), None);
         assert_eq!(own_page("ms-settings:sound; calc"), None);
     }
