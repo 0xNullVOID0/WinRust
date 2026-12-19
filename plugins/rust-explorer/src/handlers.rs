@@ -317,7 +317,7 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                     if matches!(vk, 0x0D | 0x20 | 0x25 | 0x27) { toggle_collapse(h, b); return 0; }
                 }
                 match vk {
-                    0x08 => if let Some(p) = up_target(&dir) { load(h, p) },
+                    0x08 => { if let Some(p) = up_target(&dir) { load(h, p); } return 0; }, // load already lists the parent and selects the folder left; the reload below would clear it
                     0x1B if jobs::busy() => { jobs::cancel(); return 0; } // Esc stops packing / unpacking
                     0x2E if !paths.is_empty() && !in_zip() => {
                         if shift {
