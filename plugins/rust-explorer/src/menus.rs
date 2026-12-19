@@ -94,13 +94,29 @@ pub(super) fn term_label() -> &'static str { t!("Открыть в Термин�
 
 pub(super) fn code_label() -> &'static str { t!("Открыть в VS Code", "Open in VS Code", ja: "VS Code で開く", pt: "Abrir no VS Code", zh: "在 VS Code 中打开", es: "Abrir en VS Code", de: "In VS Code öffnen", fr: "Ouvrir dans VS Code", tr: "VS Code'da aç", tw: "在 VS Code 中開啟") }
 
-pub(super) fn open_term(dir: &Path) {
-    // "-d ." and not the path: wt reads a ";" in it as the next command
-    if let Some(exe) = wt() { let _ = std::process::Command::new(exe).args(["-d", "."]).current_dir(dir).spawn(); }
+fn term_command(exe: &Path, dir: &Path) -> std::process::Command {
+    // A semicolon in a literal -d path would start a second Terminal command.
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["-d", "."]).current_dir(dir);
+    cmd
 }
 
-pub(super) fn open_code(what: &Path) {
-    if let Some(exe) = code() { let _ = std::process::Command::new(exe).arg(what).spawn(); }
+fn code_command(exe: &Path, paths: &[PathBuf]) -> std::process::Command {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(paths);
+    cmd
+}
+
+pub(super) fn open_term(h: HWND, dir: &Path) {
+    if let Some(exe) = wt() {
+        if let Err(e) = term_command(&exe, dir).spawn() { warn(h, &e.to_string()); }
+    }
+}
+
+pub(super) fn open_code(h: HWND, paths: &[PathBuf]) {
+    if let Some(exe) = code() {
+        if let Err(e) = code_command(&exe, paths).spawn() { warn(h, &e.to_string()); }
+    }
 }
 
 /// Where a shortcut points, when that still exists ("Open file location" on a .lnk).
@@ -175,10 +191,16 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
         (MENU_CMD, t!("Открыть командную строку здесь", "Open cmd here", ja: "ここでコマンド プロンプトを開く", pt: "Abrir cmd aqui", zh: "在此处打开命令提示符", es: "Abrir cmd aquí", de: "Eingabeaufforderung hier öffnen", fr: "Ouvrir l’invite de commandes ici", tr: "cmd'yi burada aç", tw: "在此處開啟命令提示字元")),
         (MENU_ZIP, t!("Сжать в ZIP", "Compress to ZIP", ja: "ZIP に圧縮", pt: "Compactar em ZIP", zh: "压缩为 ZIP", es: "Comprimir en ZIP", de: "In ZIP-Datei komprimieren", fr: "Compresser en ZIP", tr: "ZIP olarak sıkıştır", tw: "壓縮為 ZIP")),
     ];
-    if code().is_some() && paths.len() == 1 { extra.insert(1, (MENU_CODE, code_label())); }
-    if wt().is_some() { extra.insert(1, (MENU_TERM, term_label())); }
+    if !paths.is_empty() && code().is_some() && (paths.len() == 1 || paths.iter().all(|p| p.is_file())) {
+        extra.insert(1, (MENU_CODE, code_label()));
+    }
     let here = match paths { [p] if p.is_dir() => p.as_path(), _ => dir };
-    if console_dir(here) { extra.splice(1..1, [(MENU_CMD_ADMIN, cmd_admin_label()), (MENU_PS_ADMIN, ps_admin_label())]); }
+    if console_dir(here) {
+        if wt().is_some() { extra.insert(1, (MENU_TERM, term_label())); }
+        extra.splice(1..1, [(MENU_CMD_ADMIN, cmd_admin_label()), (MENU_PS_ADMIN, ps_admin_label())]);
+    } else {
+        extra.retain(|(id, _)| *id != MENU_CMD);
+    }
     if paths.iter().all(|p| p.is_file() && jobs::is_archive(p)) {
         extra.insert(0, (MENU_EXTRACT, t!("Извлечь сюда", "Extract here", ja: "ここに展開", pt: "Extrair aqui", zh: "解压到此处", es: "Extraer aquí", de: "Hier entpacken", fr: "Extraire ici", tr: "Buraya çıkar", tw: "解壓縮至此處")));
     }
@@ -228,10 +250,10 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
         Ok(sh::MenuChoice::Custom(MENU_PROPERTIES)) => properties(&paths[0]),
         Ok(sh::MenuChoice::Custom(MENU_WALLPAPER)) => set_wallpaper(h, &paths[0]),
         Ok(sh::MenuChoice::Custom(MENU_CMD)) => open_cmd(here),
-        Ok(sh::MenuChoice::Custom(MENU_TERM)) => open_term(here),
+        Ok(sh::MenuChoice::Custom(MENU_TERM)) => open_term(h, here),
         Ok(sh::MenuChoice::Custom(MENU_CMD_ADMIN)) => open_admin(h, here, false),
         Ok(sh::MenuChoice::Custom(MENU_PS_ADMIN)) => open_admin(h, here, true),
-        Ok(sh::MenuChoice::Custom(MENU_CODE)) => open_code(&paths[0]),
+        Ok(sh::MenuChoice::Custom(MENU_CODE)) => open_code(h, paths),
         Ok(sh::MenuChoice::Custom(MENU_PIN)) => { if let Some(action) = pin { edit_pin(h, &paths[0], action); } }
         Ok(sh::MenuChoice::Custom(MENU_RENAME)) | Ok(sh::MenuChoice::Rename) => unsafe {
             let (list, ..) = selected();
@@ -287,5 +309,23 @@ pub(super) fn nav_menu(h: HWND, path: PathBuf, pinned_row: bool, at: POINT) {
             if picked == MENU_PIN as i32 { edit_pin(h, &path, pins::Action::Unpin); }
         },
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+    #[test]
+    fn editor_gets_all_files_as_separate_arguments() {
+        let paths = [PathBuf::from(r"C:\my project\a b.rs"), PathBuf::from(r"D:\ä & b\test;2.rs")];
+        let cmd = code_command(Path::new("Code.exe"), &paths);
+        assert!(cmd.get_args().eq(paths.iter().map(|p| p.as_os_str())));
+    }
+    #[test]
+    fn terminal_keeps_special_characters_out_of_its_command_line() {
+        let dir = Path::new(r"C:\my project\ä; new-tab & b");
+        let cmd = term_command(Path::new("wt.exe"), dir);
+        assert_eq!(cmd.get_current_dir(), Some(dir));
+        assert!(cmd.get_args().eq(["-d", "."]));
     }
 }

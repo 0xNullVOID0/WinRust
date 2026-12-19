@@ -258,8 +258,8 @@ pub(super) unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
         13 => set_group(&dir, !group_on(&dir)),
         14 => flip_marker(&mixed_marker()),
         15 => flip_marker(&preview::off_marker()),
-        18 => open_term(&dir),
-        19 => open_code(&dir),
+        18 => open_term(h, &dir),
+        19 => open_code(h, std::slice::from_ref(&dir)),
         32 => flip_marker(&single_marker()),
         40..=43 => set_desktop_scale(DESKTOP_SIZES[id as usize - 40]), // keep saved icon positions, mapped to the new grid
         12 => set_desktop_scale(if desktop_scale() < 100 { 100 } else { 75 }), // the grid changes with the size: icons are laid out again
