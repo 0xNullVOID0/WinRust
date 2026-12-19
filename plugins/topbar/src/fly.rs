@@ -48,6 +48,8 @@ enum Act {
     Tile(u8),
     WifiMore,
     NightMenu, // the night light tile's arrow: a menu of the filter's strengths
+    VpnApp,  // the VPN tile's corner button: Mullvad's window, else Windows' VPN page
+    VpnQuit, // the VPN tile's cross: closes Mullvad and its service while the VPN is off
     Net(usize),
     NetOff, // the connected network's Disconnect button (shown on hover)
     Ctx(u8), // an item of the Wi-Fi panel's right-click menu
@@ -429,7 +431,7 @@ const NOTES_H: i32 = 40 + 56 * crate::notif::ROWS as i32 + 8; // the notificatio
 const SCAN_MS: u64 = 4000;
 
 /// Quick settings: how many slider rows (volume, plus brightness on a laptop).
-const TILES: u8 = 9; // a 3x3 grid
+const TILES: u8 = 10; // a grid 3 wide
 
 // the tiles can be dragged into another order (#166)
 thread_local! {
@@ -484,6 +486,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     v.push((rc, Act::Tile(i)));
                 }
                 v.extend(more_rect(i));
+                v.extend(vpn_quit_rect(i));
             }
             let mc = media_card(w);
             let glass = crate::mac();
@@ -1308,6 +1311,13 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 close();
                 let _ = std::process::Command::new("DisplaySwitch.exe").spawn(); // Win+P's own panel; it needs no Explorer
             }
+            9 => {
+                if !crate::quick::toggle_vpn() {
+                    NOTE.set(t!("VPN не настроен, открываю параметры", "No VPN set up, opening Settings", ja: "VPN が設定されていません。設定を開きます", pt: "Nenhuma VPN configurada, abrindo Configurações", zh: "未设置 VPN，正在打开设置", es: "No hay ninguna VPN configurada, abriendo Configuración", de: "Kein VPN eingerichtet, Einstellungen werden geöffnet", fr: "Aucun VPN configuré, ouverture des Paramètres", tr: "VPN ayarlanmamış, Ayarlar açılıyor", tw: "未設定 VPN，正在開啟設定").into());
+                    open(&wide("ms-settings:network-vpn"));
+                    close();
+                }
+            }
             _ => {}
         },
         Act::NightMenu => {
@@ -1322,6 +1332,17 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 let k = i.checked_sub(1).and_then(|i| crate::quick::NIGHT_STEPS.get(i).copied()).unwrap_or(0);
                 std::thread::spawn(move || crate::quick::set_night_kelvin(k));
             });
+        }
+        Act::VpnQuit => crate::quick::quit_vpn(),
+        Act::VpnApp => {
+            match crate::quick::vpn_app() {
+                Some(p) => {
+                    open(&wide(&p.to_string_lossy()));
+                    focus_when_shown("Mullvad VPN");
+                }
+                None => open(&wide("ms-settings:network-vpn")),
+            }
+            close();
         }
         Act::Media(j) => {
             if crate::quick::MEDIA.lock().unwrap().is_some() {
@@ -1979,8 +2000,9 @@ unsafe fn tile_faces() -> (i32, [bool; TILES as usize], [(&'static str, String, 
         Some(false) => t!("Выкл.", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉").to_string(),
         None => t!("Нет", "None", ja: "なし", pt: "Nenhum", zh: "无", es: "Ninguno", de: "Keine", fr: "Aucun", tr: "Yok", tw: "無").to_string(),
     };
-    let hot = crate::quick::hotspot();
-    let states = [q >= 0, bt == Some(true), air == Some(true), acc, eco, false, hot == Some(true), night == Some(true), false];
+    let (hot, vpn) = (crate::quick::hotspot(), crate::quick::vpn());
+    let states = [q >= 0, bt == Some(true), air == Some(true), acc, eco, false, hot == Some(true), night == Some(true), false, vpn == Some(true)];
+    let vpn_sub = if crate::quick::vpn_connecting() { t!("Подключение…", "Connecting…", ja: "接続中…", pt: "Conectando…", zh: "正在连接…", es: "Conectando…", de: "Verbindung wird hergestellt…", fr: "Connexion…", tr: "Bağlanıyor…", tw: "正在連線…").to_string() } else { onoff(vpn) };
     let tiles = [
         ("\u{E701}", "Wi‑Fi".to_string(), wsub),
         ("\u{E702}", t!("Bluetooth", "Bluetooth", ja: "Bluetooth", pt: "Bluetooth", zh: "蓝牙", tw: "藍牙").to_string(), onoff(bt)),
@@ -1991,6 +2013,7 @@ unsafe fn tile_faces() -> (i32, [bool; TILES as usize], [(&'static str, String, 
         ("\u{E704}", t!("Точка доступа", "Mobile hotspot", ja: "モバイル ホットスポット", pt: "Hotspot móvel", zh: "移动热点", es: "Zona Wi-Fi", de: "Mobiler Hotspot", fr: "Point d’accès mobile", tr: "Mobil erişim noktası", tw: "行動熱點").to_string(), onoff(hot)),
         ("\u{E708}", t!("Ночной свет", "Night light", ja: "夜間モード", pt: "Luz noturna", zh: "夜间模式", es: "Luz nocturna", de: "Nachtlicht", fr: "Éclairage nocturne", tr: "Gece ışığı", tw: "夜間光線", ko: "야간 모드").to_string(), if night == Some(true) && night_k > 0 { format!("{night_k} K") } else { onoff(night) }),
         ("\u{E7F4}", t!("Проецировать", "Project", ja: "表示", pt: "Projetar", zh: "投影", es: "Proyectar", de: "Projizieren", fr: "Projeter", tr: "Yansıt", tw: "投影").to_string(), String::new()),
+        ("\u{E705}", "VPN".to_string(), vpn_sub),
     ];
     (q, states, tiles)
 }
@@ -2787,6 +2810,22 @@ fn night_step_label(k: u32) -> String {
     }
 }
 
+/// Mullvad's window hides itself when it loses the focus, and it has no taskbar button. Started from the tile it came up
+/// without the focus, so it never lost it and stayed on screen with no way to close it: once its window shows, the bar
+/// brings it to the front, and a click anywhere else then hides it as from its own tray icon.
+fn focus_when_shown(title: &'static str) {
+    std::thread::spawn(move || unsafe {
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let w = FindWindowW(wide("Chrome_WidgetWin_1").as_ptr(), wide(title).as_ptr());
+            if !w.is_null() && IsWindowVisible(w) != 0 {
+                PostMessageW(crate::BAR.load(Relaxed) as HWND, crate::FOCUS_WIN, w as WPARAM, 0);
+                return;
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tile_tests {
     use super::*;
@@ -2802,11 +2841,13 @@ mod tile_tests {
 
     #[test]
     fn saved_order_survives_junk_and_moves() {
-        assert_eq!(parse_order(""), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
-        assert_eq!(parse_order("2 2 99 x 0"), [2, 0, 1, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(parse_order(""), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(parse_order("2 2 99 x 0"), [2, 0, 1, 3, 4, 5, 6, 7, 8, 9]);
+        // an order saved before the VPN tile came keeps its places, the VPN tile last
+        assert_eq!(parse_order("8 7 6 5 4 3 2 1 0"), [8, 7, 6, 5, 4, 3, 2, 1, 0, 9]);
         let o = parse_order("");
-        assert_eq!(moved(o, 0, 2), [1, 2, 0, 3, 4, 5, 6, 7, 8]);
-        assert_eq!(moved(o, 8, 0), [8, 0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(moved(o, 0, 2), [1, 2, 0, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(moved(o, 8, 0), [8, 0, 1, 2, 3, 4, 5, 6, 7, 9]);
         assert_eq!(moved(o, 4, 4), o);
     }
 
@@ -2835,14 +2876,17 @@ mod tile_tests {
     #[test]
     fn visible_order_hides_missing_radios_and_preserves_saved_order() {
         let base = parse_order("");
-        let none = TileCaps { wifi: false, bluetooth: false, airplane: false, hotspot: false };
+        let none = TileCaps { wifi: false, bluetooth: false, airplane: false, hotspot: false, vpn: false };
         let vis = visible_order(base, none);
         assert_eq!(vis, vec![3, 4, 5, 7, 8]);
         assert_eq!(tile_rows_for(vis.len()), 2);
         // Reordering visible tiles preserves hidden IDs so plugging in a USB adapter restores them.
         let reordered = moved(base, 8, 3);
         assert_eq!(visible_order(reordered, none), vec![8, 3, 4, 5, 7]);
-        assert_eq!(visible_order(reordered, TileCaps { wifi: true, bluetooth: false, airplane: true, hotspot: true }), vec![0, 2, 8, 3, 4, 5, 6, 7]);
+        assert_eq!(visible_order(reordered, TileCaps { wifi: true, bluetooth: false, airplane: true, hotspot: true, vpn: false }), vec![0, 2, 8, 3, 4, 5, 6, 7]);
+        // the VPN tile shows only where there is a VPN to switch
+        assert_eq!(visible_order(base, TileCaps { wifi: true, bluetooth: true, airplane: true, hotspot: true, vpn: true }), (0..10).collect::<Vec<u8>>());
+        assert_eq!(tile_rows_for(10), 4);
         assert_eq!(tile_rows_for(9), 3);
     }
 }

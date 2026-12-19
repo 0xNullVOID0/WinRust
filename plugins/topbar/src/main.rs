@@ -205,6 +205,7 @@ static DESK_HIDE: AtomicBool = AtomicBool::new(false); // the desktop in front a
 static BAR: AtomicIsize = AtomicIsize::new(0); // the bar window, for the hook thread
 const WIN_NUM: u32 = WM_APP + 15; // posted by the keyboard hook: Win+1..9 (wp 0..8) = the n-th button of the bar
 const WIN_X: u32 = WM_APP + 17; // posted by the keyboard hook: Win+X = our power-user menu (start_menu)
+pub(crate) const FOCUS_WIN: u32 = WM_APP + 44; // posted by fly::focus_when_shown: bring window wp to the front
 const TOAST: u32 = WM_APP + 20; // posted by notif::poll: new notifications wait in notif::FRESH
 const NEXT_LANG: u32 = WM_APP + 16; // posted by the keyboard hook: Win+Space with no explorer (wp 1 = Shift held: previous layout)
 const LANG_TIMER: usize = 10; // 9 is the charging animation
@@ -939,6 +940,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WIN_ARROW => win_arrow(wp, lp == 1),
         WIN_MIN => min_windows(wp),
         WIN_X => start_menu(tip_cx(&bar_layout(hwnd), 0)),
+        FOCUS_WIN if IsWindow(wp as HWND) != 0 => {
+            bring(wp as HWND);
+            SetForegroundWindow(wp as HWND);
+        }
         WIN_V => {
             let (x, w) = bar_x_w();
             hist::show(hwnd, x + w / 2);

@@ -35,6 +35,7 @@ pub(super) fn more(tile: u8) -> Option<Act> {
         1 => Some(Act::Settings("ms-settings:bluetooth")),
         6 => Some(Act::Settings("ms-settings:network-mobilehotspot")),
         7 if crate::quick::night_strengths() => Some(Act::NightMenu),
+        9 => Some(Act::VpnApp),
         _ => None,
     }
 }

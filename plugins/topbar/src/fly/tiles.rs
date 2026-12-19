@@ -21,6 +21,7 @@ pub(super) struct TileCaps {
     pub bluetooth: bool,
     pub airplane: bool,
     pub hotspot: bool,
+    pub vpn: bool,
 }
 
 pub(super) fn tile_caps() -> TileCaps {
@@ -29,16 +30,19 @@ pub(super) fn tile_caps() -> TileCaps {
         bluetooth: crate::quick::has_bluetooth(),
         airplane: crate::quick::has_airplane(),
         hotspot: crate::quick::has_hotspot(),
+        // not on the glass panel: its row of round switches has room for five
+        vpn: crate::quick::has_vpn() && !crate::mac(),
     }
 }
 
-/// Filters the saved 9-tile order down to the tiles supported by this PC's hardware.
+/// Filters the saved tile order down to the tiles supported by this PC's hardware.
 pub(super) fn visible_order(order: [u8; TILES as usize], caps: TileCaps) -> Vec<u8> {
     order.into_iter().filter(|&id| match id {
         0 => caps.wifi,
         1 => caps.bluetooth,
         2 => caps.airplane,
         6 => caps.hotspot,
+        9 => caps.vpn,
         _ => true,
     }).collect()
 }
@@ -87,7 +91,7 @@ const Q_ROUND_Y: i32 = QM + 2 * (60 + 8) + 2;
 const Q_OUT: i32 = 40; // the sound output's row under the volume slider
 /// The order when nothing was moved: Wi-Fi, Bluetooth, the hotspot and airplane mode wide; then energy saver, night
 /// light, accessibility, live captions and projecting.
-const Q_ORDER: [u8; TILES as usize] = [0, 1, 6, 2, 4, 7, 3, 5, 8];
+const Q_ORDER: [u8; TILES as usize] = [0, 1, 6, 2, 4, 7, 3, 5, 8, 9];
 
 /// The sound output's capsule in the glass panel: `y` is the top of its row, right under the volume slider.
 pub(super) fn out_row(w: i32, y: i32) -> RECT {
@@ -125,6 +129,12 @@ pub(super) fn more_rect(id: u8) -> Option<(RECT, Act)> {
         return Some((r(l + 66, t + 8, l + 96, t + 38), a));
     }
     (p < 4).then(|| (r(l + Q_WIDE.0 - 36, t + 15, l + Q_WIDE.0 - 6, t + 45), a))
+}
+
+/// The VPN tile's cross, while Mullvad is left running with the VPN off.
+pub(super) fn vpn_quit_rect(id: u8) -> Option<(RECT, Act)> {
+    let (l, t) = tile_at(id).filter(|_| id == 9 && !crate::mac() && crate::quick::vpn_left_open())?;
+    Some((r(l + 45, t + 12, l + 67, t + 34), Act::VpnQuit))
 }
 
 /// The saved order; unknown and repeated ids are skipped and tiles it does not name follow in their usual order.
