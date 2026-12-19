@@ -151,6 +151,44 @@ pub(super) unsafe fn retry_rename(h: HWND) {
     RETRY.with_borrow_mut(|r| *r = None); // still there: the editor never opened, do not restore it on a later rename
 }
 
+/// A rename finished in a folder window: change that row where it stands (name, label, icon), as Explorer does,
+/// so the list keeps its order and the selection. Only the row is repainted once the label box is gone (`WM_RENAMED`).
+unsafe fn renamed(h: HWND, i: usize, old: &str, from: &Path, new: &str, dir: &Path, is_dir: bool) {
+    let stored = if Path::new(old).is_absolute() { from.with_file_name(new).to_string_lossy().into_owned() } else { new.to_string() };
+    let ext = |n: &str| Path::new(n).extension().map(|e| e.to_string_lossy().to_lowercase());
+    let retype = ext(old) != ext(new);
+    let ok = ST.with_borrow_mut(|st| {
+        let r = st.rows.get_mut(i)?;
+        r.name = stored.clone();
+        r.icon = -1; // another extension is another file type: ask for its icon again
+        if retype || r.thumb == -1 { r.thumb = -2; } // a picture asked for under the old path has to be asked for again
+        if let Some(l) = st.labels.get_mut(i) { l.clear(); }
+        Some(())
+    });
+    if ok.is_none() { return; }
+    SEEN_CHANGE.set(changed_at(dir)); // the folder's own change is this rename: do not reload and re-sort for it
+    ABSORB_POLLS.set(2); // the folder's write time can land after the rename returns: take it late without a reload
+    if is_dir { folder_sizes(h, dir.to_path_buf(), vec![stored.clone()]); }
+    let payload = Box::into_raw(Box::new((i, stored)));
+    if PostMessageW(h, WM_RENAMED, payload as usize, 0) == 0 { show_renamed(*Box::from_raw(payload)); }
+}
+
+/// Shows the new name of row `i` after the rename box closed: the grouped icon list keeps its items' text outside
+/// the callback, the rest ask for the text themselves on the repaint caused by `LVM_REDRAWITEMS`.
+pub(super) unsafe fn show_renamed((i, name): (usize, String)) {
+    let (list, grouped) = ST.with_borrow(|st| (st.list, st.grouped_icons));
+    if !ST.with_borrow(|st| st.rows.get(i).is_some_and(|r| r.name == name)) { return; }
+    if grouped {
+        let mut text = w(&name);
+        let mut it: LVITEMW = std::mem::zeroed();
+        it.mask = LVIF_TEXT;
+        it.iItem = i as i32;
+        it.pszText = text.as_mut_ptr();
+        put(list, LVM_SETITEMTEXTW, i, &it as *const _ as isize);
+    }
+    put(list, LVM_REDRAWITEMS, i, i as isize);
+}
+
 pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
         let nm = &*(lp as *const NMHDR);
         let list = ST.with_borrow(|st| st.list);
@@ -359,12 +397,27 @@ pub(super) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                             }
                         }
                     } else if !new.is_empty() {
-                        let from = ST.with_borrow(|st| usize::try_from(it.iItem).ok().and_then(|i| st.rows.get(i)).map(|r| st.dir.join(&r.name)));
-                        if let Some(from) = from {
+                        let row = ST.with_borrow(|st| {
+                            let i = usize::try_from(it.iItem).ok()?;
+                            let r = st.rows.get(i)?;
+                            Some((i, st.dir.clone(), r.name.clone(), r.dir))
+                        });
+                        if let Some((i, dir, old, is_dir)) = row {
+                            let from = dir.join(&old);
                             let new = ui::keep_link_ext(&from, new);
-                            if matches!(sh::rename(h as _, &from, &new), sh::Outcome::Done) { record_rename(&from, &new); } // shell reports failures itself; cancelled does nothing
+                            let old_file = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            if new != old_file {
+                                RENAMING.store(true, Relaxed);
+                                let done = matches!(sh::rename(h as _, &from, &new), sh::Outcome::Done);
+                                RENAMING.store(false, Relaxed);
+                                if done {
+                                    record_rename(&from, &new);
+                                    // the desktop maps its saved cells by name: reload there; a folder window keeps the row in place
+                                    if desk() { PostMessageW(h, WM_APP, 0, 0); }
+                                    else { renamed(h, i, &old, &from, &new, &dir, is_dir); }
+                                } // shell reports failures itself; cancelled does nothing
+                            }
                         }
-                        PostMessageW(h, WM_APP, 0, 0); // reload after the edit control is gone
                     }
                 }
                 if desk() { desk_alpha::request_render(list); }
@@ -512,7 +565,12 @@ pub(super) unsafe fn handle_list_key(h: HWND, vk: u32, mods: u32) -> bool {
                 rename_new(made);
             }
             Action::ExplorerToggleHidden => { SHOW_HIDDEN.fetch_xor(true, Relaxed); reload(h); }
-            Action::ExplorerRefresh => { if showing_drives() { ui::nav_refresh(); } reload(h); }
+            Action::ExplorerRefresh => { // reload, then keep the selected rows (the renamed file) selected and in view
+                if showing_drives() { ui::nav_refresh(); }
+                let keep = if desk() { Vec::new() } else { paths.clone() };
+                reload(h);
+                if !desk() && !keep.is_empty() { select_paths(&keep); }
+            }
             _ => return false,
         }
         return true;

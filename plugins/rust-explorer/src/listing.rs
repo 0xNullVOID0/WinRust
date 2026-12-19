@@ -345,11 +345,18 @@ pub(super) fn changed_at(dir: &Path) -> Option<std::time::SystemTime> {
 /// that would block renaming a parent or ejecting a drive.
 // shortcut: network folders (a dead share would stall the window) and FAT drives (no folder times) still need F5
 pub(super) unsafe fn refresh_if_changed(h: HWND) { unsafe {
+    if RENAMING.load(Relaxed) { return; }
     let (list, dir, paths) = selected();
     if ui::searching() || this_pc(&dir) || in_zip() || sh::is_portable(&dir) || dir.to_string_lossy().starts_with(r"\\") { return; }
     let root: PathBuf = dir.components().take(2).collect();
     if windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(w(&root.to_string_lossy()).as_ptr()) == 4 { return; } // DRIVE_REMOTE
-    if changed_at(&dir) == SEEN_CHANGE.get() { return; }
+    let now = changed_at(&dir);
+    if now == SEEN_CHANGE.get() { return; }
+    if ABSORB_POLLS.get() > 0 { // our own rename's folder time landing late: take it, do not reload
+        ABSORB_POLLS.set(ABSORB_POLLS.get() - 1);
+        SEEN_CHANGE.set(now);
+        return;
+    }
     // not under a drag, an open menu or a name box: the next tick
     let busy = !windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture().is_null()
         || IsWindowVisible(FindWindowW(w("#32768").as_ptr(), ptr::null())) != 0
@@ -461,6 +468,7 @@ pub(super) fn load(h: HWND, dir: PathBuf) {
     let mut hidden: [Vec<Row>; 8] = std::array::from_fn(|_| Vec::new());
     if grouped && !grouped_icons { hidden = insert_headers(&mut rows, collapsed); }
     SEEN_CHANGE.set(seen);
+    ABSORB_POLLS.set(0);
     if !desk() { unsafe { SetWindowTextW(h, w(&address_text(&dir)).as_ptr()) }; }
     // before the rows change: anything below may repaint the list, and a picture asked for then under the old
     // listing's number was dropped on arrival while its row stayed "asked", blank until Refresh
@@ -556,4 +564,28 @@ pub(super) fn selected() -> (HWND, PathBuf, Vec<PathBuf>) {
         }
         (st.list, st.dir.clone(), sel)
     })
+}
+
+/// Selects the rows whose full paths are in `paths` (as after a reload that cleared the selection) and scrolls the first
+/// into view: F5 keeps a renamed file selected on screen.
+pub(super) unsafe fn select_paths(paths: &[PathBuf]) {
+    let (list, hits) = ST.with_borrow(|st| {
+        let hits: Vec<usize> = st.rows.iter().enumerate()
+            .filter(|(_, r)| !r.hdr && paths.iter().any(|p| *p == st.dir.join(&r.name)))
+            .map(|(i, _)| i).collect();
+        (st.list, hits)
+    });
+    let Some(&first) = hits.first() else { return };
+    unsafe {
+        let mut none: LVITEMW = std::mem::zeroed();
+        none.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+        put(list, LVM_SETITEMSTATE, usize::MAX, &none as *const _ as isize);
+        for (n, &i) in hits.iter().enumerate() {
+            let mut it: LVITEMW = std::mem::zeroed();
+            it.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+            it.state = LVIS_SELECTED | if n == 0 { LVIS_FOCUSED } else { 0 };
+            put(list, LVM_SETITEMSTATE, i, &it as *const _ as isize);
+        }
+        put(list, LVM_ENSUREVISIBLE, first, 0);
+    }
 }
