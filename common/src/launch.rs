@@ -80,8 +80,9 @@ pub fn program(target: &str) -> bool {
         }
     }
     if matches!(ext_of(target).as_str(), "exe" | "com" | "scr") {
-        if elevated() && as_session_user(&format!("\"{target}\"")) {
-            return true;
+        if elevated() {
+            return as_session_user(&format!("\"{target}\""))
+                || Command::new("runas").args(["/trustlevel:0x20000", target]).creation_flags(NO_WINDOW).spawn().is_ok();
         }
         if Command::new("runas").args(["/trustlevel:0x20000", target]).creation_flags(NO_WINDOW).spawn().is_ok() {
             return true;

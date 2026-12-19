@@ -89,10 +89,7 @@ pub(super) unsafe fn link_go(i: usize) {
     use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath}};
     let Some(&(_, _, _, to)) = i18n::style::START_LINKS.get(i) else { return };
     match to {
-        "!term" => {
-            let wt = std::env::var_os("LOCALAPPDATA").map(|b| PathBuf::from(b).join(r"Microsoft\WindowsApps\wt.exe")).filter(|p| p.is_file());
-            open(&wide(if wt.is_some() { "wt.exe" } else { "powershell.exe" }));
-        }
+        "!term" => crate::open_terminal(),
         "!run" => crate::run_box(),
         _ => match to.strip_prefix("folder:") {
             // the user's own folder, wherever it was moved to: as a path, so the file manager in use opens it
