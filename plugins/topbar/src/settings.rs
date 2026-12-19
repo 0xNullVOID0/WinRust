@@ -20,6 +20,7 @@ enum Hit {
 
 enum Kind {
     Head,
+    Note, // a paragraph under the rows: wraps, and its row grows to fit it
     Radio(bool),
     Toggle(bool),
     Choice(Vec<String>, Option<usize>), // chips at the right end, the current one lit
@@ -49,7 +50,7 @@ impl Row {
         self
     }
     fn live(&self) -> bool {
-        !matches!(self.kind, Kind::Head)
+        !matches!(self.kind, Kind::Head | Kind::Note)
     }
 }
 
@@ -84,6 +85,7 @@ thread_local! {
     static SCROLL: Cell<i32> = const { Cell::new(0) }; // logical px
     static ARMED: Cell<bool> = const { Cell::new(false) }; // a confirm row was clicked once
     static HITS: RefCell<Vec<(RECT, Hit)>> = const { RefCell::new(Vec::new()) }; // what the last paint drew where
+    static TOPS: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) }; // the last paint's row tops (logical px from the first row), and the end
 }
 
 fn title() -> &'static str {
@@ -569,7 +571,7 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     flip(Opt::IslandQuiet);
                     island::update();
                 }),
-                Row::new(t!("Задержите указатель у верхнего края экрана, чтобы раскрыть; клик удерживает его на десять секунд, правый клик закрывает; над полноэкранным приложением его нет", "Rest the pointer on the top edge of the screen to open it; a click keeps it open for ten seconds, a right click closes it; it stays away over a full-screen app"), Kind::Head, |_| {}),
+                Row::new(t!("Задержите указатель у верхнего края экрана, чтобы раскрыть; клик удерживает его на десять секунд, правый клик закрывает; над полноэкранным приложением его нет", "Rest the pointer on the top edge of the screen to open it; a click keeps it open for ten seconds, a right click closes it; it stays away over a full-screen app"), Kind::Note, |_| {}),
             ]
         }
         6 => shot_rows(),
@@ -642,15 +644,35 @@ fn step(live: &[bool], from: Option<usize>, down: bool) -> Option<usize> {
     }
 }
 
-/// How far `n` rows can scroll in a content area `h` logical px high.
-fn max_scroll(n: usize, h: i32) -> i32 {
-    (TOP + ROW * n as i32 + 24 - h).max(0)
+/// Where each row starts, from the heights of the rows (logical px from the first row), with the end of the last one.
+fn row_tops(heights: &[i32]) -> Vec<i32> {
+    let mut v = Vec::with_capacity(heights.len() + 1);
+    let mut y = 0;
+    v.push(y);
+    for h in heights {
+        y += h;
+        v.push(y);
+    }
+    v
 }
 
-/// The scroll that shows row `i` whole, moving as little as possible from `now`.
-fn keep_visible(now: i32, i: usize, h: i32) -> i32 {
-    let (t, b) = (ROW * i as i32, TOP + ROW * (i as i32 + 1) + 12);
-    now.min(t).max(b - h)
+/// How far rows `total` logical px tall can scroll in a content area `h` logical px high.
+fn max_scroll(total: i32, h: i32) -> i32 {
+    (TOP + total + 24 - h).max(0)
+}
+
+/// The scroll that shows the row from `top` to `bottom` (logical px from the first row) whole, moving as little as
+/// possible from `now`.
+fn keep_visible(now: i32, top: i32, bottom: i32, h: i32) -> i32 {
+    now.min(top).max(TOP + bottom + 12 - h)
+}
+
+/// The height in logical px of `s` wrapped at `w` device px in the font selected into `dc`.
+unsafe fn wrapped_h(dc: HDC, s: &str, w: i32) -> i32 {
+    let ws = wide(s);
+    let mut r = RECT { left: 0, top: 0, right: w.max(1), bottom: 0 };
+    DrawTextW(dc, ws.as_ptr(), -1, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_LEFT);
+    (r.bottom as f32 / SCALE.get()).ceil() as i32
 }
 
 pub(crate) unsafe fn bar_settings() {
@@ -769,7 +791,12 @@ unsafe fn key(h: HWND, vk: u16) {
     if !IN_SIDE.get() {
         FOCUS.set(FOCUS.get().or_else(|| step(&live, None, true)));
         if let Some(i) = FOCUS.get() {
-            SCROLL.set(keep_visible(SCROLL.get(), i, content_h(h)));
+            // the rows as the last paint laid them out (a note may be taller than a row)
+            let (t, b) = TOPS.with_borrow(|v| match (v.get(i), v.get(i + 1)) {
+                (Some(&t), Some(&b)) => (t, b),
+                _ => (ROW * i as i32, ROW * (i as i32 + 1)),
+            });
+            SCROLL.set(keep_visible(SCROLL.get(), t, b, content_h(h)));
         }
     }
     InvalidateRect(h, null(), 0);
@@ -845,11 +872,16 @@ unsafe fn paint(h: HWND) {
     SelectObject(dc, f_small);
     text(dc, sub, RECT { left: cl, top: sc(46), right: crt, bottom: sc(66) }, p.dim, DT_LEFT);
     let rs = rows(SEC.get());
-    let scroll = SCROLL.get().min(max_scroll(rs.len(), (ch as f32 / SCALE.get()) as i32));
+    // a note wraps to the width of the content and its row grows to fit; every other row is ROW high
+    SelectObject(dc, f_small);
+    let note = |rc: RECT| RECT { left: cl + sc(4), top: rc.top + sc(10), right: crt - sc(4), bottom: rc.bottom };
+    let heights: Vec<i32> = rs.iter().map(|r| if let Kind::Note = r.kind { ROW.max(wrapped_h(dc, &r.label, crt - cl - sc(8)) + 20) } else { ROW }).collect();
+    let tops = row_tops(&heights);
+    let scroll = SCROLL.get().min(max_scroll(tops[rs.len()], (ch as f32 / SCALE.get()) as i32));
     SCROLL.set(scroll);
     let saved = SaveDC(dc);
     IntersectClipRect(dc, sc(SIDE_W) + 1, sc(TOP - 8), cw, ch);
-    let y_of = |i: usize| sc(TOP + ROW * i as i32 - scroll);
+    let y_of = |i: usize| sc(TOP + tops[i] - scroll);
     // one card behind each run of rows between captions
     let mut i = 0;
     while i < rs.len() {
@@ -871,6 +903,14 @@ unsafe fn paint(h: HWND) {
         if let Kind::Head = r.kind {
             SelectObject(dc, f_head);
             text(dc, &r.label, RECT { left: cl + sc(4), top: rc.bottom - sc(30), right: crt, bottom: rc.bottom - sc(6) }, p.dim, DT_LEFT);
+            continue;
+        }
+        if let Kind::Note = r.kind {
+            SelectObject(dc, f_small);
+            SetTextColor(dc, p.dim);
+            let ws = wide(&r.label);
+            let mut nr = note(rc);
+            DrawTextW(dc, ws.as_ptr(), -1, &mut nr, DT_WORDBREAK | DT_NOPREFIX | DT_LEFT);
             continue;
         }
         // Reverse hit testing gives the choice chips priority over their enclosing row.
@@ -938,7 +978,7 @@ unsafe fn paint(h: HWND) {
                 rx -= sc(26);
             }
             Kind::Danger => label_c = i18n::style::BAD,
-            Kind::Head => {}
+            Kind::Head | Kind::Note => {}
         }
         let hint = if r.confirm && ARMED.get() { t!("Нажмите ещё раз, чтобы подтвердить", "Click again to confirm", ja: "もう一度クリックして確定", pt: "Clique de novo para confirmar", zh: "再次点击以确认", es: "Haz clic otra vez para confirmar", de: "Zum Bestätigen erneut klicken", fr: "Cliquez à nouveau pour confirmer", tr: "Onaylamak için tekrar tıkla", tw: "再按一下以確認", ko: "한 번 더 눌러 확인") } else { r.hint.as_str() };
         let mut hint_w = 0;
@@ -955,6 +995,7 @@ unsafe fn paint(h: HWND) {
     let top = sc(TOP - 8); // rows scrolled under the title take no clicks
     hits.retain(|(r, h)| matches!(h, Hit::Side(_)) || r.bottom > top);
     HITS.set(hits);
+    TOPS.set(tops);
     BitBlt(wdc, 0, 0, cw, ch, dc, 0, 0, SRCCOPY);
     SelectObject(dc, of);
     for f in [f_body, f_title, f_small, f_head, f_glyph] {
@@ -1049,12 +1090,21 @@ mod tests {
 
     #[test]
     fn scrolling_keeps_the_focused_row_in_view() {
-        assert_eq!(max_scroll(3, 600), 0);
-        assert_eq!(max_scroll(20, 600), TOP + ROW * 20 + 24 - 600);
-        assert_eq!(keep_visible(0, 2, 600), 0); // already in view
-        let s = keep_visible(0, 19, 600);
+        let tops = row_tops(&[ROW; 20]);
+        assert_eq!(max_scroll(tops[3], 600), 0);
+        assert_eq!(max_scroll(tops[20], 600), TOP + ROW * 20 + 24 - 600);
+        assert_eq!(keep_visible(0, tops[2], tops[3], 600), 0); // already in view
+        let s = keep_visible(0, tops[19], tops[20], 600);
         assert!(TOP + ROW * 20 - s <= 600 && s > 0); // scrolled down just enough
-        assert_eq!(keep_visible(s, 0, 600), 0); // and back up for the first row
+        assert_eq!(keep_visible(s, tops[0], tops[1], 600), 0); // and back up for the first row
+    }
+
+    #[test]
+    fn a_tall_note_pushes_the_rows_after_it_down() {
+        let tops = row_tops(&[ROW, 90, ROW]);
+        assert_eq!(tops, vec![0, ROW, ROW + 90, 2 * ROW + 90]);
+        assert_eq!(max_scroll(tops[3], 100), TOP + 2 * ROW + 90 + 24 - 100); // the whole note can be scrolled into view
+        assert_eq!(keep_visible(0, tops[2], tops[3], 200), TOP + 2 * ROW + 90 + 12 - 200);
     }
 
     #[test]
