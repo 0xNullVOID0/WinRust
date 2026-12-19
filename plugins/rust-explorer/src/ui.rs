@@ -356,6 +356,13 @@ pub(crate) fn stem_utf16_len(name: &str, is_dir: bool) -> usize {
     }
 }
 
+/// The name to rename `from` to: a shortcut's `.lnk` / `.url` / `.pif` is never shown by Windows, so a typed name
+/// without it keeps it; the Shell's rename drops it otherwise and the shortcut no longer opens (#986).
+pub(crate) fn keep_link_ext(from: &std::path::Path, new: String) -> String {
+    let Some(ext) = from.extension().and_then(|e| e.to_str()).filter(|e| ["lnk", "url", "pif"].iter().any(|x| e.eq_ignore_ascii_case(x))) else { return new };
+    if std::path::Path::new(&new).extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) { new } else { format!("{new}.{ext}") }
+}
+
 /// True when `name` cannot be a file name: \ / : * ? " < > | or a control character (a rename to it is refused with an explanation, #683).
 pub(crate) fn has_invalid_name_chars(name: &str) -> bool {
     name.chars().any(|c| c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
@@ -2343,5 +2350,18 @@ mod tip_tests {
             let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
             assert!(ratio >= 4.5, "{name}: tooltip text {text:#08X} on {bg:#08X} has only {ratio:.2}:1 contrast");
         }
+    }
+}
+
+#[cfg(test)]
+mod link_ext_tests {
+    use super::keep_link_ext;
+    #[test]
+    fn a_renamed_shortcut_stays_a_shortcut() {
+        let f = |from: &str, new: &str| keep_link_ext(std::path::Path::new(from), new.into());
+        assert_eq!(f(r"C:\d\a.lnk", "new"), "new.lnk");
+        assert_eq!(f(r"C:\d\a.LNK", "new.lnk"), "new.lnk");
+        assert_eq!(f(r"C:\d\a.url", "v1.2"), "v1.2.url");
+        assert_eq!(f(r"C:\d\a.txt", "b"), "b");
     }
 }
