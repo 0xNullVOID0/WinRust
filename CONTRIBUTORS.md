@@ -1,6 +1,6 @@
 # Contributors
 
-WinRust is stronger because of the time, ideas, code, testing, and feedback shared by its community. We are sincerely grateful to every contributor recognized below for helping improve the project and make it useful to others. The current `main` history credits 69 contributors through commits. The list also recognizes the original creator of Oxid, [@bloodyhill](https://github.com/bloodyhill), and project maintainers [@Lemxy](https://github.com/Lemxy) and [@ValkyrieOS](https://github.com/ValkyrieOS). Pull request numbers are shown where they could be matched to the contribution history.
+WinRust is stronger because of the time, ideas, code, testing, and feedback shared by its community. We are sincerely grateful to every contributor recognized below for helping improve the project and make it useful to others. The current `main` history credits 73 contributors through commits. The list also recognizes the original creator of Oxid, [@bloodyhill](https://github.com/bloodyhill), and project maintainers [@Lemxy](https://github.com/Lemxy) and [@ValkyrieOS](https://github.com/ValkyrieOS). Pull request numbers are shown where they could be matched to the contribution history.
 
 | Contributor | Pull requests or role |
 |---|---|
@@ -14,6 +14,7 @@ WinRust is stronger because of the time, ideas, code, testing, and feedback shar
 | [@BaramoK](https://github.com/BaramoK) | #459 |
 | [@bloodyhill](https://github.com/bloodyhill) | Original creator of Oxid, the Liquid Glass dock and settings app |
 | [@booo334](https://github.com/booo334) | Commits |
+| [@Brinsleym](https://github.com/Brinsleym) | #934 radio switches report when Windows refuses them, #942 the Performance header shows the whole device name, #946 right-click menu and graph views on the Performance page, #951 explorer's desktop-swipe message reaches the elevated tray host, #959 topbar steps aside while a restarted Explorer becomes the shell |
 | [@chengzhi-c](https://github.com/chengzhi-c) | #366 |
 | [@claude](https://github.com/claude) | Commits |
 | [@codebuff-team](https://github.com/codebuff-team) | Commits |
@@ -24,6 +25,7 @@ WinRust is stronger because of the time, ideas, code, testing, and feedback shar
 | [@eltonaguiar](https://github.com/eltonaguiar) | Commits |
 | [@ErrrChill](https://github.com/ErrrChill) | #203 Chrome "Show in folder" opens at once, #242 Store apps open after Explorer exits |
 | [@enthonyaraujo](https://github.com/enthonyaraujo) | #236 |
+| [@EpicSkydex](https://github.com/EpicSkydex) | #906, #907, #908, #909, #910, #911, #912, #913, #914, #915, #916 |
 | [@GeddesWorks](https://github.com/GeddesWorks) | Commits |
 | [@Gh0st2222](https://github.com/Gh0st2222) | #896 |
 | [@GuilhermeProvenci](https://github.com/GuilhermeProvenci) | #167 type-ahead in rust-explorer, #168 the file manager's windows belong to the File Explorer pin, #73 app buttons reorder by dragging |
@@ -32,6 +34,7 @@ WinRust is stronger because of the time, ideas, code, testing, and feedback shar
 | [@handy-z1](https://github.com/handy-z1) | #872, #873 |
 | [@heritechlab](https://github.com/heritechlab) | Commits |
 | [@ixyren](https://github.com/ixyren) | #325 |
+| [@jackyjhih](https://github.com/jackyjhih) | #964 inline IME composition in Start search, #965 Chinese TSF profiles that share a keyboard layout are kept apart |
 | [@johnson-0908](https://github.com/johnson-0908) | #356 |
 | [@junie-agent](https://github.com/junie-agent) | Commits |
 | [@kingfree](https://github.com/kingfree) | #135 the clock cell and the right group sized from what they draw |
@@ -62,6 +65,7 @@ WinRust is stronger because of the time, ideas, code, testing, and feedback shar
 | [@sharathcm17](https://github.com/sharathcm17) | #511 |
 | [@Tejas-MD](https://github.com/Tejas-MD) | Commits |
 | [@theguy000](https://github.com/theguy000) | #669, #789, #802 |
+| [@thexjacob](https://github.com/thexjacob) | #921 blurry Start Menu icons on HiDPI displays |
 | [@Tkyoxx](https://github.com/Tkyoxx) | #143 search on drives without a change journal, #145 Task Manager asks before staying in the tray, #161 startup programs are not cut off, #163 `ITaskbarList` works with the bar, #142 programs started by WinRust get the session token, #146 WinRust Disk asks for admin once; #476, #481, #482, #483 |
 | [@unvisual](https://github.com/unvisual) | #369 |
 | [@ValkyrieOS](https://github.com/ValkyrieOS) | Project maintainer; #496, #497, #514, #515 |
