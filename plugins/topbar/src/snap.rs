@@ -10,7 +10,8 @@ thread_local! {
 
 /// Puts the open, not minimized windows side by side in the work area.
 /// A window dropped with the pointer on the screen edge snaps (Windows 11 style): left / right edge = that half of the monitor's
-/// work area, top edge = maximized. Only resizable windows; without Explorer nothing else does this.
+/// work area, top edge = maximized. Only resizable windows; without Explorer nothing else does this. While the window is
+/// dragged, snapview shows where it will land (the same rule, snapview::edge_target).
 pub(super) unsafe extern "system" fn snap_proc(_: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK, ev: u32, w: HWND, id: i32, _: i32, _: u32, _: u32) {
     if id != 0 || w.is_null() {
         return;
@@ -20,8 +21,10 @@ pub(super) unsafe extern "system" fn snap_proc(_: windows_sys::Win32::UI::Access
         // the drag starts: its size, so that the end can tell a move (magnet) from a resize (left alone)
         let r = frame(w);
         DRAG_SIZE.set((r.right - r.left, r.bottom - r.top));
+        snapview::start(w);
         return;
     }
+    snapview::stop(); // the preview goes before the snap
     if IsWindowVisible(w) == 0 || IsZoomed(w) != 0 {
         return;
     }
@@ -32,25 +35,11 @@ pub(super) unsafe extern "system" fn snap_proc(_: windows_sys::Win32::UI::Access
         }
         return;
     }
-    if crate::opt(Opt::NoDragSnap) != 0 || GetWindowLongW(w, GWL_STYLE) as u32 & WS_THICKFRAME == 0 {
-        return;
-    }
-    let mut pt: POINT = zeroed();
-    GetCursorPos(&mut pt);
-    let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-    let mut mi: MONITORINFO = zeroed();
-    mi.cbSize = size_of::<MONITORINFO>() as u32;
-    if GetMonitorInfoW(mon, &mut mi) == 0 {
-        return;
-    }
-    let (m, a) = (mi.rcMonitor, mi.rcWork);
-    let half = (a.right - a.left) / 2;
-    if pt.y <= m.top + 1 {
-        ShowWindow(w, SW_MAXIMIZE);
-    } else if pt.x <= m.left + 1 {
-        SetWindowPos(w, null_mut(), a.left, a.top, half, a.bottom - a.top, SWP_NOZORDER | SWP_NOACTIVATE);
-    } else if pt.x >= m.right - 2 {
-        SetWindowPos(w, null_mut(), a.left + half, a.top, half, a.bottom - a.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    // resizable, pointer on an edge; physical pixels (topbar itself is only system aware)
+    match snapview::edge_target(w) {
+        Some((snapview::Edge::Max, _)) => _ = ShowWindow(w, SW_MAXIMIZE),
+        Some((_, r)) => snapview::put(w, r),
+        None => {}
     }
 }
 
@@ -72,13 +61,7 @@ pub(crate) fn set_stick(on: bool) {
 
 /// Would the edge snap above take this drop (the pointer on a screen edge)?
 pub(super) unsafe fn edge_snap(w: HWND) -> bool {
-    let mut pt: POINT = zeroed();
-    GetCursorPos(&mut pt);
-    let mut mi: MONITORINFO = zeroed();
-    mi.cbSize = size_of::<MONITORINFO>() as u32;
-    crate::opt(Opt::NoDragSnap) == 0 && GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi) != 0
-        && GetWindowLongW(w, GWL_STYLE) as u32 & WS_THICKFRAME != 0
-        && (pt.y <= mi.rcMonitor.top + 1 || pt.x <= mi.rcMonitor.left + 1 || pt.x >= mi.rcMonitor.right - 2)
+    snapview::edge_target(w).is_some()
 }
 
 /// The window's visible frame (without the invisible resize borders Windows 10/11 add around it).

@@ -80,6 +80,7 @@ mod clock;
 mod appmenu;
 mod launch;
 mod snap;
+mod snapview; // the drag-to-edge snap's rule and its preview while dragging
 use geometry::*;
 pub(crate) use options::*;
 use popups::*;
