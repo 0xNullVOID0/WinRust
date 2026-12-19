@@ -269,6 +269,7 @@ pub(super) fn refresh_status() {
         let mut p: SYSTEM_POWER_STATUS = zeroed();
         let ok = GetSystemPowerStatus(&mut p) != 0 && p.BatteryFlag & 128 == 0 && p.BatteryLifePercent <= 100;
         BAT.set(if ok { (p.BatteryLifePercent as i32, p.ACLineStatus == 1) } else { (-1, false) });
+        CHARGING.store(ok && p.BatteryFlag & 8 != 0, Relaxed);
         read_volume();
         let up = !find_other("Shell_TrayWnd").is_null();
         // asked again only for a new shell window: it walks the process list
