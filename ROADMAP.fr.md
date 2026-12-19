@@ -6,6 +6,11 @@ Chaque élément indique le niveau de vérification : **tests** (tests unitaires
 
 ## Terminé
 
+### v0.8.7
+
+- **Nouveautés** (*compilé, testé ; installé sur un système réel, non vérifié à la main*) : aperçu de l'ancrage ; Win+flèches, Win+M et Win+Origine sans l'Explorateur ; bureaux virtuels depuis le bouton Vue des tâches ; listes de raccourcis ; tuile VPN, mélangeur de volume, calendrier dans l'îlot ; confirmation avant verrouillage, veille et arrêt ; bouton Corbeille, widget GPU, taille des icônes, espacement ; sauvegarde de la disposition des icônes du bureau, F11 et Ctrl+Y dans rust-explorer.
+- **Corrections** (*compilé, testé ; jamais lancé sur un système réel*) : la suppression ne fige plus l'Explorateur (#881) ; la veille utilise la veille moderne quand le PC la propose (#635) ; un Entrée involontaire ne met plus fin à l'essai (#943) ; Liquid Glass se rétablit après un dépassement GPU (#928) ; corrections HiDPI et multi-écrans.
+
 ### v0.8.6
 
 - **Nouveautés** (*compilé, tests ; partiellement essayé sur un système réel*) : fonds d’écran animés (vos vidéos ou les vidéos Wallpaper Engine auxquelles vous êtes abonné) avec aperçu dans les Paramètres ; nouvelle page d’accueil des Paramètres et apparence WinRust dans Personnalisation ; nouvelles icônes ; Ctrl+Z pour les opérations sur les fichiers dans rust-explorer ; recherche avec Win+Q ; réglages des captures d’écran.

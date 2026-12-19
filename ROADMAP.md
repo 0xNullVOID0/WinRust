@@ -6,6 +6,11 @@ Each item says how far it was checked: **tests** (unit tests), **built** (compil
 
 ## Done
 
+### v0.8.7
+
+- **New** (*built, tests; installed on a live system, not checked by hand*): snap preview while dragging a window; Win+arrows, Win+M and Win+Home without Explorer; virtual desktops from the Task View button; jump lists; VPN tile, volume mixer, calendar in the island; a question before lock, sleep and shut down; Recycle Bin button, GPU widget, tray icon size, icon spacing; saving desktop icon layouts, F11 and Ctrl+Y in rust-explorer.
+- **Fixes** (*built, tests; not run on a live system*): deleting no longer freezes the file manager (#881); sleep enters Modern Standby where the PC has it (#635); a stray Enter no longer ends the trial (#943); Liquid Glass recovers after GPU timeouts (#928); HiDPI and multi-monitor fixes.
+
 ### v0.8.6
 
 - **New** (*built, tests; only partly run on a live system*): live wallpapers (your own videos or Wallpaper Engine video subscriptions) with a wallpaper preview in Settings; a new Settings home page and the WinRust look in Personalization; new app icons; Ctrl+Z for file operations in rust-explorer; Win+Q search; screenshot settings.
