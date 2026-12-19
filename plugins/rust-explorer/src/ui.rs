@@ -603,10 +603,11 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
 /// The grouped view's pictures are padded by a DPI-scaled amount, so its image list follows the DPI. Resizing drops
 /// every picture: the rows are marked to be asked for again.
 unsafe fn resize_group_images() {
-    let himl = ST.with_borrow(|s| s.ghiml);
+    let (himl, glist) = ST.with_borrow(|s| (s.ghiml, s.glist));
     let (mut cx, mut cy) = (0, 0);
     if himl == 0 || ImageList_GetIconSize(himl as _, &mut cx, &mut cy) == 0 || (cx, cy) == (thumb(), thumb() + sc(GROUP_HEAD_PAD)) { return; }
     ImageList_SetIconSize(himl as _, thumb(), thumb() + sc(GROUP_HEAD_PAD));
+    if !glist.is_null() { SendMessageW(glist, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, himl); }
     reset_thumbs();
     ST.with_borrow_mut(|s| s.rows.iter_mut().for_each(|r| r.thumb = -2));
 }
