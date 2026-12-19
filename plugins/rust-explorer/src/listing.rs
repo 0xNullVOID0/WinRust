@@ -11,11 +11,27 @@ thread_local! {
     pub(super) static BCTX: std::cell::Cell<BucketCtx> = const { std::cell::Cell::new(BucketCtx { today: 0, off: 0, week_start: 0, last_week_start: 0, month_start: 0, prev_month_start: 0, year_start: 0 }) };
 }
 
-/// Explorer's own name order, `StrCmpLogicalW`: numbers count by value, so "2" comes before "10" and "1-9" before "1-10".
-pub(super) fn name_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    let (x, y) = (wide(a), wide(b));
-    (unsafe { windows_sys::Win32::UI::Shell::StrCmpLogicalW(x.as_ptr(), y.as_ptr()) }).cmp(&0)
+/// Windows' sort key of a name: comparing two keys gives Explorer's own name order, where numbers count by value, so "2"
+/// comes before "10" and "1-9" before "1-10". Not `StrCmpLogicalW`: it answers in a circle for digits like `²`
+/// ("11" < "²" < "9" < "11"), and a sort that notices panics, which ends the process.
+pub(super) fn name_key(s: &str) -> Vec<u8> {
+    use windows_sys::Win32::Globalization::{LCMAP_SORTKEY, LCMapStringEx, NORM_IGNORECASE, SORT_DIGITSASNUMBERS};
+    let u: Vec<u16> = s.encode_utf16().collect();
+    // SAFETY: the source is `u.len()` characters long; for a sort key the size of `to` is in bytes, and nothing is written past it.
+    let map = |to: *mut u8, n: usize| unsafe {
+        LCMapStringEx(ptr::null(), LCMAP_SORTKEY | NORM_IGNORECASE | SORT_DIGITSASNUMBERS, u.as_ptr(), u.len() as i32, to.cast(), n as i32, ptr::null(), ptr::null(), 0).max(0) as usize
+    };
+    let mut b = [0u8; 1024];
+    let n = map(b.as_mut_ptr(), b.len());
+    if n > 0 || u.is_empty() { return b[..n].to_vec(); }
+    let mut v = vec![0; map(ptr::null_mut(), 0)]; // a very long one: ask for its size first
+    if !v.is_empty() { map(v.as_mut_ptr(), v.len()); }
+    v
+}
+
+/// Sorts by a key made once per item; equal ones keep their order, both ways.
+pub(super) fn sort_by<T, K: Ord>(v: &mut [T], asc: bool, key: impl Fn(&T) -> K) {
+    if asc { v.sort_by_cached_key(key) } else { v.sort_by_cached_key(|x| std::cmp::Reverse(key(x))) }
 }
 
 /// Folders first (unless "Folders first" is off in the folder's menu, #162); inside each group by the column (0 name, 1 size, 2 modified), ties by name.
@@ -23,11 +39,15 @@ pub(super) fn name_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 pub(super) fn sort_rows(rows: &mut [Row], col: usize, asc: bool, grouped: bool) {
     fn key(r: &Row) -> &str { r.name.rsplit('\\').next().unwrap_or("") }
     let mixed = !desk() && mixed_marker().exists();
-    rows.sort_by(|a, b| {
-        let o = match col { 1 => a.time.cmp(&b.time), 2 => type_text(&a.name, a.dir).cmp(&type_text(&b.name, b.dir)), 3 => a.size.cmp(&b.size), _ => name_cmp(key(a), key(b)) };
-        let dirs = if mixed { std::cmp::Ordering::Equal } else { (!a.dir).cmp(&!b.dir) };
-        dirs.then(if asc { o } else { o.reverse() }).then_with(|| name_cmp(key(a), key(b)))
-    });
+    // by name first: each later sort keeps the order of the rows that are equal for it
+    sort_by(rows, asc || (1..=3).contains(&col), |r| name_key(key(r)));
+    match col {
+        1 => sort_by(rows, asc, |r| r.time),
+        2 => sort_by(rows, asc, |r| type_text(&r.name, r.dir)),
+        3 => sort_by(rows, asc, |r| r.size),
+        _ => {}
+    }
+    if !mixed { rows.sort_by_key(|r| !r.dir); }
     // grouped by date: the groups are contiguous (the stable sort keeps the order above inside each one)
     if grouped {
         bucket_refresh();

@@ -2578,6 +2578,25 @@ mod tests {
         assert_eq!(names(&v), ["x.txt", "x (1).txt", "img10", "img2", "file 10", "file 2", "b", "a10", "a2", "a1", "A", "100", "11", "10", "2", "1-10", "1-2", "1", "01"]);
     }
 
+    /// `StrCmpLogicalW` answers in a circle for these ("11" < "²" < "9" < "11"): the order depended on where the rows started, or the sort panicked.
+    #[test]
+    fn names_with_superscript_digits_have_one_order() {
+        let all: Vec<String> = (0..40).flat_map(|i| [format!("{i}.txt"), format!("{i} m².txt"), format!("²{i}.txt"), format!("{i}²{}.txt", 40 - i)]).collect();
+        let sorted = |by: usize| {
+            let mut v: Vec<Row> = (0..all.len()).map(|i| r(&all[(i * by + by) % all.len()], false, 0, 0)).collect();
+            sort_rows(&mut v, 0, true, false);
+            v.into_iter().map(|r| r.name).collect::<Vec<_>>()
+        };
+        let one = sorted(1);
+        assert_eq!(one.len(), 160);
+        for by in [3, 7, 11, 13, 17, 19, 23, 159] { assert_eq!(sorted(by), one); } // none shares a factor with 160: every name once
+        let mut v: Vec<Row> = ["zoo", "\u{e9}t\u{e9} 10", "eta", "\u{e9}t\u{e9} 2", ""].iter().map(|n| r(n, false, 0, 0)).collect();
+        sort_rows(&mut v, 0, true, false);
+        assert_eq!(names(&v), ["", "eta", "\u{e9}t\u{e9} 2", "\u{e9}t\u{e9} 10", "zoo"]);
+        let (a, b) = ("a".repeat(5000) + "2", "a".repeat(5000) + "10"); // longer than the first buffer
+        assert!(name_key(&a) < name_key(&b) && !name_key(&a).is_empty());
+    }
+
     #[test]
     fn date_groups_follow_the_calendar() {
         // a Wednesday: the week starts on Monday the 14th, the month on the 1st, last month on the 1st before it, the year on Jan 1st

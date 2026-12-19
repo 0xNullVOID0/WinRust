@@ -2,7 +2,7 @@
 //! and restores / deletes by moving or removing the $R files, so it works without Explorer. It looks like the file
 //! manager: a painted header (bin icon, title, summary, search box, pill buttons) over a list whose rows are drawn by hand.
 #![allow(unsafe_op_in_unsafe_fn)] // Win32 calls throughout, as in main.rs
-use super::{icon_of, menu, name_cmp, put, size_text, ui, w, warn, SORT_ASC, SORT_COL};
+use super::{icon_of, menu, name_key, put, size_text, sort_by, ui, w, warn, SORT_ASC, SORT_COL};
 use std::{cell::{Cell, RefCell}, fs, io, path::{Path, PathBuf}, ptr, sync::atomic::Ordering::Relaxed};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL}, Shell::*, WindowsAndMessaging::*}};
 use winrust_common::{style::mix, t, tf};
@@ -228,10 +228,12 @@ fn remove_all(p: &Path) -> io::Result<()> {
 fn sort(v: &mut [Item], col: usize, asc: bool) {
     let name = |i: &Item| i.orig.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let dir = |i: &Item| i.orig.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    v.sort_by(|a, b| {
-        let o = match col { 1 => name_cmp(&dir(a), &dir(b)), 2 => a.deleted.cmp(&b.deleted), 3 => a.size.cmp(&b.size), _ => name_cmp(&name(a), &name(b)) };
-        if asc { o } else { o.reverse() }
-    });
+    match col {
+        1 => sort_by(v, asc, |i| name_key(&dir(i))),
+        2 => sort_by(v, asc, |i| i.deleted),
+        3 => sort_by(v, asc, |i| i.size),
+        _ => sort_by(v, asc, |i| name_key(&name(i))),
+    }
 }
 
 /// The search: every word of `q` somewhere in the item's original path, case ignored.
