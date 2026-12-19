@@ -81,6 +81,7 @@ mod appmenu;
 mod launch;
 mod snap;
 mod snapview; // the drag-to-edge snap's rule and its preview while dragging
+mod winkeys; // Win+arrow keys without Explorer: the snap table and its geometry, pure (host-tested)
 use geometry::*;
 pub(crate) use options::*;
 use popups::*;
@@ -210,6 +211,8 @@ const LANG_READY: u32 = WM_APP + 21; // a lang worker has a new label
 const TILE_WINDOWS: u32 = WM_APP + 19; // posted by the keyboard hook: Ctrl+Alt+T
 const VOLKEY: u32 = WM_APP + 14; // posted by the keyboard hook: a volume key (wp 0 up, 1 down, 2 mute)
 const WIN_V: u32 = WM_APP + 18; // posted by the keyboard hook: Win+V with no explorer (our clipboard history, #171)
+const WIN_ARROW: u32 = WM_APP + 26; // posted by the keyboard hook: Win+arrow with no explorer (wp 0 left, 1 right, 2 up, 3 down; lp 1 = Shift)
+const WIN_MIN: u32 = WM_APP + 25; // posted by the keyboard hook with no explorer: wp 0 Win+M, 1 Win+Shift+M, 2 Win+Home
 const WIN_EMOJI: u32 = WM_APP + 23; // not 22: that is START_CHANGED // posted by the keyboard hook: Win+. / Win+; with no explorer (#581)
 const EXPLORER_GONE: u32 = WM_APP + 24; // posted by watch_explorer: the process of explorer's taskbar ended
 const HOST_TIMER: usize = 45; // tray host gone with explorer: is the new explorer the shell yet (host_back)
@@ -932,6 +935,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WIN_START => fly::toggle(fly::Kind::Start),
         ALT_TAB => alt_tab(wp == 1),
         WIN_NUM => win_num(wp),
+        WIN_ARROW => win_arrow(wp, lp == 1),
+        WIN_MIN => min_windows(wp),
         WIN_X => start_menu(tip_cx(&bar_layout(hwnd), 0)),
         WIN_V => {
             let (x, w) = bar_x_w();

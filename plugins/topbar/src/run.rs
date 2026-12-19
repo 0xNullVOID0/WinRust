@@ -377,6 +377,30 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
                 return 1;
             }
+            // Win+arrows (snap, maximize, minimize; with Shift Left/Right: to the next monitor), Win+M, Win+Shift+M and Win+Home
+            // are Explorer's; without it, ours. Ctrl+Win+Left/Right stay Windows' own (virtual desktops, also sent by switch_desktop).
+            if !EXPLORER_UP.load(Relaxed) && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) {
+                let shift = held(VK_SHIFT);
+                let action = match k.vkCode as u16 {
+                    VK_LEFT => Some((WIN_ARROW, 0)),
+                    VK_RIGHT => Some((WIN_ARROW, 1)),
+                    VK_UP if !shift => Some((WIN_ARROW, 2)),
+                    VK_DOWN if !shift => Some((WIN_ARROW, 3)),
+                    0x4D => Some((WIN_MIN, shift as usize)), // M
+                    VK_HOME if !shift => Some((WIN_MIN, 2)),
+                    _ => None,
+                };
+                if let Some((msg, wp)) = action {
+                    // once per press: a held key must not throw the window across every slot
+                    if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
+                        WIN_ALONE.store(false, Relaxed);
+                        keybd_event(0xE8, 0, 0, 0); // a key between Win down and up: no Start menu on release
+                        keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                        PostMessageW(BAR.load(Relaxed) as HWND, msg, wp, (shift && msg == WIN_ARROW) as isize);
+                    }
+                    return 1;
+                }
+            }
             // Win+X: our power-user menu (the one Start's right click opens); Explorer's needs its own taskbar, which is hidden
             if k.vkCode == b'X' as u32 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
                 if down0 {
