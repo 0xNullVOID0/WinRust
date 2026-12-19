@@ -162,6 +162,10 @@ pub(super) fn bar_h() -> i32 {
 }
 
 pub(super) fn lang_slot() -> i32 {
+    // topbar-no-lang.txt = 1: no label, and no slot for it either (paint() and the hit test then skip it).
+    if opt(Opt::NoLang) != 0 {
+        return 0;
+    }
     // A single CJK layout indicator needs less room than a three-letter tag.
     if !vert() && LANG_LABEL.with_borrow(|s| s.chars().count() == 1) { 28 } else { SYS_LANG }
 }
