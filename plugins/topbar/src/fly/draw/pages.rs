@@ -658,16 +658,44 @@ unsafe fn draw_drag_ghost(dc: HDC, d: PinDrag, pin_items: &[crate::start_pins::S
     draw_pin_tile(dc, ghost, &item, apps, card, f_small, f_txt, px);
 }
 
+/// What the question's red button does.
+fn power_verb(p: u8) -> &'static str {
+    match p {
+        0 => t!("Заблокировать", "Lock", ja: "ロック", pt: "Bloquear", zh: "锁屏", es: "Bloquear", de: "Sperren", fr: "Verrouiller", tr: "Kilitle", tw: "鎖定"),
+        1 => t!("Сон", "Sleep", ja: "スリープ", pt: "Suspender", zh: "睡眠", es: "Suspender", de: "Energie sparen", fr: "Veille", tr: "Uyku", tw: "睡眠"),
+        2 => t!("Перезагрузить", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启", es: "Reiniciar", de: "Neu starten", fr: "Redémarrer", tr: "Yeniden başlat", tw: "重新啟動"),
+        3 => t!("Выключить", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机", es: "Apagar", de: "Herunterfahren", fr: "Arrêter", tr: "Kapat", tw: "關機"),
+        _ => t!("Гибернация", "Hibernate", ja: "休止状態", pt: "Hibernar", zh: "休眠", es: "Hibernar", de: "Ruhezustand", fr: "Veille prolongée", tr: "Hazırda beklet", tw: "休眠"),
+    }
+}
+
 unsafe fn draw_start_footer(dc: HDC, w: i32, h: i32, f_glyph: HFONT, f_small: HFONT, over: Option<Act>) {
-    let pw = power_order();
-    let n = pw.len() as i32;
-    for (i, &p) in pw.iter().enumerate() {
-        let rc = r(w - 16 - n * 44 + 44 * i as i32, h - 52, w - 16 - n * 44 + 44 * (i as i32 + 1) - 4, h - 12);
-        let a = Act::Power(p);
-        let armed = CONFIRM.get() == p as i32;
-        glow(dc, rc.top * 4096 + rc.left + 1_000_000, armed || over == Some(a), rc, pal().bg, if armed { BAD } else { pal().hover }, sc(8));
-        SelectObject(dc, f_glyph);
-        text(dc, power_face(p).0, rc, pal().text, DT_CENTER);
+    let n = power_order().len() as i32;
+    for (rc, a) in power_rects(w, h) {
+        let key = rc.top * 4096 + rc.left + 1_000_000;
+        match a {
+            Act::Power(p) => {
+                glow(dc, key, over == Some(a), rc, pal().bg, pal().hover, sc(8));
+                SelectObject(dc, f_glyph);
+                text(dc, power_face(p).0, rc, pal().text, DT_CENTER);
+            }
+            // the question after a power button: the red button does it (red even at rest), the other leaves it
+            Act::PowerGo(p) => {
+                let rest = mix(pal().bg, BAD, 0.45);
+                fill(dc, rc, rest, sc(8));
+                glow(dc, key, over == Some(a), rc, rest, BAD, sc(8));
+                SelectObject(dc, f_small);
+                text(dc, power_verb(p), rc, pal().text, DT_CENTER);
+            }
+            Act::PowerNo => {
+                let rest = mix(pal().bg, pal().hover, 0.6);
+                fill(dc, rc, rest, sc(8));
+                glow(dc, key, over == Some(a), rc, rest, pal().hover, sc(8));
+                SelectObject(dc, f_small);
+                text(dc, t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消", es: "Cancelar", de: "Abbrechen", fr: "Annuler", tr: "İptal", tw: "取消"), rc, pal().text, DT_CENTER);
+            }
+            _ => {}
+        }
     }
     SelectObject(dc, f_small);
     let note = NOTE.with_borrow(|n| n.clone());
@@ -676,17 +704,18 @@ unsafe fn draw_start_footer(dc: HDC, w: i32, h: i32, f_glyph: HFONT, f_small: HF
             0 => t!("Блокировка", "Lock", ja: "ロック", pt: "Bloquear", zh: "锁屏", es: "Bloquear", de: "Sperren", fr: "Verrouiller", tr: "Kilitle", tw: "鎖定"),
             1 => t!("Сон", "Sleep", ja: "スリープ", pt: "Suspender", zh: "睡眠", es: "Suspender", de: "Energie sparen", fr: "Veille", tr: "Uyku", tw: "睡眠"),
             2 => t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启", es: "Reiniciar", de: "Neu starten", fr: "Redémarrer", tr: "Yeniden başlat", tw: "重新啟動"),
-            _ => t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机", es: "Apagar", de: "Herunterfahren", fr: "Arrêter", tr: "Kapat", tw: "關機"),
+            3 => t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机", es: "Apagar", de: "Herunterfahren", fr: "Arrêter", tr: "Kapat", tw: "關機"),
+            _ => t!("Гибернация", "Hibernate", ja: "休止状態", pt: "Hibernar", zh: "休眠", es: "Hibernar", de: "Ruhezustand", fr: "Mettre en veille prolongée", tr: "Hazırda beklet", tw: "休眠"),
         }.to_string()
     } else {
         match CONFIRM.get() {
-            2 => t!("Нажмите ещё раз для перезагрузки", "Click again to restart", ja: "もう一度クリックで再起動", pt: "Clique de novo para reiniciar", zh: "再次点击以重启", es: "Haz clic de nuevo para reiniciar", de: "Zum Neustart erneut klicken", fr: "Cliquez à nouveau pour redémarrer", tr: "Yeniden başlatmak için tekrar tıkla", tw: "再按一下以重新啟動").to_string(),
-            3 => t!("Нажмите ещё раз для выключения", "Click again to shut down", ja: "もう一度クリックでシャットダウン", pt: "Clique de novo para desligar", zh: "再次点击以关机", es: "Haz clic de nuevo para apagar", de: "Zum Herunterfahren erneut klicken", fr: "Cliquez à nouveau pour arrêter l’ordinateur", tr: "Kapatmak için tekrar tıkla", tw: "再按一下以關機").to_string(),
+            p @ 0..=4 => crate::power_question(p as u8).to_string(),
             _ if !note.is_empty() => note,
             _ => std::env::var("USERNAME").unwrap_or_default(),
         }
     };
-    text(dc, &hint, r(24, h - 52, w - 16 - 44 * n - 8, h - 12), pal().dim, DT_LEFT);
+    let (room, ink) = if asks_power() { (274, pal().text) } else { (16 + 44 * n + 8, pal().dim) }; // what the buttons take
+    text(dc, &hint, r(24, h - 52, w - room, h - 12), ink, DT_LEFT);
 }
 
 #[allow(clippy::too_many_arguments)]

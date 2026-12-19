@@ -71,6 +71,8 @@ enum Act {
     PinGroupTitle, // editable group title inside an open Pinned Group card
     PinGroupMember(usize), // member tile inside an open Pinned Group card
     Power(u8),  // 0 lock, 1 sleep, 2 restart, 3 shut down, 4 hibernate
+    PowerGo(u8), // the question that follows a power button: yes
+    PowerNo,     // ...and no
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
     Store,      // the mod store banner, always at the top of Start
@@ -189,7 +191,7 @@ thread_local! {
     static OVER: Cell<Option<Act>> = const { Cell::new(None) };
     static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider
     static MENU_X: Cell<i32> = const { Cell::new(0) };
-    static CONFIRM: Cell<i32> = const { Cell::new(-1) };
+    static CONFIRM: Cell<i32> = const { Cell::new(-1) }; // 0..4 (the power index) while Start asks "really?", else -1
     static FIN: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // where the open flyout rests
     static FIN_TOP: Cell<bool> = const { Cell::new(false) }; // fixed top rather than fixed bottom on resize
     static ICON_WAIT: Cell<bool> = const { Cell::new(false) }; // ICON_TIMER runs on the open panel
@@ -421,6 +423,26 @@ const MEDIA_H: i32 = 68; // the player card (and its gap) under the sliders
 const CTX_W: i32 = 196; // right-click menu width, logical px
 const CTX_ROW: i32 = 34;
 
+/// Start's foot shows the question that follows a power button instead of the buttons (the macOS style arms them instead).
+fn asks_power() -> bool {
+    CONFIRM.get() >= 0 && !crate::mac()
+}
+
+/// The buttons at the right end of Start's foot. Apart from `rects`, which locks the app list: the foot is drawn with that
+/// list already locked.
+fn power_rects(w: i32, h: i32) -> Vec<(RECT, Act)> {
+    if asks_power() {
+        // every power action asks first: the icons make room for the question's two buttons
+        return vec![
+            (r(w - 16 - 100, h - 52, w - 16, h - 12), Act::PowerNo),
+            (r(w - 16 - 100 - 8 - 130, h - 52, w - 16 - 100 - 8, h - 12), Act::PowerGo(CONFIRM.get() as u8)),
+        ];
+    }
+    let pw = power_order();
+    let n = pw.len() as i32;
+    pw.iter().enumerate().map(|(i, &p)| (r(w - 16 - n * 44 + 44 * i as i32, h - 52, w - 16 - n * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(p))).collect()
+}
+
 fn rects(k: Kind) -> Vec<(RECT, Act)> {
     let (w, h) = size(k);
     match k {
@@ -552,9 +574,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 let top = fav_y() + fav_h() + LINK_PAD;
                 v.extend(links().into_iter().enumerate().map(|(j, i)| (r(w - SIDE_W, top + LINK_H * j as i32, w - 12, top + LINK_H * (j as i32 + 1)), Act::Link(i as u8))));
             }
-            let pw = power_order();
-            let n = pw.len() as i32;
-            v.extend(pw.iter().enumerate().map(|(i, &p)| (r(w - 16 - n * 44 + 44 * i as i32, h - 52, w - 16 - n * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(p))));
+            v.extend(power_rects(w, h));
             v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); // inside the search field, at its right end
             if fav_on() {
                 let tw = (w - 32) / FAV_N as i32;
@@ -1346,9 +1366,19 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             start_group_rename(FH.get(), rect, x);
         }
         Act::PinItem(_) | Act::PinGroupMember(_) => {}
-        Act::Power(p) => {
-            if matches!(p, 2 | 3) && CONFIRM.get() != p as i32 {
-                CONFIRM.set(p as i32); // first click only arms it
+        // lock, sleep, hibernate, restart and shut down ask first (two buttons in place of the icons); nothing happens
+        // before the red one is pressed
+        Act::Power(p) if !crate::mac() => {
+            CONFIRM.set(p as i32);
+            OVER.set(None); // the question's buttons now sit where the icons were: no stale hover (and name hint) of the icon
+        }
+        Act::PowerNo => {
+            CONFIRM.set(-1);
+            OVER.set(None);
+        }
+        Act::Power(p) | Act::PowerGo(p) => {
+            if a == Act::Power(p) && matches!(p, 2 | 3) && CONFIRM.get() != p as i32 {
+                CONFIRM.set(p as i32); // the macOS style: the first click only arms it
                 return;
             }
             close();
@@ -2661,6 +2691,28 @@ mod tile_tests {
         assert_eq!(moved(o, 0, 2), [1, 2, 0, 3, 4, 5, 6, 7, 8]);
         assert_eq!(moved(o, 8, 0), [8, 0, 1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(moved(o, 4, 4), o);
+    }
+
+    #[test]
+    fn each_start_power_icon_offers_cancel_and_returns_to_the_row() {
+        use super::{Act, CONFIRM, power_order, rects, run_act};
+        if crate::mac() {
+            return; // that style arms the button instead of asking
+        }
+        CONFIRM.set(-1);
+        for &p in power_order() {
+            let at = |a| rects(Kind::Start).into_iter().find(|&(_, v)| v == a).unwrap().0;
+            let icon = at(Act::Power(p));
+            // Only dispatch the icon and Cancel. Never execute the action under test.
+            unsafe { run_act(Act::Power(p), icon, icon.left) };
+            assert_eq!(CONFIRM.get(), p as i32);
+            assert!(!rects(Kind::Start).iter().any(|(_, a)| matches!(a, Act::Power(_))));
+            let cancel = at(Act::PowerNo);
+            assert!(at(Act::PowerGo(p)).right < cancel.left);
+            unsafe { run_act(Act::PowerNo, cancel, cancel.left) };
+            assert_eq!(CONFIRM.get(), -1);
+            assert_eq!(rects(Kind::Start).iter().filter(|(_, a)| matches!(a, Act::Power(_))).count(), power_order().len());
+        }
     }
 
     #[test]
