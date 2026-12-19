@@ -17,6 +17,13 @@ pub fn series_color(i: usize, dark: bool) -> Rgb {
     if dark { c } else { c.lerp(Rgb(0, 0, 0), 0.18) }
 }
 
+/// Ширина правой подписи в шапке «Производительности»: имя устройства берёт столько, сколько просит, но не отнимает у
+/// заголовка его собственную ширину. Раньше здесь стояли фиксированные 420 px, и длинные названия процессоров обрезались
+/// многоточием («… @ 2.40…»), хотя бо́льшая часть шапки пустовала.
+fn device_width(total: i32, title_w: i32, device_w: i32, gap: i32) -> i32 {
+    device_w.min((total - title_w - gap).max(0))
+}
+
 /// График: сетка, заливка под линией и сама линия; самое новое значение — справа.
 pub fn draw_graph(g: &G, r: R, series: &[(&VecDeque<f32>, Rgb)], ymax: f32, grid: bool) {
     let th = g.th;
@@ -333,8 +340,13 @@ impl App {
 
         let m = lay.perf_main;
         let it = &items[sel_idx];
-        g.text(R::new(m.l, m.t, m.r - g.px(420.0), m.t + g.px(48.0)), &it.big_title, Font::Huge, th.text);
-        g.text_right(R::new(m.r - g.px(420.0), m.t + g.px(10.0), m.r, m.t + g.px(40.0)), &it.device, Font::Big, th.text);
+        let gap = g.px(16.0);
+        let name_w = device_width(m.w(), g.text_w(&it.big_title, Font::Huge), g.text_w(&it.device, Font::Big), gap);
+        let split = m.r - name_w;
+        // text_w (GetTextExtentPoint32W) меряет на несколько px шире, чем нужно DrawTextW, так что запас не нужен
+        let title_r = if name_w > 0 { split - gap } else { m.r }; // нет подписи — нет и зазора
+        g.text(R::new(m.l, m.t, title_r, m.t + g.px(48.0)), &it.big_title, Font::Huge, th.text);
+        g.text_right(R::new(split, m.t + g.px(10.0), m.r, m.t + g.px(40.0)), &it.device, Font::Big, th.text);
 
         let frac = match it.layout {
             GLayout::Single => 0.50,
@@ -853,6 +865,21 @@ pub fn ru_date(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_device_name_gets_the_header_room_it_needs() {
+        // «11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz» — 452 px шрифтом Big, заголовок «CPU» — 63 px шрифтом Huge
+        let (cpu, name, gap) = (63, 452, 16);
+        assert_eq!(device_width(1400, cpu, name, gap), 452); // широкое окно: помещается целиком, а не 420 px
+        assert_eq!(device_width(531, cpu, name, gap), 452); // ровно впритык
+        assert_eq!(device_width(500, cpu, name, gap), 421); // тесно: обрезаем имя, но заголовок не трогаем
+        assert_eq!(device_width(200, cpu, name, gap), 121);
+        // совсем узкое окно: заголовок важнее, подпись исчезает, а не выталкивает его за край
+        assert_eq!(device_width(70, cpu, name, gap), 0);
+        assert_eq!(device_width(10, cpu, name, gap), 0);
+        // короткая подпись никогда не растягивается
+        assert_eq!(device_width(1400, 140, 90, gap), 90);
+    }
 
     #[test]
     fn rates_switch_units_like_windows() {
