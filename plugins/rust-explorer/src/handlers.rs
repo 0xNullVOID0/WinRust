@@ -92,6 +92,7 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
             let mut dirs: Vec<PathBuf> = [&FOLDERID_Desktop, &FOLDERID_Downloads, &FOLDERID_Documents, &FOLDERID_Pictures, &FOLDERID_Music, &FOLDERID_Videos].iter().filter_map(|id| sh::known_dir(id)).collect();
             dirs.extend(pins::load(&[]));
             shellwin::register_resident(&dirs);
+            classic::start(h);
         } else {
             shellwin::navigated(&cur_dir());
             shellwin::register(h as isize);
