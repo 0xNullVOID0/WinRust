@@ -62,6 +62,7 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
             if w == GetForegroundWindow() {
                 tray_foreground_changed(w, pid);
                 update_remote_fg(w);
+                touchpad::foreground(w); // Explorer's own switcher during a three-finger swipe that opened ours
             }
             if pid == windows_sys::Win32::System::Threading::GetCurrentProcessId() { return; }
             dnd::note_window(w, true);

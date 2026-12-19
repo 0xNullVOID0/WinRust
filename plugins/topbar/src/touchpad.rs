@@ -1,5 +1,6 @@
-//! The precision touchpad's contacts, read through Raw Input, for the three-finger swipes Explorer no longer carries out while
-//! the bar replaces its taskbar (gesture.rs holds the rule). Windows keeps doing its own gestures: the bar only listens.
+//! The precision touchpad's contacts, read through Raw Input, for the three-finger swipes Explorer no longer carries out (or
+//! carries out with its own switcher) while the bar replaces its taskbar (gesture.rs holds the rule). The bar only listens:
+//! Windows gets every report as before, and the one thing taken from it is its task switcher during a swipe that is ours.
 
 use super::*;
 use gesture::{Act, Allow, Tracker};
@@ -28,6 +29,8 @@ thread_local! {
     // the frame being put together: a hybrid-mode pad sends one finger per report, the first one carrying the count
     static FRAME: RefCell<(usize, usize, Vec<(f32, f32)>)> = const { RefCell::new((0, 0, Vec::new())) }; // (expected, seen, touching)
     static TRACK: Cell<Tracker> = Cell::new(Tracker::default());
+    // our switcher is open for a swipe: Explorer's own (it still sees the swipe) is sent away while it lasts
+    static SWIPING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Asks for the touchpad's reports also while another window has the focus (RIDEV_INPUTSINK). Windows still gets them.
@@ -164,10 +167,46 @@ unsafe fn shell_surface_in_front() -> bool {
     String::from_utf16_lossy(&cls[..n.max(0) as usize]) == "Windows.UI.Core.CoreWindow"
 }
 
+/// Explorer's task switcher (Alt+Tab's, which the swipe opens as well) is the window in front.
+unsafe fn explorer_switcher(w: HWND) -> bool {
+    let mut cls = [0u16; 32];
+    let n = GetClassNameW(w, cls.as_mut_ptr(), cls.len() as i32);
+    String::from_utf16_lossy(&cls[..n.max(0) as usize]) == "MultitaskingViewFrame"
+}
+
+/// Closes Explorer's switcher with Esc, the key it closes on without switching; ours stays and switches on lift.
+unsafe fn dismiss_explorer_switcher() {
+    if explorer_switcher(GetForegroundWindow()) {
+        keys(&[VK_ESCAPE]);
+    }
+}
+
+/// EVENT_SYSTEM_FOREGROUND: Explorer's switcher can come to the front after ours opened (its own threshold is its own).
+pub(crate) unsafe fn foreground(w: HWND) {
+    if SWIPING.get() && explorer_switcher(w) {
+        dismiss_explorer_switcher();
+    }
+}
+
 unsafe fn act(a: Option<Act>) {
+    let bar = BAR.load(Relaxed) as HWND;
     match a {
         Some(Act::ShowDesktop) if !shell_surface_in_front() => {
             std::thread::spawn(i18n::desktop::toggle);
+        }
+        // the same messages the keyboard hook posts for Alt+Tab, its arrows and the Alt release
+        Some(Act::Switch { back }) if !SWITCHING.load(Relaxed) => {
+            SWIPING.set(true);
+            SWITCHING.store(true, Relaxed);
+            PostMessageW(bar, ALT_TAB, back as usize, 0);
+            dismiss_explorer_switcher();
+        }
+        Some(Act::Step { back }) if SWIPING.get() => {
+            PostMessageW(bar, ALT_TAB, back as usize, 0);
+        }
+        Some(a @ (Act::Commit | Act::Cancel)) if SWIPING.replace(false) => {
+            SWITCHING.store(false, Relaxed);
+            PostMessageW(bar, ALT_UP, (a == Act::Cancel) as usize, 0);
         }
         _ => {}
     }
