@@ -25,6 +25,9 @@ pub(super) fn click(x: i32, y: i32, cw: i32) -> Option<Act> {
         if x >= b.left && x < b.right && y >= b.top && y < b.bottom {
             return Some(Act::Home);
         }
+        if a.page == SECURITY_PAGE && security::is_home() {
+            return security::card_at(cw, a.dpi, a.scroll, x, y).map(Act::SecCard);
+        }
         let rows = &a.pages.get(a.page)?.rows;
         match rows.get(row_at_scrolled(a, y)?)? {
             Row::Cycle(_, _, op) if listed(*op) => Some(Act::Pick(*op, row_at_scrolled(a, y)?)),
@@ -104,6 +107,7 @@ pub(super) unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
             }
         }
         Op::LiveScreen | Op::LiveVolume | Op::LiveSpeed | Op::LiveFit | Op::LivePause => live::change(op),
+        Op::FwDomain | Op::FwPrivate | Op::FwPublic | Op::SmartScreen | Op::Pua | Op::EdgeSmartScreen | Op::EdgePua | Op::Cfa | Op::MemoryIntegrity => security::toggle(op),
         Op::HotName => unsafe { open_prompt(_hwnd, Prompt::HotName) },
         Op::HotPass => unsafe { open_prompt(_hwnd, Prompt::HotPass) },
         Op::Proxy => unsafe { open_prompt(_hwnd, Prompt::Proxy(false)) },
@@ -143,6 +147,9 @@ pub(super) unsafe fn refresh_page(hwnd: HWND) {
             }
             if let Some(rows) = rows {
                 if let Some(p) = a.pages.get_mut(page) {
+                    if page == SECURITY_PAGE {
+                        p.title = security::page_title();
+                    }
                     p.rows = rows;
                 }
                 a.hover = a.hover.filter(|&i| a.pages.get(a.page).is_some_and(|p| i < p.rows.len()));
@@ -170,6 +177,7 @@ pub(super) unsafe fn goto(hwnd: HWND, i: usize) {
                 a.apps = None; // read the programs again
             }
             if i == SECURITY_PAGE {
+                security::close_view();
                 security::forget();
             }
         });
@@ -222,9 +230,16 @@ pub(super) fn tile_under(cw: i32, x: i32, y: i32) -> Option<usize> {
     APP.with_borrow(|a| if a.home { home::tile_at(a.pages.len(), cw, a.dpi, a.scroll, x, y) } else { None })
 }
 
-/// The page shrinks back into its tile.
+/// The page shrinks back into its tile (or returns from a Security sub-page to the card grid).
 pub(super) unsafe fn go_home(hwnd: HWND) {
     unsafe {
+        if APP.with_borrow(|a| !a.home && a.page == SECURITY_PAGE) && !security::is_home() {
+            security::close_view();
+            APP.with_borrow_mut(|a| { (a.scroll, a.hover, a.armed) = (0, None, None); });
+            refresh_page(hwnd);
+            InvalidateRect(hwnd, null(), 0);
+            return;
+        }
         close_prompt(hwnd);
         let search = GetDlgItem(hwnd, APP_SEARCH);
         if !search.is_null() {
@@ -253,7 +268,10 @@ pub(super) fn once_more(label: &str) -> bool {
 /// What a click on an `Item` row does.
 pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
     unsafe {
-        let say = |m: String| APP.with_borrow_mut(|a| a.msg = Some(m));
+        let say = |m: String| {
+            APP.with_borrow_mut(|a| a.msg = Some(m));
+            SetTimer(hwnd, MSG_TIMER, MSG_MS, None);
+        };
         match cmd {
             // destructive ones need a second click on the same row
             Cmd::Uninstall(c, _) => {
@@ -264,6 +282,11 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
             Cmd::Restore(path) => {
                 if once_more(label) {
                     security::restore(path);
+                }
+            }
+            Cmd::RemoveExclusion(path) => {
+                if once_more(label) {
+                    security::remove_exclusion(path);
                 }
             }
             // never removes: a second click used to unpair the headset someone was trying to connect (#768)
@@ -324,9 +347,12 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                             security::defender(["-Scan", "-ScanType", "3", "-File"].iter().map(|a| a.to_string()).chain([folder]).collect());
                         }
                     }
-                    Cmd::Protection => {
-                        use windows_sys::Win32::UI::Shell::ShellExecuteW;
-                        ShellExecuteW(hwnd, wide("open").as_ptr(), wide("windowsdefender://threatsettings").as_ptr(), null(), null(), SW_SHOWNORMAL);
+                    Cmd::DefenderUri(uri) => security::open_uri(hwnd, uri),
+                    Cmd::SecToggle(kind) => security::toggle_defender(hwnd, kind),
+                    Cmd::AddExclusion => {
+                        if let Some(folder) = sys::pick_folder(hwnd) {
+                            security::add_exclusion(folder);
+                        }
                     }
                     Cmd::DefaultApps => {
                         use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -365,7 +391,7 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         ping();
                     }
                     Cmd::PickUpdate(id) => wu::pick(&id),
-                    Cmd::Uninstall(..) | Cmd::BtDevice(_) | Cmd::Restore(_) => {}
+                    Cmd::Uninstall(..) | Cmd::BtDevice(_) | Cmd::Restore(_) | Cmd::RemoveExclusion(_) => {}
                 }
             }
         }
@@ -381,6 +407,8 @@ pub(super) unsafe fn clamp_scroll(hwnd: HWND, by: i32) {
         APP.with_borrow_mut(|a| {
             let max = if a.home {
                 home::home_max_scroll(a.pages.len(), rc.right, rc.bottom, a.dpi.max(1))
+            } else if a.page == SECURITY_PAGE && security::is_home() {
+                security::home_max_scroll(rc.right, rc.bottom, a.dpi.max(1))
             } else {
                 max_scroll(a.pages.get(a.page).map_or(0, |p| p.rows.len()), rc.bottom * 96 / a.dpi.max(1))
             };

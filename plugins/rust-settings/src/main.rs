@@ -136,6 +136,15 @@ enum Op {
     LiveSpeed,
     LiveFit,
     LivePause,
+    FwDomain,
+    FwPrivate,
+    FwPublic,
+    SmartScreen,
+    Pua,
+    EdgeSmartScreen,
+    EdgePua,
+    Cfa,
+    MemoryIntegrity,
 }
 
 /// The languages the drop-down offers, in the order it shows them.
@@ -169,11 +178,18 @@ enum Cmd {
     DefaultApps,
     /// Defender's command line tool with these arguments.
     Defender(&'static [&'static str]),
-    Protection,
+    /// Opens a Windows Security (`windowsdefender://`) page directly.
+    DefenderUri(&'static str),
     /// Asks for a folder and scans it.
     ScanFolder,
     /// Takes this file out of quarantine.
     Restore(String),
+    /// Toggles a Defender setting (or opens Windows Security when Tamper Protection locks it).
+    SecToggle(&'static str),
+    /// Asks for a folder and adds it as a Defender exclusion.
+    AddExclusion,
+    /// Removes a Defender path exclusion after a second click.
+    RemoveExclusion(String),
 }
 
 const CONFIRM_SECS: u32 = 15;
@@ -329,7 +345,11 @@ enum Act {
     Swatch(i32),
     Wifi(wifi::Net),
     Adapter(String),
+    SecCard(usize),
 }
+
+const MSG_TIMER: usize = 5;
+const MSG_MS: u32 = 2500;
 
 const WM_NOTE: u32 = 0x8000 + 3; // WM_APP + 3: lParam is a Box<String> for the bottom bar
 const WM_REFRESH: u32 = 0x8000 + 4; // WM_APP + 4: a thread finished, read the page again
@@ -415,14 +435,24 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             WM_NOTE => {
                 let m = *Box::from_raw(lp as *mut String);
                 APP.with_borrow_mut(|a| a.msg = Some(m));
+                SetTimer(hwnd, MSG_TIMER, MSG_MS, None);
                 refresh_page(hwnd);
                 0
             }
             WM_REFRESH => {
                 if let Some(m) = bt::take_note() {
                     APP.with_borrow_mut(|a| a.msg = Some(m));
+                    SetTimer(hwnd, MSG_TIMER, MSG_MS, None);
                 }
                 refresh_page(hwnd);
+                0
+            }
+            WM_TIMER if wp == MSG_TIMER => {
+                KillTimer(hwnd, MSG_TIMER);
+                let cleared = APP.with_borrow_mut(|a| a.prompt.is_none() && a.connecting.is_none() && a.msg.take().is_some());
+                if cleared {
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 0
             }
             WM_TIMER if wp == 3 => {
@@ -540,11 +570,15 @@ fn start_page(arg: Option<&str>) -> Option<usize> {
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("--nightlight") {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--sec") {
+        std::process::exit(security::run_cli(&args[2..])); // elevated helper for system security writes
+    }
+    if args.get(1).map(String::as_str) == Some("--nightlight") {
         return ext::night_helper(); // the colour filter's background process, see ext.rs
     }
     // the bar's quick settings tile switches the same filter as the Display page
-    if let [_, cmd, k] = &std::env::args().collect::<Vec<_>>()[..] && cmd == "--nightset" {
+    if let [_, cmd, k] = &args[..] && cmd == "--nightset" {
         return ext::set_night(k.parse().unwrap_or(0));
     }
     audio::init();

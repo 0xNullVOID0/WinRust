@@ -298,16 +298,21 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             };
             let rows_top = p(ROWS_TOP - 8);
             // scroll position of this frame (device px), and how far it moved if nothing but the scroll is changing
-            let target = a.pages.get(a.page).map_or(0, |pg| if a.home { a.scroll } else { a.scroll.min(max_scroll(pg.rows.len(), ch * 96 / a.dpi.max(1))) });
+            let sec_home = !a.home && a.page == SECURITY_PAGE && security::is_home();
+            let target = if sec_home {
+                a.scroll.min(security::home_max_scroll(cw, ch, a.dpi.max(1)))
+            } else {
+                a.pages.get(a.page).map_or(0, |pg| if a.home { a.scroll } else { a.scroll.min(max_scroll(pg.rows.len(), ch * 96 / a.dpi.max(1))) })
+            };
             let scroll = home::FX.with_borrow_mut(|f| f.scroll(p(target)));
             let plain = !matches!(winrust_common::style::style(), Style::Road | Style::Ruby | Style::Win98); // no backdrop to smear
             let shift = SCROLLED.get().filter(|&(page, _)| {
-                kept && plain && !a.home && page == a.page && a.pick.is_none() && a.msg.is_none() && a.prompt.is_none() && a.pending == 0 && a.drag.is_none() && a.arr.is_none() && home::FX.with_borrow(|f| f.settled())
+                kept && plain && !a.home && !sec_home && page == a.page && a.pick.is_none() && a.msg.is_none() && a.prompt.is_none() && a.pending == 0 && a.drag.is_none() && a.arr.is_none() && home::FX.with_borrow(|f| f.settled())
             });
             let shift = shift.map(|(_, was)| scroll - was).filter(|&d| d != 0 && d.abs() < ch - rows_top);
             // no highlight while rows move: half a highlight would travel with the blitted picture
             let hover = a.hover.filter(|_| !a.home && scroll == p(target));
-            SCROLLED.set((!a.home && hover.is_none()).then_some((a.page, scroll)));
+            SCROLLED.set((!a.home && !sec_home && hover.is_none()).then_some((a.page, scroll)));
             fast = shift.is_some();
             // the band of the window that has to be drawn
             let band = match shift {
@@ -323,6 +328,8 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             }
             if a.home {
                 paint_home(mem, a, &t, cw);
+            } else if sec_home {
+                security::paint_home(mem, a, &t, cw, ch);
             } else if let Some(pg) = a.pages.get(a.page) {
             let (cl, cr) = col(cw, a.dpi);
             if shift.is_none() {
@@ -674,7 +681,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
 }
 
 /// Centre and size of the icon beside a page's title (device px).
-fn title_icon(cw: i32, dpi: i32) -> (f32, f32, f32) {
+pub(super) fn title_icon(cw: i32, dpi: i32) -> (f32, f32, f32) {
     let p = |v: i32| v * dpi / 96;
     let b = home::back_rect(cw, dpi);
     ((b.right + p(34)) as f32, (b.top + b.bottom) as f32 / 2.0, p(38) as f32)

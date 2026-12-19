@@ -25,6 +25,17 @@ pub fn set_hkcu_dword(key: &str, name: &str, v: u32) -> bool {
     unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, wide(key).as_ptr(), wide(name).as_ptr(), REG_DWORD, &v as *const u32 as _, 4) == ERROR_SUCCESS }
 }
 
+/// Writes a REG_DWORD under HKLM (requires administrator privileges).
+pub fn set_hklm_dword(key: &str, name: &str, v: u32) -> bool {
+    unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, wide(key).as_ptr(), wide(name).as_ptr(), REG_DWORD, &v as *const u32 as _, 4) == ERROR_SUCCESS }
+}
+
+/// Writes a REG_SZ under HKLM (requires administrator privileges).
+pub fn set_hklm_string(key: &str, name: &str, v: &str) -> bool {
+    let w = wide(v);
+    unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, wide(key).as_ptr(), wide(name).as_ptr(), REG_SZ, w.as_ptr() as _, (w.len() * 2) as u32) == ERROR_SUCCESS }
+}
+
 /// Tells running programs the theme changed. In a thread: a hung window can hold the broadcast for seconds.
 pub fn announce_theme() {
     std::thread::spawn(|| {

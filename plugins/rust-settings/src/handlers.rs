@@ -49,6 +49,8 @@ pub(super) unsafe fn on_mousemove(hwnd: HWND, lp: LPARAM) -> LRESULT {
         let (changed, on_back) = APP.with_borrow_mut(|a| {
             let now = if a.home {
                 tile
+            } else if a.page == SECURITY_PAGE && security::is_home() {
+                security::card_at(rc.right, a.dpi, a.scroll, x, y)
             } else {
                 a.pages.get(a.page).and_then(|pg| row_at_scrolled(a, y).filter(|&i| !matches!(pg.rows[i], Row::Info(..) | Row::Header(_) | Row::Arrange(_) | Row::Styles(_) | Row::Swatches(_) | Row::Preview(_))))
             };
@@ -90,8 +92,8 @@ pub(super) unsafe fn on_lbuttondown(hwnd: HWND, lp: LPARAM) -> LRESULT {
         }
         // a finished Wi-Fi message goes with the next click; a prompt or a running connection keeps its own
         APP.with_borrow_mut(|a| {
-            if a.prompt.is_none() && a.connecting.is_none() {
-                a.msg = None;
+            if a.prompt.is_none() && a.connecting.is_none() && a.msg.take().is_some() {
+                KillTimer(hwnd, MSG_TIMER);
             }
         });
         if let Some(i) = tile_under(rc.right, x, y) {
@@ -160,6 +162,12 @@ pub(super) unsafe fn on_lbuttondown(hwnd: HWND, lp: LPARAM) -> LRESULT {
                 EXPANDED.with_borrow_mut(|e| *e = if e.as_deref() == Some(name.as_str()) { None } else { Some(name) });
                 refresh_page(hwnd);
             }
+            Some(Act::SecCard(idx)) => {
+                if security::click_card(hwnd, idx) {
+                    APP.with_borrow_mut(|a| { (a.scroll, a.hover, a.armed) = (0, None, None); });
+                    refresh_page(hwnd);
+                }
+            }
             None => {}
         }
         InvalidateRect(hwnd, null(), 0);
@@ -226,13 +234,25 @@ pub(super) unsafe fn on_keydown(hwnd: HWND, wp: WPARAM) -> LRESULT {
                 }
                 InvalidateRect(hwnd, null(), 0);
             }
-            VK_BACK if APP.with_borrow(|a| !a.home && a.prompt.is_none()) => go_home(hwnd),
+            VK_BACK if APP.with_borrow(|a| !a.home && a.prompt.is_none()) => {
+                if APP.with_borrow(|a| a.page == SECURITY_PAGE) && !security::is_home() {
+                    security::close_view();
+                    APP.with_borrow_mut(|a| { (a.scroll, a.hover, a.armed) = (0, None, None); });
+                    refresh_page(hwnd);
+                } else {
+                    go_home(hwnd);
+                }
+            }
             VK_ESCAPE => {
                 if APP.with_borrow(|a| a.pending > 0) {
                     finish_confirm(hwnd, false);
                 } else if APP.with_borrow(|a| a.prompt.is_some()) {
                     close_prompt(hwnd);
                     InvalidateRect(hwnd, null(), 0);
+                } else if APP.with_borrow(|a| !a.home && a.page == SECURITY_PAGE) && !security::is_home() {
+                    security::close_view();
+                    APP.with_borrow_mut(|a| { (a.scroll, a.hover, a.armed) = (0, None, None); });
+                    refresh_page(hwnd);
                 } else if APP.with_borrow(|a| !a.home) {
                     go_home(hwnd);
                 } else {
