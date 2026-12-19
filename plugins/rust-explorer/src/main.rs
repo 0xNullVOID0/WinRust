@@ -185,6 +185,7 @@ const MENU_PROPERTIES: u32 = 0x9016;
 const MENU_MORE: u32 = 0x9017;
 const MENU_WALLPAPER: u32 = 0x9018;
 const MENU_LOCATION: u32 = 0x9019;
+const MENU_OPEN_TAB: u32 = 0x901A;
 
 
 #[cfg(test)]
