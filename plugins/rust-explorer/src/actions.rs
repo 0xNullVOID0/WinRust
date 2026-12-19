@@ -37,7 +37,7 @@ pub(super) fn new_entry(dir: &PathBuf, base: &str, folder: bool) -> Option<Strin
     let path = (1..).map(|n| dir.join(if n == 1 { base.to_string() } else { format!("{stem} ({n}){ext}") })).find(|p| !p.exists());
     let p = path?;
     if folder { fs::create_dir(&p) } else { fs::File::create(&p).map(drop) }.ok()?;
-    record_created(&p);
+    record_created(&p, folder);
     p.file_name().map(|n| n.to_string_lossy().into_owned())
 }
 

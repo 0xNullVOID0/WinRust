@@ -269,7 +269,7 @@ pub fn copy(h: isize, from: Vec<PathBuf>, to: PathBuf, then_delete: bool) -> boo
     let what = if then_delete { t!("Перемещение", "Moving", ja: "移動中", pt: "Movendo", zh: "正在移动", es: "Moviendo", de: "Verschieben", fr: "Déplacement", tr: "Taşınıyor", tw: "正在移動") } else { t!("Копирование", "Copying", ja: "コピー中", pt: "Copiando", zh: "正在复制", es: "Copiando", de: "Kopieren", fr: "Copie", tr: "Kopyalanıyor", tw: "正在複製") }.to_string();
     spawn(h, what, move |p| {
         let pairs = copy_now(&from, &to, then_delete, p).map_err(|(message, invalidate_undo)| JobError { message, invalidate_undo })?;
-        Ok(JobProduct::Undo(if then_delete { UndoAction::Move(pairs) } else { UndoAction::Copy(pairs.into_iter().map(|(_, dst)| dst).collect()) }))
+        Ok(JobProduct::Undo(if then_delete { UndoAction::Move(pairs) } else { UndoAction::Copy(pairs) }))
     })
 }
 

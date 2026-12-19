@@ -1,4 +1,4 @@
-//! rust-explorer: Ctrl+Z — the stack of file operations made through this window that can be undone
+//! rust-explorer: Ctrl+Z / Ctrl+Y — undo and redo file operations made through this window
 //! (rename, new folder / file, delete to the Recycle Bin, and paste when the destination is known).
 //! (split out of main.rs; shares its items through `super::*`).
 
@@ -9,17 +9,19 @@ const MAX: usize = 64;
 
 #[derive(Clone)]
 pub(super) enum UndoAction {
-    Rename { from: PathBuf, to: PathBuf }, // undo: to -> from
-    Recycle(Vec<recycle::Item>), // undo: put the $R files back where they came from
-    Created(PathBuf), // undo: remove a folder / empty file just made
-    Move(Vec<(PathBuf, PathBuf)>), // (original, now): undo moves each back
-    Copy(Vec<PathBuf>), // top-level items made by paste: undo deletes them
+    Rename { from: PathBuf, to: PathBuf }, // undo: to -> from; redo: from -> to
+    Recycle(Vec<recycle::Item>), // undo: put the $R files back; redo: delete the originals again
+    Created { path: PathBuf, dir: bool }, // undo: remove; redo: create the same kind again
+    Move(Vec<(PathBuf, PathBuf)>), // (original, now): undo moves back; redo moves forward
+    Copy(Vec<(PathBuf, PathBuf)>), // (source, destination): undo deletes destinations; redo copies again
 }
 
 struct UndoStack<T> {
     items: Vec<T>,
+    redo: Vec<T>,
     blocked: bool,
-    generation: u64,
+    generation: u64, // bumped when an unsupported operation clears the undo history
+    redo_generation: u64, // bumped whenever a new operation/unsupported op invalidates redo
 }
 
 enum Take<T> {
@@ -30,20 +32,32 @@ enum Take<T> {
 
 impl<T> UndoStack<T> {
     const fn new() -> Self {
-        Self { items: Vec::new(), blocked: false, generation: 0 }
+        Self { items: Vec::new(), redo: Vec::new(), blocked: false, generation: 0, redo_generation: 0 }
     }
 
     fn record(&mut self, action: T) {
         self.items.push(action);
-        if self.items.len() > MAX {
-            self.items.remove(0);
-        }
+        if self.items.len() > MAX { self.items.remove(0); }
+        self.redo.clear();
+        self.redo_generation = self.redo_generation.wrapping_add(1);
     }
 
     fn record_unsupported(&mut self) {
         self.items.clear();
+        self.redo.clear();
         self.blocked = true;
         self.generation = self.generation.wrapping_add(1);
+        self.redo_generation = self.redo_generation.wrapping_add(1);
+    }
+
+    fn push_undo(&mut self, action: T) {
+        self.items.push(action);
+        if self.items.len() > MAX { self.items.remove(0); }
+    }
+
+    fn push_redo(&mut self, action: T) {
+        self.redo.push(action);
+        if self.redo.len() > MAX { self.redo.remove(0); }
     }
 
     fn take(&mut self) -> Take<T> {
@@ -53,6 +67,8 @@ impl<T> UndoStack<T> {
         if self.blocked {
             self.blocked = false;
             self.items.clear();
+            self.redo.clear();
+            self.redo_generation = self.redo_generation.wrapping_add(1);
             return Take::Unsupported;
         }
         Take::Empty
@@ -60,33 +76,68 @@ impl<T> UndoStack<T> {
 
     fn restore(&mut self, index: usize, generation: u64, action: T) {
         // An unsupported operation finished while this one was executing: it cleared everything, including us.
-        if generation != self.generation {
-            return;
-        }
+        if generation != self.generation { return; }
         self.items.insert(index.min(self.items.len()), action);
-        while self.items.len() > MAX {
-            self.items.remove(0);
-        }
+        while self.items.len() > MAX { self.items.remove(0); }
     }
+
+    fn take_redo(&mut self) -> Take<T> {
+        if let Some(action) = self.redo.pop() {
+            return Take::Action { index: self.redo.len(), generation: self.redo_generation, action };
+        }
+        Take::Empty
+    }
+
+    fn restore_redo(&mut self, index: usize, generation: u64, action: T) {
+        // A new operation (or an unsupported one) happened while this redo was executing: its redo history is gone.
+        if generation != self.redo_generation { return; }
+        self.redo.insert(index.min(self.redo.len()), action);
+        while self.redo.len() > MAX { self.redo.remove(0); }
+    }
+}
+
+enum HistoryEvent {
+    Action(UndoAction),
+    Unsupported,
 }
 
 thread_local! {
     static STACK: RefCell<UndoStack<UndoAction>> = const { RefCell::new(UndoStack::new()) };
-    static UNDOING: Cell<bool> = const { Cell::new(false) };
+    static OPERATING: Cell<bool> = const { Cell::new(false) }; // undo or redo is pumping Shell messages
+    static PENDING: RefCell<Vec<HistoryEvent>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Apply history changes produced while an undo/redo was pumping messages (a background job can finish then).
+fn drain_pending() {
+    let events = PENDING.with_borrow_mut(std::mem::take);
+    for event in events {
+        match event {
+            HistoryEvent::Action(action) => STACK.with_borrow_mut(|s| s.record(action)),
+            HistoryEvent::Unsupported => STACK.with_borrow_mut(|s| s.record_unsupported()),
+        }
+    }
 }
 
 pub(super) fn record(action: UndoAction) {
-    STACK.with_borrow_mut(|s| s.record(action));
+    if OPERATING.get() {
+        PENDING.with_borrow_mut(|p| p.push(HistoryEvent::Action(action)));
+    } else {
+        STACK.with_borrow_mut(|s| s.record(action));
+    }
 }
 
-/// An operation we cannot reverse: clear the older history immediately and remember that the next Ctrl+Z
-/// should explain why nothing older can be undone.
+/// An operation we cannot reverse: clear the older history and redo immediately, and remember that the next
+/// Ctrl+Z should explain why nothing older can be undone.
 pub(super) fn record_unsupported() {
-    STACK.with_borrow_mut(|s| s.record_unsupported());
+    if OPERATING.get() {
+        PENDING.with_borrow_mut(|p| p.push(HistoryEvent::Unsupported));
+    } else {
+        STACK.with_borrow_mut(|s| s.record_unsupported());
+    }
 }
 
-pub(super) fn record_created(path: &Path) {
-    record(UndoAction::Created(path.to_path_buf()));
+pub(super) fn record_created(path: &Path, dir: bool) {
+    record(UndoAction::Created { path: path.to_path_buf(), dir });
 }
 
 fn rename_action(from: &Path, new: &str) -> Option<UndoAction> {
@@ -114,7 +165,7 @@ pub(super) fn shell_paste(h: HWND, cut: bool, paths: &[PathBuf], dir: &Path) -> 
         sh::Outcome::Done => {
             if plan.len() == paths.len() && plan.iter().all(|(src, dst)| !pins::same_path(src, dst) && fs::symlink_metadata(dst).is_ok()) {
                 if cut { record(UndoAction::Move(plan)); }
-                else { record(UndoAction::Copy(plan.into_iter().map(|(_, dst)| dst).collect())); }
+                else { record(UndoAction::Copy(plan)); }
             } else {
                 record_unsupported();
             }
@@ -156,6 +207,18 @@ pub(super) fn delete_to_bin(h: HWND, paths: &[PathBuf], _dir: &Path) -> bool {
     matches!(r.outcome, sh::Outcome::Done)
 }
 
+fn already_exists_text(path: &Path) -> String {
+    tf!("Уже существует: {}", "Already exists: {}", ja: "既に存在します: {}", pt: "Já existe: {}", zh: "已存在：{}", es: "Ya existe: {}", de: "Bereits vorhanden: {}", fr: "Existe déjà : {}", tr: "Zaten var: {}", tw: "已存在：{}", ko: "이미 있습니다: {}", path.display())
+}
+
+fn not_found_text(path: &Path) -> String {
+    tf!("Не найдено: {}", "Not found: {}", ja: "見つかりません: {}", pt: "Não encontrado: {}", zh: "找不到：{}", es: "No encontrado: {}", de: "Nicht gefunden: {}", fr: "Introuvable : {}", tr: "Bulunamadı: {}", tw: "找不到：{}", ko: "찾을 수 없습니다: {}", path.display())
+}
+
+fn moved_missing_text(path: &Path) -> String {
+    tf!("Перемещённый объект не найден: {}", "The moved item is no longer there: {}", ja: "移動した項目はもうありません: {}", pt: "O item movido não está mais lá: {}", zh: "找不到被移动的项目：{}", es: "El elemento movido ya no está ahí: {}", de: "Das verschobene Element ist nicht mehr vorhanden: {}", fr: "L’élément déplacé n’est plus là : {}", tr: "Taşınan öğe artık orada değil: {}", tw: "找不到被移動的項目：{}", ko: "이동한 항목이 더 이상 없습니다: {}", path.display())
+}
+
 /// Removes a folder / empty file made by New folder / New text document, never anything that has been filled in
 /// or replaced by a link since.
 fn remove_created(path: &Path) -> Result<(), String> {
@@ -180,7 +243,16 @@ fn remove_created(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Same-volume undo move without MOVEFILE_REPLACE_EXISTING: a file that appeared at the destination must never be overwritten.
+fn recreate_created(path: &Path, dir: bool) -> Result<(), String> {
+    let r = if dir {
+        fs::create_dir(path)
+    } else {
+        fs::OpenOptions::new().write(true).create_new(true).open(path).map(drop)
+    };
+    r.map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Same-volume undo/redo move without MOVEFILE_REPLACE_EXISTING: a file that appeared at the destination must never be overwritten.
 fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
@@ -189,119 +261,243 @@ fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     if ok != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
-enum MoveOne {
+enum Step {
     Done,
     Cancelled,
     Failed(String),
 }
 
-fn move_back_one(h: HWND, orig: &Path, cur: &Path) -> MoveOne {
-    if fs::symlink_metadata(orig).is_ok() {
-        return MoveOne::Failed(tf!("Уже существует: {}", "Already exists: {}", ja: "既に存在します: {}", pt: "Já existe: {}", zh: "已存在：{}", es: "Ya existe: {}", de: "Bereits vorhanden: {}", fr: "Existe déjà : {}", tr: "Zaten var: {}", tw: "已存在：{}", ko: "이미 있습니다: {}", orig.display()));
-    }
-    if fs::symlink_metadata(cur).is_err() {
-        return MoveOne::Failed(tf!("Перемещённый объект не найден: {}", "The moved item is no longer there: {}", ja: "移動した項目はもうありません: {}", pt: "O item movido não está mais lá: {}", zh: "找不到被移动的项目：{}", es: "El elemento movido ya no está ahí: {}", de: "Das verschobene Element ist nicht mehr vorhanden: {}", fr: "L’élément déplacé n’est plus là : {}", tr: "Taşınan öğe artık orada değil: {}", tw: "找不到被移動的項目：{}", ko: "이동한 항목이 더 이상 없습니다: {}", cur.display()));
-    }
-    let Some(parent) = orig.parent() else { return MoveOne::Failed(orig.display().to_string()); };
-    if let Err(e) = fs::create_dir_all(parent) {
-        return MoveOne::Failed(format!("{}: {e}", parent.display()));
-    }
+fn move_back_one(h: HWND, orig: &Path, cur: &Path) -> Step {
+    if fs::symlink_metadata(orig).is_ok() { return Step::Failed(already_exists_text(orig)); }
+    if fs::symlink_metadata(cur).is_err() { return Step::Failed(moved_missing_text(cur)); }
+    let Some(parent) = orig.parent() else { return Step::Failed(orig.display().to_string()); };
+    if let Err(e) = fs::create_dir_all(parent) { return Step::Failed(format!("{}: {e}", parent.display())); }
     if jobs::same_volume(cur, orig) {
         match move_no_replace(cur, orig) {
-            Ok(()) => MoveOne::Done,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => MoveOne::Failed(tf!("Уже существует: {}", "Already exists: {}", ja: "既に存在します: {}", pt: "Já existe: {}", zh: "已存在：{}", es: "Ya existe: {}", de: "Bereits vorhanden: {}", fr: "Existe déjà : {}", tr: "Zaten var: {}", tw: "已存在：{}", ko: "이미 있습니다: {}", orig.display())),
-            Err(e) => MoveOne::Failed(format!("{}: {e}", orig.display())),
+            Ok(()) => Step::Done,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Step::Failed(already_exists_text(orig)),
+            Err(e) => Step::Failed(format!("{}: {e}", orig.display())),
         }
     } else {
         // Shell move with the exact destination name: no intermediate "cur_name" that could collide in `parent`.
         match sh::move_as(h, cur, orig) {
-            sh::Outcome::Done => MoveOne::Done,
-            sh::Outcome::Cancelled => MoveOne::Cancelled,
-            sh::Outcome::Failed(e) => MoveOne::Failed(e),
+            sh::Outcome::Done => Step::Done,
+            sh::Outcome::Cancelled => Step::Cancelled,
+            sh::Outcome::Failed(e) => Step::Failed(e),
+        }
+    }
+}
+
+fn move_forward_one(h: HWND, orig: &Path, cur: &Path) -> Step {
+    if fs::symlink_metadata(orig).is_err() { return Step::Failed(not_found_text(orig)); }
+    if fs::symlink_metadata(cur).is_ok() { return Step::Failed(already_exists_text(cur)); }
+    let Some(parent) = cur.parent() else { return Step::Failed(cur.display().to_string()); };
+    if fs::symlink_metadata(parent).is_err() { return Step::Failed(not_found_text(parent)); }
+    if jobs::same_volume(orig, cur) {
+        match move_no_replace(orig, cur) {
+            Ok(()) => Step::Done,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Step::Failed(already_exists_text(cur)),
+            Err(e) => Step::Failed(format!("{}: {e}", cur.display())),
+        }
+    } else {
+        match sh::move_as(h, orig, cur) {
+            sh::Outcome::Done => Step::Done,
+            sh::Outcome::Cancelled => Step::Cancelled,
+            sh::Outcome::Failed(e) => Step::Failed(e),
         }
     }
 }
 
 fn move_back(h: HWND, pairs: &[(PathBuf, PathBuf)]) -> UndoOutcome {
+    let mut completed = Vec::new();
     let mut remaining = Vec::new();
     let mut errors = Vec::new();
-    for (i, (orig, cur)) in pairs.iter().enumerate() {
+    for (i, pair) in pairs.iter().enumerate() {
+        let (orig, cur) = pair;
         match move_back_one(h, orig, cur) {
-            MoveOne::Done => {}
-            MoveOne::Cancelled => {
+            Step::Done => completed.push(pair.clone()),
+            Step::Cancelled => {
                 remaining.extend_from_slice(&pairs[i..]);
-                return UndoOutcome { remaining: Some(UndoAction::Move(remaining)), error: None };
+                return UndoOutcome { remaining: Some(UndoAction::Move(remaining)), completed: (!completed.is_empty()).then_some(UndoAction::Move(completed)), error: None };
             }
-            MoveOne::Failed(e) => {
+            Step::Failed(e) => {
                 errors.push(e);
-                remaining.push((orig.clone(), cur.clone()));
+                remaining.push(pair.clone());
             }
         }
     }
-    if remaining.is_empty() {
-        UndoOutcome { remaining: None, error: None }
-    } else {
-        UndoOutcome { remaining: Some(UndoAction::Move(remaining)), error: Some(tf!("Не удалось переместить обратно:\n{}", "Couldn't move back:\n{}", ja: "元に戻せませんでした:\n{}", pt: "Não foi possível mover de volta:\n{}", zh: "无法移回：\n{}", es: "No se pudo mover de vuelta:\n{}", de: "Konnte nicht zurückverschoben werden:\n{}", fr: "Impossible de remettre en place :\n{}", tr: "Geri taşınamadı:\n{}", tw: "無法移回：\n{}", ko: "다시 이동할 수 없습니다:\n{}", errors.join("\n"))) }
+    UndoOutcome {
+        remaining: (!remaining.is_empty()).then_some(UndoAction::Move(remaining)),
+        completed: (!completed.is_empty()).then_some(UndoAction::Move(completed)),
+        error: (!errors.is_empty()).then(|| tf!("Не удалось переместить обратно:\n{}", "Couldn't move back:\n{}", ja: "元に戻せませんでした:\n{}", pt: "Não foi possível mover de volta:\n{}", zh: "无法移回：\n{}", es: "No se pudo mover de vuelta:\n{}", de: "Konnte nicht zurückverschoben werden:\n{}", fr: "Impossible de remettre en place :\n{}", tr: "Geri taşınamadı:\n{}", tw: "無法移回：\n{}", ko: "다시 이동할 수 없습니다:\n{}", errors.join("\n"))),
+    }
+}
+
+fn move_forward(h: HWND, pairs: &[(PathBuf, PathBuf)]) -> UndoOutcome {
+    let mut completed = Vec::new();
+    let mut remaining = Vec::new();
+    let mut errors = Vec::new();
+    for (i, pair) in pairs.iter().enumerate() {
+        let (orig, cur) = pair;
+        match move_forward_one(h, orig, cur) {
+            Step::Done => completed.push(pair.clone()),
+            Step::Cancelled => {
+                remaining.extend_from_slice(&pairs[i..]);
+                return UndoOutcome { remaining: Some(UndoAction::Move(remaining)), completed: (!completed.is_empty()).then_some(UndoAction::Move(completed)), error: None };
+            }
+            Step::Failed(e) => {
+                errors.push(e);
+                remaining.push(pair.clone());
+            }
+        }
+    }
+    UndoOutcome {
+        remaining: (!remaining.is_empty()).then_some(UndoAction::Move(remaining)),
+        completed: (!completed.is_empty()).then_some(UndoAction::Move(completed)),
+        error: (!errors.is_empty()).then(|| errors.join("\n")),
+    }
+}
+
+fn copy_forward_one(h: HWND, src: &Path, dst: &Path) -> Step {
+    if fs::symlink_metadata(src).is_err() { return Step::Failed(not_found_text(src)); }
+    if fs::symlink_metadata(dst).is_ok() { return Step::Failed(already_exists_text(dst)); }
+    let Some(parent) = dst.parent() else { return Step::Failed(dst.display().to_string()); };
+    if fs::symlink_metadata(parent).is_err() { return Step::Failed(not_found_text(parent)); }
+    match sh::copy_as(h, src, dst) {
+        sh::Outcome::Done => Step::Done,
+        sh::Outcome::Cancelled => Step::Cancelled,
+        sh::Outcome::Failed(e) => Step::Failed(e),
+    }
+}
+
+fn copy_forward(h: HWND, pairs: &[(PathBuf, PathBuf)]) -> UndoOutcome {
+    let mut completed = Vec::new();
+    let mut remaining = Vec::new();
+    let mut errors = Vec::new();
+    for (i, pair) in pairs.iter().enumerate() {
+        let (src, dst) = pair;
+        match copy_forward_one(h, src, dst) {
+            Step::Done => completed.push(pair.clone()),
+            Step::Cancelled => {
+                remaining.extend_from_slice(&pairs[i..]);
+                return UndoOutcome { remaining: Some(UndoAction::Copy(remaining)), completed: (!completed.is_empty()).then_some(UndoAction::Copy(completed)), error: None };
+            }
+            Step::Failed(e) => {
+                errors.push(e);
+                remaining.push(pair.clone());
+            }
+        }
+    }
+    UndoOutcome {
+        remaining: (!remaining.is_empty()).then_some(UndoAction::Copy(remaining)),
+        completed: (!completed.is_empty()).then_some(UndoAction::Copy(completed)),
+        error: (!errors.is_empty()).then(|| errors.join("\n")),
     }
 }
 
 struct UndoOutcome {
     remaining: Option<UndoAction>,
+    completed: Option<UndoAction>,
     error: Option<String>,
 }
 
-fn done() -> UndoOutcome { UndoOutcome { remaining: None, error: None } }
-fn failed(remaining: UndoAction, error: String) -> UndoOutcome { UndoOutcome { remaining: Some(remaining), error: Some(error) } }
+fn done(completed: UndoAction) -> UndoOutcome { UndoOutcome { remaining: None, completed: Some(completed), error: None } }
+fn noop() -> UndoOutcome { UndoOutcome { remaining: None, completed: None, error: None } }
+fn cancelled(remaining: UndoAction) -> UndoOutcome { UndoOutcome { remaining: Some(remaining), completed: None, error: None } }
+fn failed(remaining: UndoAction, error: String) -> UndoOutcome { UndoOutcome { remaining: Some(remaining), completed: None, error: Some(error) } }
 
-fn perform(h: HWND, action: &UndoAction) -> UndoOutcome {
+fn perform_undo(h: HWND, action: &UndoAction) -> UndoOutcome {
     match action {
         UndoAction::Rename { from, to } => {
             let name = match from.file_name() {
                 Some(n) => n.to_string_lossy().into_owned(),
                 None => return failed(action.clone(), from.display().to_string()),
             };
-            if fs::symlink_metadata(to).is_err() {
-                return failed(action.clone(), tf!("Не найдено: {}", "Not found: {}", ja: "見つかりません: {}", pt: "Não encontrado: {}", zh: "找不到：{}", es: "No encontrado: {}", de: "Nicht gefunden: {}", fr: "Introuvable : {}", tr: "Bulunamadı: {}", tw: "找不到：{}", ko: "찾을 수 없습니다: {}", to.display()));
-            }
+            if fs::symlink_metadata(to).is_err() { return failed(action.clone(), not_found_text(to)); }
             match sh::rename(h, to, &name) {
-                sh::Outcome::Done => done(),
-                sh::Outcome::Cancelled => UndoOutcome { remaining: Some(action.clone()), error: None },
+                sh::Outcome::Done => done(action.clone()),
+                sh::Outcome::Cancelled => cancelled(action.clone()),
                 sh::Outcome::Failed(e) => failed(action.clone(), e),
             }
         }
         UndoAction::Recycle(items) => {
+            let mut completed = Vec::new();
             let mut remaining = Vec::new();
             let mut failed_text = Vec::new();
             for it in items {
                 if let Err(e) = recycle::restore(it) {
                     failed_text.push(format!("{}: {e}", it.orig.display()));
                     remaining.push(it.clone());
+                } else {
+                    completed.push(it.clone());
                 }
             }
-            if remaining.is_empty() {
-                done()
-            } else {
-                failed(UndoAction::Recycle(remaining), tf!("Не удалось восстановить:\n{}", "Couldn't restore:\n{}", ja: "元に戻せませんでした:\n{}", pt: "Não foi possível restaurar:\n{}", zh: "无法还原：\n{}", es: "No se pudo restaurar:\n{}", de: "Konnte nicht wiederhergestellt werden:\n{}", fr: "Impossible de restaurer :\n{}", tr: "Geri yüklenemedi:\n{}", tw: "無法還原：\n{}", ko: "복원할 수 없습니다:\n{}", failed_text.join("\n")))
+            UndoOutcome {
+                remaining: (!remaining.is_empty()).then_some(UndoAction::Recycle(remaining)),
+                completed: (!completed.is_empty()).then_some(UndoAction::Recycle(completed)),
+                error: (!failed_text.is_empty()).then(|| tf!("Не удалось восстановить:\n{}", "Couldn't restore:\n{}", ja: "元に戻せませんでした:\n{}", pt: "Não foi possível restaurar:\n{}", zh: "无法还原：\n{}", es: "No se pudo restaurar:\n{}", de: "Konnte nicht wiederhergestellt werden:\n{}", fr: "Impossible de restaurer :\n{}", tr: "Geri yüklenemedi:\n{}", tw: "無法還原：\n{}", ko: "복원할 수 없습니다:\n{}", failed_text.join("\n"))),
             }
         }
-        UndoAction::Created(path) => match remove_created(path) {
-            Ok(()) => done(),
+        UndoAction::Created { path, dir: _ } => match remove_created(path) {
+            Ok(()) => done(action.clone()),
             Err(e) => failed(action.clone(), e),
         },
         UndoAction::Move(pairs) => move_back(h, pairs),
-        UndoAction::Copy(created) => {
-            let existing: Vec<PathBuf> = created.iter().filter(|p| fs::symlink_metadata(p).is_ok()).cloned().collect();
-            if existing.is_empty() { return done(); }
+        UndoAction::Copy(pairs) => {
+            let before: Vec<(PathBuf, PathBuf)> = pairs.iter().filter(|(_, dst)| fs::symlink_metadata(dst).is_ok()).cloned().collect();
+            if before.is_empty() { return noop(); }
+            let dests: Vec<PathBuf> = before.iter().map(|(_, dst)| dst.clone()).collect();
             let unused = PathBuf::new();
-            let outcome = sh::fileop(h, sh::Op::Delete, &existing, &unused);
-            let still: Vec<PathBuf> = existing.into_iter().filter(|p| fs::symlink_metadata(p).is_ok()).collect();
-            if still.is_empty() {
-                done()
-            } else {
-                let error = match outcome { sh::Outcome::Done => None, sh::Outcome::Cancelled => None, sh::Outcome::Failed(e) => Some(e) };
-                UndoOutcome { remaining: Some(UndoAction::Copy(still)), error }
+            let outcome = sh::fileop(h, sh::Op::Delete, &dests, &unused);
+            let completed: Vec<(PathBuf, PathBuf)> = before.iter().filter(|(_, dst)| fs::symlink_metadata(dst).is_err()).cloned().collect();
+            let remaining: Vec<(PathBuf, PathBuf)> = before.iter().filter(|(_, dst)| fs::symlink_metadata(dst).is_ok()).cloned().collect();
+            let error = match outcome { sh::Outcome::Failed(e) => Some(e), _ => None };
+            UndoOutcome {
+                remaining: (!remaining.is_empty()).then_some(UndoAction::Copy(remaining)),
+                completed: (!completed.is_empty()).then_some(UndoAction::Copy(completed)),
+                error,
             }
         }
+    }
+}
+
+fn perform_redo(h: HWND, action: &UndoAction) -> UndoOutcome {
+    match action {
+        UndoAction::Rename { from, to } => {
+            let name = match to.file_name() {
+                Some(n) => n.to_string_lossy().into_owned(),
+                None => return failed(action.clone(), to.display().to_string()),
+            };
+            if fs::symlink_metadata(from).is_err() { return failed(action.clone(), not_found_text(from)); }
+            match sh::rename(h, from, &name) {
+                sh::Outcome::Done => done(action.clone()),
+                sh::Outcome::Cancelled => cancelled(action.clone()),
+                sh::Outcome::Failed(e) => failed(action.clone(), e),
+            }
+        }
+        UndoAction::Recycle(items) => {
+            let paths: Vec<PathBuf> = items.iter().map(|it| it.orig.clone()).collect();
+            let r = sh::delete_recycle(h, &paths);
+            let mut fresh: Vec<recycle::Item> = r.new_paths.iter().filter_map(|p| recycle::item_for_data(p)).collect();
+            if fresh.is_empty() && !r.deleted.is_empty() {
+                fresh = recycle::list_for(&r.deleted);
+            }
+            let remaining: Vec<recycle::Item> = items.iter().filter(|it| {
+                !r.deleted.iter().any(|p| pins::same_path(p, &it.orig)) && !fresh.iter().any(|n| pins::same_path(&n.orig, &it.orig))
+            }).cloned().collect();
+            let error = match r.outcome { sh::Outcome::Failed(e) => Some(e), _ => None };
+            UndoOutcome {
+                remaining: (!remaining.is_empty()).then_some(UndoAction::Recycle(remaining)),
+                completed: (!fresh.is_empty()).then_some(UndoAction::Recycle(fresh)),
+                error,
+            }
+        }
+        UndoAction::Created { path, dir } => match recreate_created(path, *dir) {
+            Ok(()) => done(action.clone()),
+            Err(e) => failed(action.clone(), e),
+        },
+        UndoAction::Move(pairs) => move_forward(h, pairs),
+        UndoAction::Copy(pairs) => copy_forward(h, pairs),
     }
 }
 
@@ -319,9 +515,7 @@ pub(super) fn undo_last(h: HWND) {
         warn(h, wait_text());
         return;
     }
-    if UNDOING.replace(true) {
-        return;
-    }
+    if OPERATING.replace(true) { return; }
     match STACK.with_borrow_mut(|s| s.take()) {
         Take::Empty => {}
         Take::Unsupported => {
@@ -329,10 +523,13 @@ pub(super) fn undo_last(h: HWND) {
             warn(h, unsupported_text());
         }
         Take::Action { index, generation, action } => {
-            let outcome = perform(h, &action);
+            let outcome = perform_undo(h, &action);
             if let Some(remaining) = outcome.remaining {
-                // Newer jobs may have finished while the Shell pumped messages: keep it at its old position, not on top.
+                // Keep a failed/partial action at its old position rather than pushing it over newer history.
                 STACK.with_borrow_mut(|s| s.restore(index, generation, remaining));
+            }
+            if let Some(completed) = outcome.completed {
+                STACK.with_borrow_mut(|s| s.push_redo(completed));
             }
             if let Some(text) = outcome.error {
                 warn(h, &text);
@@ -340,7 +537,35 @@ pub(super) fn undo_last(h: HWND) {
             reload(h);
         }
     }
-    UNDOING.set(false);
+    OPERATING.set(false);
+    drain_pending();
+}
+
+/// Ctrl+Y: redo the last undone operation, as long as no new operation has replaced the redo history.
+pub(super) fn redo_last(h: HWND) {
+    if jobs::busy() {
+        warn(h, wait_text());
+        return;
+    }
+    if OPERATING.replace(true) { return; }
+    match STACK.with_borrow_mut(|s| s.take_redo()) {
+        Take::Empty | Take::Unsupported => {}
+        Take::Action { index, generation, action } => {
+            let outcome = perform_redo(h, &action);
+            if let Some(remaining) = outcome.remaining {
+                STACK.with_borrow_mut(|s| s.restore_redo(index, generation, remaining));
+            }
+            if let Some(completed) = outcome.completed {
+                STACK.with_borrow_mut(|s| s.push_undo(completed));
+            }
+            if let Some(text) = outcome.error {
+                warn(h, &text);
+            }
+            reload(h);
+        }
+    }
+    OPERATING.set(false);
+    drain_pending();
 }
 
 #[cfg(test)]
@@ -364,8 +589,9 @@ mod tests {
     #[test]
     fn unsupported_clears_older_history_and_prompts_once() {
         let mut stack = stack_of(&[1, 2]);
+        stack.push_redo(9);
         stack.record_unsupported();
-        assert!(stack.items.is_empty() && stack.blocked);
+        assert!(stack.items.is_empty() && stack.redo.is_empty() && stack.blocked);
 
         // Supported work done after the barrier is still undoable.
         stack.record(3);
@@ -395,8 +621,53 @@ mod tests {
         let Take::Action { index, generation, .. } = stack.take() else { panic!("expected action") };
         stack.record_unsupported();
         stack.restore(index, generation, 2);
-        assert!(stack.items.is_empty() && stack.blocked);
+        assert!(stack.items.is_empty() && stack.redo.is_empty() && stack.blocked);
         assert!(matches!(stack.take(), Take::Unsupported));
+    }
+
+    #[test]
+    fn a_new_operation_clears_redo_history() {
+        let mut stack = stack_of(&[1]);
+        stack.push_redo(10);
+        stack.record(2);
+        assert!(stack.redo.is_empty());
+        assert_eq!(stack.items, [1, 2]);
+    }
+
+    #[test]
+    fn redo_failure_is_put_back_at_its_old_position() {
+        let mut stack = UndoStack::new();
+        stack.push_redo(10);
+        stack.push_redo(20);
+        let Take::Action { index, generation, action } = stack.take_redo() else { panic!("expected redo") };
+        assert_eq!((index, action), (1, 20));
+        stack.push_undo(5);
+        stack.restore_redo(index, generation, 22);
+        assert_eq!(stack.redo, [10, 22]);
+        assert_eq!(stack.items, [5]);
+    }
+
+    #[test]
+    fn a_new_operation_during_redo_invalidates_the_restored_redo() {
+        let mut stack = UndoStack::new();
+        stack.push_redo(10);
+        let Take::Action { index, generation, .. } = stack.take_redo() else { panic!("expected redo") };
+        stack.record(7); // finished while the Shell pumped messages
+        stack.restore_redo(index, generation, 10);
+        assert!(stack.redo.is_empty());
+        assert_eq!(stack.items, [7]);
+    }
+
+    #[test]
+    fn redo_success_leaves_older_redo_entries() {
+        let mut stack = UndoStack::new();
+        stack.push_redo(10);
+        stack.push_redo(20);
+        let Take::Action { action, .. } = stack.take_redo() else { panic!("expected redo") };
+        assert_eq!(action, 20);
+        stack.push_undo(action);
+        assert_eq!(stack.items, [20]);
+        assert_eq!(stack.redo, [10]);
     }
 
     #[test]
@@ -419,12 +690,14 @@ mod tests {
         let dir = d.join("new folder");
         fs::create_dir(&dir).unwrap();
         assert!(remove_created(&dir).is_ok() && !dir.exists());
-        fs::create_dir(&dir).unwrap();
+        assert!(recreate_created(&dir, true).is_ok() && dir.is_dir());
         fs::write(dir.join("kept.txt"), "x").unwrap();
         assert!(remove_created(&dir).is_err() && dir.exists());
+        fs::remove_dir_all(&dir).unwrap();
         let file = d.join("new.txt");
         fs::write(&file, "").unwrap();
         assert!(remove_created(&file).is_ok() && !file.exists());
+        assert!(recreate_created(&file, false).is_ok() && file.is_file());
         fs::write(&file, "text").unwrap();
         assert!(remove_created(&file).is_err() && file.exists());
         let target = d.join("target.txt");

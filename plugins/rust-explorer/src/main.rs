@@ -1,7 +1,7 @@
 // rust-explorer [path] [--new-window] — file manager window (Explorer replacement).
 // Virtual list (LVS_OWNERDATA, only visible rows are asked for text/icon), system icons, tabs,
 // IFileOperation (recycle bin / undo / elevation prompts), real shell context menu with submenus, OLE drag and drop.
-// Keys: Enter open, Backspace up, F2 rename, Del / Ctrl+D recycle, Ctrl+Z undo, Ctrl+C/X/V copy/cut/paste,
+// Keys: Enter open, Backspace up, F2 rename, Del / Ctrl+D recycle, Ctrl+Z undo, Ctrl+Y redo, Ctrl+C/X/V copy/cut/paste,
 // Ctrl+N new folder, Ctrl+T new tab, Ctrl+W close tab/window, Ctrl+Tab switch tabs, Ctrl+M thumbnails, Ctrl+L/F4 address bar,
 // Ctrl+F or "? terms" in the bar = instant search through the rs service, right click / Menu key = shell context menu.
 // Look: topbar's palette, painted tabs / toolbar / address pill and status line (src/ui.rs), dark title bar and list.
@@ -43,7 +43,7 @@ mod places;
 mod desktop;
 mod listing;
 mod actions;
-mod undo; // Ctrl+Z: the undo stack for file operations made through this window
+mod undo; // Ctrl+Z / Ctrl+Y: undo and redo file operations made through this window
 mod menus;
 mod openwith; // "Open with…": Windows' picker, else our own list of the file type's programs (#667)
 mod appchooser; // the "Choose an app" window of "Open with…": every app that can open the file, a search field, "Browse…" last
@@ -546,6 +546,26 @@ mod sh {
                 let name = to.file_name().ok_or_else(Error::empty)?;
                 let name: Vec<u16> = name.encode_wide().chain([0]).collect();
                 fo.MoveItem(&item(&from.to_path_buf())?, &dest, PCWSTR(name.as_ptr()), None)?;
+                Ok(fo)
+            };
+            match run() {
+                Ok(fo) => perform(fo),
+                Err(e) => Outcome::Failed(e.message()),
+            }
+        }
+    }
+
+    /// Copies one item to an exact destination path through the shell (used when redoing a paste).
+    pub fn copy_as(h: *mut c_void, from: &Path, to: &Path) -> Outcome {
+        unsafe {
+            let run = || -> Result<IFileOperation> {
+                let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+                fo.SetOwnerWindow(HWND(h))?;
+                fo.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR)?;
+                let dest = item(&to.parent().ok_or_else(Error::empty)?.to_path_buf())?;
+                let name = to.file_name().ok_or_else(Error::empty)?;
+                let name: Vec<u16> = name.encode_wide().chain([0]).collect();
+                fo.CopyItem(&item(&from.to_path_buf())?, &dest, PCWSTR(name.as_ptr()), None)?;
                 Ok(fo)
             };
             match run() {
@@ -2569,14 +2589,16 @@ fn main() {
                 zoom(GetAncestor(msg.hwnd, GA_ROOT), (msg.wParam >> 16) as u16 as i16 as i32);
                 continue;
             }
-            if msg.message == WM_KEYDOWN && msg.wParam == b'Z' as usize
+            if msg.message == WM_KEYDOWN && (msg.wParam == b'Z' as usize || msg.wParam == b'Y' as usize)
                 && GetKeyState(VK_CONTROL as i32) < 0
                 && [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].into_iter().all(|vk| GetKeyState(vk as i32) >= 0)
             {
                 let root = GetAncestor(msg.hwnd, GA_ROOT);
                 let target = if !browser.is_null() { browser } else if desk() { FindWindowW(w("Progman").as_ptr(), w("rs-desktop").as_ptr()) } else { ptr::null_mut() };
                 if !target.is_null() && root == target && IsWindowEnabled(target) != 0 && !focus_is_text_input(target) {
-                    if msg.lParam & (1 << 30) == 0 { undo_last(target); } // first key-down only; edit boxes keep native text undo
+                    if msg.lParam & (1 << 30) == 0 {
+                        if msg.wParam == b'Z' as usize { undo_last(target); } else { redo_last(target); }
+                    } // first key-down only; edit boxes keep native text undo/redo
                     continue;
                 }
             }
