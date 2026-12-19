@@ -601,19 +601,142 @@ unsafe fn current_selection(list: HWND) -> Vec<usize> {
     out
 }
 
-unsafe fn hit_item(list: HWND, pt: POINT) -> isize {
-    let cached = STATE.with_borrow(|s| (!s.items.is_empty()).then(|| s.items.iter().find(|it| pt.x >= it.tile.left && pt.x < it.tile.right && pt.y >= it.tile.top && pt.y < it.tile.bottom).map_or(-1, |it| it.idx as isize)));
-    if let Some(hit) = cached { return hit; }
+unsafe fn native_hit(list: HWND, pt: POINT) -> isize {
     let mut ht: LVHITTESTINFO = std::mem::zeroed();
     ht.pt = pt;
     SendMessageW(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize)
 }
 
+unsafe fn hit_item(list: HWND, pt: POINT) -> isize {
+    let cached = STATE.with_borrow(|s| (!s.items.is_empty()).then(|| s.items.iter().find(|it| pt.x >= it.tile.left && pt.x < it.tile.right && pt.y >= it.tile.top && pt.y < it.tile.bottom).map_or(-1, |it| it.idx as isize)));
+    if let Some(hit) = cached { return hit; }
+    native_hit(list, pt)
+}
+
 unsafe fn remap_tile_lp(list: HWND, lp: LPARAM, hit: isize) -> LPARAM {
-    let mut ht: LVHITTESTINFO = std::mem::zeroed();
-    ht.pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
-    if SendMessageW(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize) >= 0 { return lp; }
+    let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+    if native_hit(list, pt) == hit { return lp; }
     STATE.with_borrow(|s| s.items.iter().find(|it| it.idx as isize == hit).map_or(lp, |it| ((((it.iy + s.icon_px / 2) as u16) as isize) << 16) | (it.cx as u16) as isize))
+}
+
+/// Computes desktop tile selection state for a WM_LBUTTONDOWN inside the drawn Win11 tile rect
+/// when the pointer misses SysListView32's narrower native icon/label hit-test box.
+/// Returns `(selected_indices, new_selection_mark, collapse_to_clicked_on_release)`.
+fn tile_click_selection(current: &[usize], anchor: Option<usize>, idx: usize, ctrl: bool, shift: bool) -> (Vec<usize>, Option<usize>, bool) {
+    let was_sel = current.contains(&idx);
+    if shift {
+        let a = anchor.unwrap_or(idx);
+        let (lo, hi) = (a.min(idx), a.max(idx));
+        let mut next: Vec<usize> = if ctrl { current.to_vec() } else { vec![] };
+        for i in lo..=hi {
+            if !next.contains(&i) { next.push(i); }
+        }
+        next.sort_unstable();
+        (next, None, false)
+    } else if ctrl {
+        let mut next = current.to_vec();
+        if let Some(pos) = next.iter().position(|&i| i == idx) {
+            next.remove(pos);
+        } else {
+            next.push(idx);
+            next.sort_unstable();
+        }
+        (next, Some(idx), false)
+    } else if was_sel {
+        // Keep multi-selection intact while DragDetect runs so dragging moves all selected icons.
+        (current.to_vec(), None, current.len() > 1)
+    } else {
+        (vec![idx], Some(idx), false)
+    }
+}
+
+struct SuppressPostGuard(bool);
+impl SuppressPostGuard {
+    fn new() -> Self {
+        Self(SUPPRESS_POST.replace(true))
+    }
+}
+impl Drop for SuppressPostGuard {
+    fn drop(&mut self) {
+        SUPPRESS_POST.set(self.0);
+    }
+}
+
+unsafe fn apply_selection(list: HWND, next: &[usize], focus: usize, mark: Option<usize>) {
+    let _suppress = SuppressPostGuard::new();
+    let mut clear: LVITEMW = std::mem::zeroed();
+    clear.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+    put(list, LVM_SETITEMSTATE, usize::MAX, &clear as *const _ as isize);
+    let mut sel: LVITEMW = std::mem::zeroed();
+    sel.stateMask = LVIS_SELECTED;
+    sel.state = LVIS_SELECTED;
+    for &i in next {
+        put(list, LVM_SETITEMSTATE, i, &sel as *const _ as isize);
+    }
+    let mut foc: LVITEMW = std::mem::zeroed();
+    foc.stateMask = LVIS_FOCUSED;
+    foc.state = LVIS_FOCUSED;
+    put(list, LVM_SETITEMSTATE, focus, &foc as *const _ as isize);
+    if let Some(m) = mark {
+        put(list, LVM_SETSELECTIONMARK, 0, m as isize);
+    }
+}
+
+/// Handles a click in the extra Win11 tile area without forging WM_LBUTTONDOWN coordinates:
+/// passing a remapped icon center to SysListView32 poisons its internal DragDetect (any 1 px
+/// jitter relative to the real cursor immediately fires LVN_BEGINDRAG and eats double-clicks).
+/// Intentional trade-off: returning 0 from WM_LBUTTONDOWN without forwarding means slow-clicking
+/// an already-selected item in the extra tile margin won't start inline rename (LVS_EDITLABELS);
+/// clicking the label directly or pressing F2 still does.
+unsafe fn tile_lbutton_down(h: HWND, wp: WPARAM, pt: POINT, idx: usize) {
+    use windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT};
+    SetFocus(h);
+    let ctrl = (wp & MK_CONTROL.0 as usize) != 0;
+    let shift = (wp & MK_SHIFT.0 as usize) != 0;
+    let cur = current_selection(h);
+    let raw_mark = put(h, LVM_GETSELECTIONMARK, 0, 0);
+    let anchor = if raw_mark >= 0 {
+        Some(raw_mark as usize)
+    } else {
+        usize::try_from(put(h, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize)).ok()
+    };
+    let (next, mark, collapse_on_click) = tile_click_selection(&cur, anchor, idx, ctrl, shift);
+    let can_drag = next.contains(&idx);
+    if next != cur || mark.is_some() {
+        apply_selection(h, &next, idx, mark);
+    } else {
+        let mut foc: LVITEMW = std::mem::zeroed();
+        foc.stateMask = LVIS_FOCUSED;
+        foc.state = LVIS_FOCUSED;
+        put(h, LVM_SETITEMSTATE, idx, &foc as *const _ as isize);
+    }
+    request_render(h);
+    if !can_drag { return; }
+    let mut screen_pt = pt;
+    let dragged = ClientToScreen(h, &mut screen_pt) != 0 && DragDetect(h, screen_pt) != 0;
+    // DragDetect runs a nested modal loop during which the window can close or items can reload.
+    if IsWindow(h) == 0 { return; }
+    let count = put(h, LVM_GETITEMCOUNT, 0, 0);
+    if count <= 0 || idx >= count as usize {
+        request_render(h);
+        return;
+    }
+    if dragged {
+        let parent = GetParent(h);
+        if !parent.is_null() {
+            let mut nmlv: NMLISTVIEW = std::mem::zeroed();
+            let id_from = GetDlgCtrlID(h) as u32 as usize;
+            nmlv.hdr = NMHDR { hwndFrom: h, idFrom: id_from, code: LVN_BEGINDRAG };
+            nmlv.iItem = idx as i32;
+            nmlv.ptAction = pt;
+            SendMessageW(parent, WM_NOTIFY, id_from, &mut nmlv as *mut _ as isize);
+        }
+    } else if collapse_on_click {
+        apply_selection(h, &[idx], idx, Some(idx));
+    }
+    if IsWindow(h) != 0 {
+        request_render(h);
+    }
 }
 
 unsafe fn update_marquee_selection(list: HWND, mr: RECT, base: &[usize]) -> RECT {
@@ -693,9 +816,13 @@ unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM,
                 if !rect_empty(dirty) { render_core(h, Some(dirty), None); }
                 return 0;
             }
-            let r = DefSubclassProc(h, m, wp, remap_tile_lp(h, lp, hit));
-            request_render(h);
-            return r;
+            if native_hit(h, pt) == hit {
+                let r = DefSubclassProc(h, m, wp, lp);
+                request_render(h);
+                return r;
+            }
+            tile_lbutton_down(h, wp, pt, hit as usize);
+            return 0;
         }
         WM_LBUTTONDBLCLK | WM_RBUTTONDOWN => {
             let hit = hit_item(h, pt);
@@ -867,6 +994,141 @@ mod tests {
             assert_eq!(surface_extent(list, true), (320, 200));
             RemoveWindowSubclass(list, Some(desk_list_sub), 2);
             DestroyWindow(parent);
+        }
+    }
+
+    #[test]
+    fn tile_click_selection_handles_plain_ctrl_shift_and_multisel() {
+        // Plain click on unselected icon selects only that icon and sets anchor mark.
+        assert_eq!(tile_click_selection(&[], None, 2, false, false), (vec![2], Some(2), false));
+        assert_eq!(tile_click_selection(&[0, 1], Some(0), 2, false, false), (vec![2], Some(2), false));
+        // Plain click on already-selected single icon keeps it selected with no collapse needed.
+        assert_eq!(tile_click_selection(&[2], Some(2), 2, false, false), (vec![2], None, false));
+        // Plain click on an item inside a multi-selection preserves the group for dragging,
+        // and asks the caller to collapse to the clicked item if DragDetect returns false.
+        assert_eq!(tile_click_selection(&[1, 2, 4], Some(1), 2, false, false), (vec![1, 2, 4], None, true));
+        // Ctrl toggles membership.
+        assert_eq!(tile_click_selection(&[1], Some(1), 3, true, false), (vec![1, 3], Some(3), false));
+        assert_eq!(tile_click_selection(&[1, 3], Some(1), 3, true, false), (vec![1], Some(3), false));
+        // Shift selects inclusive range from anchor; Ctrl+Shift unions with existing selection.
+        assert_eq!(tile_click_selection(&[1], Some(1), 4, false, true), (vec![1, 2, 3, 4], None, false));
+        assert_eq!(tile_click_selection(&[0], Some(2), 4, true, true), (vec![0, 2, 3, 4], None, false));
+    }
+
+    #[test]
+    fn tile_edge_double_click_with_mousemove_activates_without_spurious_drag() {
+        use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering::Relaxed};
+        static BEGINS: AtomicUsize = AtomicUsize::new(0);
+        static ACTIVATED: AtomicI32 = AtomicI32::new(-1);
+
+        struct TestCleanup {
+            inst: HINSTANCE,
+            cls: Vec<u16>,
+            registered: bool,
+            host: HWND,
+            lv: HWND,
+            il: HIMAGELIST,
+            subclassed: bool,
+            _suppress: Option<SuppressPostGuard>,
+        }
+        impl Drop for TestCleanup {
+            fn drop(&mut self) {
+                unsafe {
+                    if self.subclassed && !self.lv.is_null() {
+                        RemoveWindowSubclass(self.lv, Some(desk_list_sub), 2);
+                    }
+                    STATE.with_borrow_mut(|s| s.items.clear());
+                    self._suppress = None;
+                    if !self.host.is_null() { DestroyWindow(self.host); }
+                    if self.il != 0 { ImageList_Destroy(self.il); }
+                    if self.registered { UnregisterClassW(self.cls.as_ptr(), self.inst); }
+                }
+            }
+        }
+
+        unsafe extern "system" fn host_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            if m == WM_NOTIFY {
+                let nm = &*(lp as *const NMHDR);
+                if nm.code == LVN_BEGINDRAG { BEGINS.fetch_add(1, Relaxed); }
+                if nm.code == LVN_ITEMACTIVATE {
+                    ACTIVATED.store((*(lp as *const NMITEMACTIVATE)).iItem, Relaxed);
+                }
+            }
+            DefWindowProcW(h, m, wp, lp)
+        }
+
+        unsafe {
+            BEGINS.store(0, Relaxed);
+            ACTIVATED.store(-1, Relaxed);
+            let icc = INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES };
+            InitCommonControlsEx(&icc);
+            let inst = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(ptr::null());
+            let cls = w("RxDeskAlphaDblClkTest");
+            let registered = RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(host_proc), hInstance: inst, lpszClassName: cls.as_ptr(), ..std::mem::zeroed() }) != 0;
+            let mut guard = TestCleanup {
+                inst, cls, registered,
+                host: ptr::null_mut(), lv: ptr::null_mut(), il: 0,
+                subclassed: false, _suppress: None,
+            };
+
+            // Place the unshown host so `edge_pt` aligns with the current cursor screen position:
+            // posted WM_MOUSEMOVE stamps msg.pt = GetCursorPos(), so real DragDetect sees 0 px delta
+            // from edge_pt while a forged icon-center DragDetect would see ~30 px and false-fire.
+            let mut cur = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut cur);
+            let edge = POINT { x: 8, y: 66 };
+            guard.host = CreateWindowExW(WS_EX_TOOLWINDOW, guard.cls.as_ptr(), ptr::null(), WS_POPUP, cur.x - edge.x, cur.y - edge.y, 240, 240, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
+            assert!(!guard.host.is_null());
+            guard.lv = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS, 0, 0, 240, 240, guard.host, ptr::null_mut(), inst, ptr::null());
+            assert!(!guard.lv.is_null());
+            guard.il = ImageList_Create(48, 48, ILC_COLOR32 | ILC_MASK, 4, 4);
+            put(guard.lv, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, guard.il as isize);
+            put(guard.lv, LVM_SETICONSPACING, 0, (85 << 16) | 76);
+            let mut label = w("App");
+            let mut it: LVITEMW = std::mem::zeroed();
+            it.mask = LVIF_TEXT | LVIF_IMAGE;
+            it.iItem = 0;
+            it.pszText = label.as_mut_ptr();
+            it.iImage = 0;
+            put(guard.lv, LVM_INSERTITEMW, 0, &it as *const _ as isize);
+
+            let mut ri = RECT { left: LVIR_ICON as i32, ..std::mem::zeroed() };
+            assert_ne!(SendMessageW(guard.lv, LVM_GETITEMRECT, 0, &mut ri as *mut _ as isize), 0);
+            let cx = (ri.left + ri.right) / 2;
+            let iy = (ri.top + ri.bottom - 48) / 2;
+            // Confirm `edge` lies outside SysListView32's native hit rect (triggers tile-area path).
+            assert!(native_hit(guard.lv, edge) < 0, "expected edge point to miss native LVM_HITTEST");
+
+            // Populate cached Win11 tile covering `edge`, attach subclass, and suppress render posts.
+            STATE.with_borrow_mut(|s| {
+                s.icon_px = 48;
+                s.items = vec![ItemLayout {
+                    idx: 0, name: "App".into(), sys_idx: 0, cx, iy, lbl_top: iy + 53, max_lbl_w: 68,
+                    tile: RECT { left: 1, top: 1, right: 75, bottom: 80 }, sel: false, drop_lit: false, clip: 0,
+                }];
+            });
+            guard._suppress = Some(SuppressPostGuard::new());
+            guard.subclassed = SetWindowSubclass(guard.lv, Some(desk_list_sub), 2, 0) != 0;
+            assert!(guard.subclassed);
+
+            let edge_lp = (((edge.y as u16) as isize) << 16) | (edge.x as u16) as isize;
+            PostMessageW(guard.lv, WM_LBUTTONDOWN, 1, edge_lp);
+            PostMessageW(guard.lv, WM_MOUSEMOVE, 1, edge_lp);
+            PostMessageW(guard.lv, WM_LBUTTONUP, 0, edge_lp);
+            PostMessageW(guard.lv, WM_LBUTTONDBLCLK, 1, edge_lp);
+            PostMessageW(guard.lv, WM_LBUTTONUP, 0, edge_lp);
+
+            let mut msg: MSG = std::mem::zeroed();
+            for _ in 0..100 {
+                if PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) == 0 { break; }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+
+            drop(guard);
+
+            assert_eq!(BEGINS.load(Relaxed), 0, "tile-edge click + mousemove must not false-trigger LVN_BEGINDRAG");
+            assert_eq!(ACTIVATED.load(Relaxed), 0, "first double-click on tile edge must activate item 0");
         }
     }
 }
