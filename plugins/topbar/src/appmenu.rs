@@ -77,6 +77,8 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         Kill,
         Color,
         NoColor,
+        Jump(usize),
+        Caption,
     }
     let (wins, pin, bicon) = BTNS.with_borrow(|b| b.get(h as usize).map(|b| (b.wins.clone(), b.pin, b.icon)).unwrap_or((vec![], None, null_mut())));
     let exe = wins.first().map(|&w| exe_of(w)).unwrap_or_default();
@@ -104,6 +106,24 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
         for &w in wins.iter().take(6) {
             items.push((fly::MItem { icon: icon_of(w), ..fly::MItem::new(win_title(w)).closable() }, A::Win(w)));
         }
+    }
+    // the app's own jump list, as on the Windows taskbar: its categories ("Recently closed"), then its tasks ("New
+    // incognito window" in Brave or Chrome)
+    let jexe = if !exe.is_empty() { exe.clone() } else if !lnk.is_empty() && manager.is_none() { lnk_target(&wide(&lnk)) } else { String::new() };
+    let mut jumps: Vec<(String, String)> = Vec::new();
+    if !jexe.is_empty() {
+        for g in jump::for_exe(&jexe) {
+            let caption = g.name.clone().unwrap_or_else(|| t!("Задачи", "Tasks", ja: "タスク", pt: "Tarefas", zh: "任务", es: "Tareas", de: "Aufgaben", fr: "Tâches", tr: "Görevler", tw: "工作", ko: "작업").to_string());
+            let head = fly::MItem::head(caption);
+            items.push((if items.is_empty() { head } else { head.sep() }, A::Caption));
+            for it in g.items.into_iter().take(if g.name.is_some() { 5 } else { 8 }) {
+                items.push((fly::MItem { icon: it.icon, ..fly::MItem::new(it.title) }, A::Jump(jumps.len())));
+                jumps.push((it.target, it.args));
+            }
+        }
+    }
+    if items.iter().any(|(it, a)| matches!(a, A::Jump(_)) && it.label.chars().count() > 28) {
+        fly::widen_next_menu(48);
     }
     if !launch.is_empty() {
         let it = fly::MItem::new(if wins.is_empty() { t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开", es: "Abrir", de: "Öffnen", fr: "Ouvrir", tr: "Aç", tw: "開啟", ko: "열기") } else { t!("Новое окно", "New window", ja: "新しいウィンドウ", pt: "Nova janela", zh: "新建窗口", es: "Nueva ventana", de: "Neues Fenster", fr: "Nouvelle fenêtre", tr: "Yeni pencere", tw: "開啟新視窗") });
@@ -210,6 +230,17 @@ pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool
             Some(A::Monitor) => wins.iter().for_each(|&w| next_monitor(w)),
             Some(A::Color) => if let Some(c) = settings::ask_color(hwnd, mark_colors(|m| m.get(&exe).copied()).unwrap_or(pal().accent)) { set_mark_color(&exe, Some(c)) },
             Some(A::NoColor) => set_mark_color(&exe, None),
+            Some(A::Jump(j)) => {
+                if let Some((target, args)) = jumps.get(j) {
+                    AllowSetForegroundWindow(u32::MAX); // ASFW_ANY: the window it opens may come to the front
+                    if args.trim().is_empty() {
+                        open(&wide(target));
+                    } else {
+                        winrust_common::launch::executable_cmdline(std::path::Path::new(target), args);
+                    }
+                }
+            }
+            Some(A::Caption) => {}
             Some(A::Close) => wins.iter().for_each(|&w| close_window(w)),
             Some(A::Kill) => end_app(&wins, false),
             None => {}

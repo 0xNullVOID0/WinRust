@@ -563,7 +563,8 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             if MHEAD.with_borrow(|h| h.is_some()) && MHEAD_ACT.with_borrow(|a| a.is_some()) {
                 v.push((menu_head_rect(w), Act::MenuHead));
             }
-            v.extend(rows.iter().enumerate().map(|(i, &(t, b))| (r(6, t, w - 6, b), Act::Menu(i as u8))));
+            // a section caption has no rect: it cannot be clicked or lit
+            MITEMS.with_borrow(|m| v.extend(rows.iter().enumerate().filter(|(i, _)| !m.get(*i).is_some_and(|it| it.head)).map(|(i, &(t, b))| (r(6, t, w - 6, b), Act::Menu(i as u8)))));
             // after the rows: the × wins over the row it sits on
             MITEMS.with_borrow(|m| {
                 let closable = rows.iter().enumerate().filter(|(i, _)| m.get(*i).is_some_and(|it| it.close));
@@ -660,11 +661,15 @@ pub struct MItem {
     pub danger: bool,
     pub sep: bool,
     pub close: bool, // a window's row: a × on hover (and a middle click) closes that window only (#401)
+    pub head: bool,  // a section caption (a jump list's "Tasks"): small dim text, not clickable
 }
 
 impl MItem {
     pub fn new(label: impl Into<String>) -> Self {
-        MItem { icon: null_mut(), label: label.into(), hint: "".into(), on: false, danger: false, sep: false, close: false }
+        MItem { icon: null_mut(), label: label.into(), hint: "".into(), on: false, danger: false, sep: false, close: false, head: false }
+    }
+    pub fn head(label: impl Into<String>) -> Self {
+        MItem { head: true, ..MItem::new(label) }
     }
     pub fn closable(mut self) -> Self {
         self.close = true;
@@ -1894,6 +1899,7 @@ unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> bool, [f_txt, 
 /// The menu rows of the macOS style: plain text on the glass; the row under the pointer filled in the system blue with
 /// white text (at once, as on a Mac), a check mark in front of the current choice, shortcuts in grey at the right.
 unsafe fn mac_menu_rows(dc: HDC, rs: &[(RECT, Act)], hot: &dyn Fn(Act) -> bool, [f_txt, f_small, f_gs]: [HFONT; 3]) {
+    menu_heads(dc, f_small, crate::mac::hair());
     MITEMS.with_borrow(|items| {
         let checks = items.iter().any(|it| it.on);
         for (rc, a) in rs.iter() {
@@ -1932,6 +1938,24 @@ unsafe fn mac_menu_rows(dc: HDC, rs: &[(RECT, Act)], hot: &dyn Fn(Act) -> bool, 
             SelectObject(dc, f_txt);
             let col = if it.danger { BAD } else { pal().text };
             text(dc, &it.label, RECT { left: lx, right: rx - match it.hint.chars().count() { 0 => 0, 1..=2 => sc(20), _ => sc(96) }, ..rc }, ink(col), DT_LEFT);
+        }
+    });
+}
+
+/// The section captions of the open menu (a jump list's "Tasks", "Recently closed"): small dim text over their rows, a
+/// line above when they start a new section. They have no rect of their own, so they are drawn from the row layout.
+pub(super) unsafe fn menu_heads(dc: HDC, f_small: HFONT, line: u32) {
+    MITEMS.with_borrow(|items| {
+        if !items.iter().any(|it| it.head) {
+            return;
+        }
+        let w = mw();
+        SelectObject(dc, f_small);
+        for (it, (t, b)) in items.iter().zip(menu_rows().0).filter(|(it, _)| it.head) {
+            if it.sep {
+                fill(dc, r(12, t - 5, w - 12, t - 4), line, 0);
+            }
+            text(dc, &it.label, r(20, t + 8, w - 14, b), pal().dim, DT_LEFT | DT_END_ELLIPSIS);
         }
     });
 }

@@ -118,9 +118,9 @@ pub(super) fn menu_rows() -> (Vec<(i32, i32)>, i32) {
     let mut y = if MHEAD.with_borrow(|h| h.is_some()) { mhead_h() + 9 } else { 6 };
     // a long menu on a small or scaled screen gets lower rows instead of running off it
     let row = MITEMS.with_borrow(|m| {
-        let seps = m.iter().filter(|i| i.sep).count() as i32;
+        let (heads, seps) = (m.iter().filter(|i| i.head).count() as i32, m.iter().filter(|i| i.sep).count() as i32);
         let room = (unsafe { GetSystemMetrics(SM_CYSCREEN) } - bar_h() - sc(24)) * 100 / sc(100).max(1);
-        ((room - y - 6 - 9 * seps) / (m.len() as i32).max(1)).clamp(22, mrow())
+        ((room - y - 6 - MCAPTION * heads - 9 * seps) / (m.len() as i32 - heads).max(1)).clamp(22, mrow())
     });
     let rows = MITEMS.with_borrow(|m| {
         m.iter()
@@ -128,12 +128,21 @@ pub(super) fn menu_rows() -> (Vec<(i32, i32)>, i32) {
                 if it.sep {
                     y += 9;
                 }
-                y += row;
-                (y - row, y)
+                let h = if it.head { MCAPTION } else { row };
+                y += h;
+                (y - h, y)
             })
             .collect()
     });
     (rows, y + 6)
+}
+
+/// Height of a section caption row (logical px).
+const MCAPTION: i32 = 28;
+
+/// Makes the next menu `add` logical px wider than the usual width (long jump list tasks).
+pub fn widen_next_menu(add: i32) {
+    MENU_ADD.set((add, MENU_ADD.get().1));
 }
 
 /// Right-click menu of an empty spot of the bar.

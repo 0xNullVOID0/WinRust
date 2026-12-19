@@ -524,6 +524,8 @@ pub(super) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
         let rs = rects(k);
         if crate::mac() {
             mac_menu_rows(dc, &rs, &hot, [f_txt, f_small, f_gs]);
+        } else {
+            menu_heads(dc, f_small, pal().line);
         }
         MITEMS.with_borrow(|items| {
             for (rc, a) in rs.iter().filter(|_| !crate::mac()) {
