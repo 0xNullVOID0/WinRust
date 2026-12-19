@@ -7,7 +7,7 @@ fn main() {
     println!("cargo:rustc-link-arg=/DELAYLOAD:wlanapi.dll");
     // The graphics backend, file chooser and device panels are optional paths.
     // Keep their DLL initialization out of the default GDI Start menu launch.
-    for dll in ["d2d1", "dwrite", "dxgi", "setupapi", "comdlg32", "iphlpapi", "version", "secur32"] {
+    for dll in ["d2d1", "dwrite", "dxgi", "setupapi", "comdlg32", "iphlpapi", "version", "secur32", "bluetoothapis"] {
         println!("cargo:rustc-link-arg=/DELAYLOAD:{dll}.dll");
     }
     println!("cargo:rustc-link-arg=delayimp.lib");

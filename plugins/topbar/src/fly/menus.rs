@@ -32,7 +32,7 @@ pub(super) fn r(l: i32, t: i32, rr: i32, b: i32) -> RECT {
 pub(super) fn more(tile: u8) -> Option<Act> {
     match tile {
         0 => Some(Act::WifiMore),
-        1 => Some(Act::Settings("ms-settings:bluetooth")),
+        1 => Some(Act::BtMore),
         6 => Some(Act::Settings("ms-settings:network-mobilehotspot")),
         7 if crate::quick::night_strengths() => Some(Act::NightMenu),
         9 => Some(Act::VpnApp),

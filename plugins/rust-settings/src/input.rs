@@ -290,7 +290,13 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                 }
             }
             // never removes: a second click used to unpair the headset someone was trying to connect (#768)
-            Cmd::BtDevice(_) => bt::connect(label.to_string(), ping),
+            Cmd::BtDevice(id) => {
+                if bt::state().paired.iter().any(|d| d.id == id && d.connected) {
+                    bt::disconnect(id, label.to_string(), ping);
+                } else {
+                    bt::connect(id, label.to_string(), ping);
+                }
+            }
             c => {
                 APP.with_borrow_mut(|a| a.armed = None);
                 match c {

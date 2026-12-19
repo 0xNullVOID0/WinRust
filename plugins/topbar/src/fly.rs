@@ -4,6 +4,7 @@ mod appicons;
 mod start;
 mod start_pins_ui;
 mod radio;
+mod bt;
 mod calendar;
 mod tiles;
 mod menus;
@@ -14,6 +15,7 @@ mod ime;
 pub(crate) use appicons::*;
 pub(crate) use start::*;
 use radio::*;
+use bt::*;
 pub(crate) use radio::brightness_fast; // the island reads it for its readout
 use start_pins_ui::*;
 use calendar::*;
@@ -32,6 +34,7 @@ use std::sync::{
 pub enum Kind {
     Quick,
     Wifi,
+    Bt,
     Cal,
     Start,
     Menu, // right-click menu of the bar
@@ -51,6 +54,11 @@ enum Act {
     NightMenu, // the night light tile's arrow: a menu of the filter's strengths
     VpnApp,  // the VPN tile's corner button: Mullvad's window, else Windows' VPN page
     VpnQuit, // the VPN tile's cross: closes Mullvad and its service while the VPN is off
+    BtMore,
+    BtSwitch,
+    BtScan,
+    BtDev(usize),
+    BtOff(usize),
     Net(usize),
     NetOff, // the connected network's Disconnect button (shown on hover)
     Ctx(u8), // an item of the Wi-Fi panel's right-click menu
@@ -179,6 +187,8 @@ const READS_READY: u32 = WM_APP + 1;
 const WIFI_CHANGED: u32 = WM_APP + 2;
 const BRIGHTNESS_CHANGED: u32 = WM_APP + 3;
 const RADIOS_CHANGED: u32 = WM_APP + 4;
+const BT_CHANGED: u32 = WM_APP + 5;
+static BT_NOTE: Mutex<Option<String>> = Mutex::new(None);
 static READ_TARGET: AtomicIsize = AtomicIsize::new(0);
 /// The names apps go by in the Start menu, once load_apps has read it: by exe path and by store app id (both lower case).
 pub(crate) static APP_NAMES: Mutex<Option<(std::collections::HashMap<String, String>, std::collections::HashMap<String, String>)>> = Mutex::new(None);
@@ -252,6 +262,12 @@ thread_local! {
     static QUICK_READ: RefCell<ReadSlot<QuickState>> = const { RefCell::new(ReadSlot::new()) };
     static BRIGHT_READ: RefCell<ReadSlot<i32>> = const { RefCell::new(ReadSlot::new()) };
     static QUICK_CACHE: Cell<QuickState> = const { Cell::new(QuickState { access: false, saver: false, night_light: None, night_k: 0 }) };
+    static BT_DEVS: RefCell<Vec<BtDev>> = const { RefCell::new(Vec::new()) };
+    static BT_ON: Cell<Option<bool>> = const { Cell::new(None) };
+    static BT_READY: Cell<bool> = const { Cell::new(false) };
+    static BT_BUSY: RefCell<Option<(String, bool, u64)>> = const { RefCell::new(None) };
+    static BT_SCAN_SPIN: Cell<u64> = const { Cell::new(0) };
+    static BT_READ: RefCell<ReadSlot<BtSnapshot>> = const { RefCell::new(ReadSlot::new()) };
 }
 
 /// One in-flight query per data source. Opening again or polling while it runs coalesces
@@ -327,8 +343,19 @@ fn networks_changed() {
     wake_reads(READS_READY);
 }
 
+fn bt_devices_changed() {
+    BT_READ.with_borrow_mut(|slot| {
+        slot.invalidate();
+        slot.requested = true;
+    });
+    wake_reads(READS_READY);
+}
+
 /// A radio operation has finished. Ask the current panel for a fresh list, never publish old data.
 pub(crate) fn wifi_changed() { wake_reads(WIFI_CHANGED); }
+
+/// A Bluetooth connect/disconnect finished. Ask the current panel for a fresh list.
+pub(crate) fn bt_changed() { wake_reads(BT_CHANGED); }
 
 /// Radio presence or state finished refreshing in `quick`: resize and repaint Quick Settings if open.
 pub(crate) fn radios_changed() { wake_reads(RADIOS_CHANGED); }
@@ -338,6 +365,7 @@ unsafe fn deliver_reads(hw: HWND, k: Kind) {
     let quick = QUICK_READ.with_borrow_mut(|slot| slot.take(generation));
     let network = NET_READ.with_borrow_mut(|slot| slot.take(generation));
     let bright = BRIGHT_READ.with_borrow_mut(|slot| slot.take(generation));
+    let bt_snap = BT_READ.with_borrow_mut(|slot| slot.take(generation));
     let mut redraw = false;
     if k == Kind::Quick {
         if let Some(s) = quick {
@@ -352,6 +380,32 @@ unsafe fn deliver_reads(hw: HWND, k: Kind) {
     if matches!(k, Kind::Quick | Kind::Wifi) && PASS.with_borrow(|p| p.is_none()) {
         if let Some(n) = network {
             apply_networks(n);
+            redraw = true;
+        }
+    }
+    if k == Kind::Bt {
+        if let Ok(mut n) = BT_NOTE.lock() && let Some(msg) = n.take() {
+            NOTE.set(msg);
+            BT_BUSY.set(None);
+            redraw = true;
+        }
+        if let Some(snap) = bt_snap {
+            let now = unsafe { now_ms() };
+            if snap.on != Some(true) {
+                BT_BUSY.set(None);
+            } else {
+                BT_BUSY.with_borrow_mut(|busy| {
+                    if let Some((id, want, started)) = busy.as_ref() {
+                        let settled = snap.devs.iter().find(|d| d.id == *id).is_some_and(|d| d.connected == *want);
+                        if settled || now.saturating_sub(*started) > 15_000 {
+                            *busy = None;
+                        }
+                    }
+                });
+            }
+            BT_ON.set(snap.on);
+            BT_DEVS.set(snap.devs);
+            BT_READY.set(true);
             redraw = true;
         }
     }
@@ -371,6 +425,9 @@ unsafe fn deliver_reads(hw: HWND, k: Kind) {
         if NET_READ.with_borrow_mut(|slot| slot.start(generation, move || unsafe { read_nets(scan) })) {
             SCAN_NETWORKS.set(false);
         }
+    }
+    if k == Kind::Bt {
+        BT_READ.with_borrow_mut(|slot| slot.start(generation, read_bt));
     }
 }
 
@@ -601,6 +658,24 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v.push((r(12, h - 44, w - 84, h - 8), Act::Settings("ms-settings:network-wifi")));
             v.push((r(w - 80, h - 44, w - 12, h - 8), Act::Settings("ms-settings:network-vpn"))); // #340
             v.extend(ctx_rects()); // last: on top of the rows
+            v
+        }
+        Kind::Bt => {
+            let rows = bt_rows().0;
+            let mut v = Vec::with_capacity(rows.len() + 4);
+            BT_DEVS.with_borrow(|devs| {
+                for (i, &(t, b)) in rows.iter().enumerate() {
+                    v.push((r(12, t, w - 12, b), Act::BtDev(i)));
+                    if devs.get(i).is_some_and(|d| d.connected) {
+                        v.push((r(w - 12 - 108, t + 14, w - 24, b - 14), Act::BtOff(i)));
+                    }
+                }
+            });
+            v.push((r(w - 58, 18, w - 16, 42), Act::BtSwitch));
+            if BT_ON.get() == Some(true) {
+                v.push((r(w - 96, 14, w - 64, 46), Act::BtScan));
+            }
+            v.push((r(12, h - 44, w - 12, h - 8), Act::Settings("ms-settings:bluetooth")));
             v
         }
         Kind::Menu => {
@@ -986,15 +1061,16 @@ unsafe fn resize_state_panel(hw: HWND, k: Kind) {
 }
 
 unsafe fn begin_state_reads(hw: HWND, k: Kind) {
-    if !matches!(k, Kind::Quick | Kind::Wifi) {
+    if !matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt) {
         return;
     }
     READ_GENERATION.set(READ_GENERATION.get() + 1);
     READ_TARGET.store(hw as isize, Relaxed);
     SCAN_NETWORKS.set(k == Kind::Wifi);
-    NET_READ.with_borrow_mut(|slot| slot.requested = true);
+    NET_READ.with_borrow_mut(|slot| slot.requested = matches!(k, Kind::Quick | Kind::Wifi));
     QUICK_READ.with_borrow_mut(|slot| slot.requested = k == Kind::Quick);
     BRIGHT_READ.with_borrow_mut(|slot| slot.requested = k == Kind::Quick);
+    BT_READ.with_borrow_mut(|slot| slot.requested = k == Kind::Bt);
     deliver_reads(hw, k);
 }
 
@@ -1048,7 +1124,7 @@ fn flyout_x(k: Kind, w: i32, sw: i32, bar_x: i32, bar_w: i32, start_left: bool, 
         Kind::Start if start_left => bar_x,
         Kind::Start => bar_x + (bar_w - w) / 2,
         Kind::Menu => menu_x,
-        Kind::Quick | Kind::Wifi | Kind::Cal => bar_x + bar_w - w,
+        Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Cal => bar_x + bar_w - w,
     };
     raw.min(hi).max(margin)
 }
@@ -1093,6 +1169,15 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
                 CONN.set(None);
                 NO_ACCESS.set(false);
                 NET_READY.set(false);
+            }
+            Kind::Bt => {
+                BT_DEVS.set(Vec::new());
+                BT_READY.set(false);
+                BT_BUSY.set(None);
+                BT_ON.set(crate::quick::bluetooth());
+                if let Ok(mut n) = BT_NOTE.lock() {
+                    *n = None;
+                }
             }
             Kind::Quick => {
                 read_volume();
@@ -1196,7 +1281,7 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
             force_fg(hw);
         }
         crate::liquid::note("open: focused");
-        if matches!(k, Kind::Quick | Kind::Wifi | Kind::Cal) {
+        if matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Cal) {
             SetTimer(hw, 1, 1000, None);
         }
         SetTimer(hw, 3, 15, None);
@@ -1285,6 +1370,47 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             slide(a, x, rect);
         }
         Act::WifiMore => toggle(Kind::Wifi),
+        Act::BtMore => toggle(Kind::Bt),
+        Act::BtSwitch => match BT_ON.get().or_else(crate::quick::bluetooth) {
+            Some(on) => {
+                let next = !on;
+                BT_ON.set(Some(next));
+                NOTE.set(String::new());
+                if next {
+                    BT_READY.set(false);
+                } else {
+                    BT_DEVS.set(Vec::new());
+                    BT_BUSY.set(None);
+                }
+                crate::quick::set(false, next);
+                resize_state_panel(FH.get(), Kind::Bt);
+                InvalidateRect(FH.get(), null(), 0);
+            }
+            None => {
+                crate::quick::refresh();
+                open(&wide("ms-settings:bluetooth"));
+                close();
+            }
+        },
+        Act::BtScan => {
+            BT_SCAN_SPIN.set(now_ms());
+            bt_devices_changed();
+            InvalidateRect(FH.get(), null(), 0);
+        }
+        Act::BtDev(i) => {
+            let dev = BT_DEVS.with_borrow(|d| d.get(i).cloned());
+            if let Some(d) = dev.filter(|d| !d.connected) && BT_BUSY.with_borrow(|b| b.as_ref().is_none_or(|(id, _, _)| *id != d.id)) {
+                bt_toggle_conn(d, true);
+                InvalidateRect(FH.get(), null(), 0);
+            }
+        }
+        Act::BtOff(i) => {
+            let dev = BT_DEVS.with_borrow(|d| d.get(i).cloned());
+            if let Some(d) = dev.filter(|d| d.connected) && BT_BUSY.with_borrow(|b| b.as_ref().is_none_or(|(id, _, _)| *id != d.id)) {
+                bt_toggle_conn(d, false);
+                InvalidateRect(FH.get(), null(), 0);
+            }
+        }
         Act::WifiScan => {
             SCAN_SPIN.set(now_ms());
             SCAN_NETWORKS.set(true);
@@ -2132,6 +2258,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         READS_READY => deliver_reads(hw, k),
         WIFI_CHANGED if matches!(k, Kind::Quick | Kind::Wifi) => networks_changed(),
+        BT_CHANGED if k == Kind::Bt => bt_devices_changed(),
         BRIGHTNESS_CHANGED if k == Kind::Quick => {
             BRIGHT_READ.with_borrow_mut(|slot| {
                 slot.invalidate();
@@ -2139,13 +2266,16 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             });
             deliver_reads(hw, k);
         }
-        RADIOS_CHANGED if k == Kind::Quick => {
+        RADIOS_CHANGED if matches!(k, Kind::Quick | Kind::Bt) => {
             if crate::quick::take_radio_denied() {
                 // the radio refused the switch, it was not lost: say so and show the page that holds the setting
                 NOTE.set(t!("Windows не разрешает приложениям управлять радио, открываю параметры", "Windows does not let apps control radios, opening Settings", ja: "Windows がアプリによる無線の操作を許可していません。設定を開きます", pt: "O Windows não permite que aplicativos controlem os rádios, abrindo as Configurações", zh: "Windows 不允许应用控制无线电，正在打开设置", es: "Windows no permite que las aplicaciones controlen las radios; abriendo Configuración", de: "Windows lässt Apps die Funkgeräte nicht steuern, Einstellungen werden geöffnet", fr: "Windows n’autorise pas les applications à contrôler les radios, ouverture des Paramètres", tr: "Windows uygulamaların telsizleri denetlemesine izin vermiyor, Ayarlar açılıyor", tw: "Windows 不允許應用程式控制無線電，正在開啟設定").into());
                 open(&wide("ms-settings:privacy-radios"));
                 close();
                 return 0;
+            }
+            if k == Kind::Bt {
+                bt_devices_changed();
             }
             resize_state_panel(hw, k);
             InvalidateRect(hw, null(), 0);
@@ -2203,7 +2333,10 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             if k == Kind::Wifi && PASS.with_borrow(|p| p.is_none()) {
                 NET_READ.with_borrow_mut(|slot| slot.requested = true);
             }
-            if matches!(k, Kind::Quick | Kind::Wifi) {
+            if k == Kind::Bt {
+                BT_READ.with_borrow_mut(|slot| slot.requested = true);
+            }
+            if matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt) {
                 deliver_reads(hw, k);
             }
             InvalidateRect(hw, null(), 0);
