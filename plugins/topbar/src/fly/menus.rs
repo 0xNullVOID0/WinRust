@@ -53,8 +53,8 @@ pub(super) fn power_face(p: u8) -> (&'static str, &'static str) {
         1 => ("\u{E708}", t!("Сон", "Sleep", ja: "スリープ", pt: "Suspender", zh: "睡眠")),
         2 => ("\u{E777}", t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启")),
         3 => ("\u{E7E8}", t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机")),
-        // Segoe Fluent's half-drawn power ring; the older icon font has no such glyph, so a clock there
-        _ => (if winrust_common::style::icon_face() == "Segoe Fluent Icons" { "\u{F83D}" } else { "\u{E823}" }, t!("Гибернация", "Hibernate", ja: "休止状態", pt: "Hibernar", zh: "休眠")),
+        // the pill's clock glyph: Segoe Fluent's power ring is half drawn, so both places share the clock
+        _ => (crate::hibernate_glyph(), t!("Гибернация", "Hibernate", ja: "休止状態", pt: "Hibernar", zh: "休眠")),
     }
 }
 
