@@ -994,8 +994,7 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let tg = hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick));
     wash(dc, grp, tg * 0.1 + press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)) * 0.07, sc(8));
     SelectObject(dc, f_small);
-    let lang = LANG_LABEL.with_borrow(|label| shelf::short_lang(label)); // EN, AR: two letters, as on the notch
-    text(dc, &lang, cell(tb.left, st.lang), mix(ink, pal().dim, 0.3), DT_CENTER);
+    paint_language(dc, cell(tb.left, st.lang), mix(ink, pal().dim, 0.3));
     net_icon(dc, tb.left + st.wifi.0, mid, st.wifi.1, f_glyph);
     SelectObject(dc, f_glyph);
     let (vol, muted) = VOL.get();
