@@ -101,13 +101,16 @@ pub(super) fn record_rename(from: &Path, new: &str) {
 
 /// `paths` moved / copied into `dir` by the shell; remembers the destinations when the result is unambiguous
 /// (local paths, no name clash: the shell asks about those, so the new name is not known here).
-pub(super) fn shell_paste(h: HWND, cut: bool, paths: &[PathBuf], dir: &Path) {
+/// true = all of it was done; false = the shell failed or the user cancelled.
+pub(super) fn shell_paste(h: HWND, cut: bool, paths: &[PathBuf], dir: &Path) -> bool {
     let plan: Vec<(PathBuf, PathBuf)> = if jobs::clashes(paths, dir) {
         Vec::new()
     } else {
         paths.iter().filter_map(|p| p.file_name().map(|n| (p.clone(), dir.join(n)))).collect()
     };
-    match sh::fileop(h, if cut { sh::Op::Move } else { sh::Op::Copy }, paths, &dir.to_path_buf()) {
+    let outcome = sh::fileop(h, if cut { sh::Op::Move } else { sh::Op::Copy }, paths, &dir.to_path_buf());
+    let done = matches!(outcome, sh::Outcome::Done);
+    match outcome {
         sh::Outcome::Done => {
             if plan.len() == paths.len() && plan.iter().all(|(src, dst)| !pins::same_path(src, dst) && fs::symlink_metadata(dst).is_ok()) {
                 if cut { record(UndoAction::Move(plan)); }
@@ -124,6 +127,7 @@ pub(super) fn shell_paste(h: HWND, cut: bool, paths: &[PathBuf], dir: &Path) {
             }
         }
     }
+    done
 }
 
 /// Moves items into a folder through the shell and records the undo (drag onto a folder icon, a tab, ...).
@@ -133,10 +137,11 @@ pub(super) fn move_to(h: HWND, paths: &[PathBuf], dir: &Path) {
 
 /// Delete to the Recycle Bin through the shell. The progress sink reports the recycle-bin items created by this
 /// operation, so there is no full "scan every drive before and after" on the UI thread.
-pub(super) fn delete_to_bin(h: HWND, paths: &[PathBuf], _dir: &Path) {
+/// true = all of it was deleted; false = the shell failed or the user cancelled.
+pub(super) fn delete_to_bin(h: HWND, paths: &[PathBuf], _dir: &Path) -> bool {
     let r = sh::delete_recycle(h, paths);
     if matches!(r.outcome, sh::Outcome::Cancelled) {
-        return;
+        return false;
     }
     let mut fresh: Vec<recycle::Item> = r.new_paths.iter().filter_map(|p| recycle::item_for_data(p)).collect();
     if fresh.is_empty() && !r.deleted.is_empty() {
@@ -148,6 +153,7 @@ pub(super) fn delete_to_bin(h: HWND, paths: &[PathBuf], _dir: &Path) {
     } else if !r.deleted.is_empty() || (matches!(r.outcome, sh::Outcome::Done) && paths.iter().any(|p| fs::symlink_metadata(p).is_err())) {
         record_unsupported(); // went somewhere we cannot put back (a phone, a permanent delete)
     }
+    matches!(r.outcome, sh::Outcome::Done)
 }
 
 /// Removes a folder / empty file made by New folder / New text document, never anything that has been filled in

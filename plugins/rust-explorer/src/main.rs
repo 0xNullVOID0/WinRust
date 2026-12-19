@@ -47,6 +47,7 @@ mod undo; // Ctrl+Z: the undo stack for file operations made through this window
 mod menus;
 mod openwith; // "Open with…": Windows' picker, else our own list of the file type's programs (#667)
 mod appchooser; // the "Choose an app" window of "Open with…": every app that can open the file, a search field, "Browse…" last
+mod drop_effect;
 mod startup;
 mod navigate;
 mod finding;
@@ -1057,14 +1058,13 @@ mod sh {
     #[implement(IDropTarget)]
     struct DropT { main: isize, own: isize, dragged: std::cell::RefCell<Vec<PathBuf>>, lit: std::cell::Cell<isize>, helper: Option<IDropTargetHelper> }
 
-    /// Same drive moves, another drive copies, Ctrl forces a copy, Shift a move, like Explorer.
-    fn copies(k: MODIFIERKEYS_FLAGS, from: Option<&PathBuf>, to: &std::path::Path) -> bool {
-        k.0 & 8 != 0 || (k.0 & 4 == 0 && from.and_then(|p| p.components().next()) != to.components().next()) // 8 = MK_CONTROL, 4 = MK_SHIFT
+    fn transfer(keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT, paths: &[PathBuf], to: &std::path::Path) -> DROPEFFECT {
+        DROPEFFECT(super::drop_effect::choose(keys.0, allowed.0, paths, to))
     }
 
     /// What a drop onto `to` really has to do: nothing for a folder onto itself, or a move into the folder it is in.
     pub(super) fn to_do(paths: Vec<PathBuf>, to: &std::path::Path, copy: bool) -> Vec<PathBuf> {
-        paths.into_iter().filter(|p| p != to && (copy || p.parent() != Some(to))).collect()
+        paths.into_iter().filter(|p| !to.starts_with(p) && (copy || p.parent() != Some(to))).collect()
     }
 
     impl DropT {
@@ -1120,9 +1120,10 @@ mod sh {
             unsafe {
                 *e = match to {
                     None => DROPEFFECT_NONE,
-                    Some(to) if super::is_bin(&to) => DROPEFFECT_MOVE,
-                    Some(to) if copies(k, self.dragged.borrow().first(), &to) => DROPEFFECT_COPY,
-                    Some(_) => DROPEFFECT_MOVE,
+                    Some(to) if super::is_bin(&to) => {
+                        if self.dragged.borrow().is_empty() { DROPEFFECT_NONE } else { DROPEFFECT(DROPEFFECT_MOVE.0 & (*e).0) }
+                    }
+                    Some(to) => transfer(k, *e, &self.dragged.borrow(), &to),
                 }
             };
         }
@@ -1159,6 +1160,8 @@ mod sh {
             Ok(())
         }
         fn Drop(&self, o: Ref<'_, IDataObject>, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
+            let allowed = unsafe { *e };
+            unsafe { *e = DROPEFFECT_NONE };
             let to = self.target(pt);
             self.unlight();
             if super::desk::dragging() {
@@ -1176,9 +1179,14 @@ mod sh {
             let paths = hdrop_paths(o.ok()?)?;
             if super::is_bin(&to) {
                 // onto the Recycle Bin icon: into the bin, undoable, like Explorer
-                unsafe { *e = DROPEFFECT_MOVE };
+                if paths.is_empty() || allowed.0 & DROPEFFECT_MOVE.0 == 0 {
+                    self.notify_drop(&o, pt, DROPEFFECT_NONE);
+                    return Ok(());
+                }
                 self.notify_drop(&o, pt, DROPEFFECT_MOVE);
-                super::undo::delete_to_bin(self.main as *mut c_void, &paths, &to);
+                if super::undo::delete_to_bin(self.main as *mut c_void, &paths, &to) {
+                    unsafe { *e = DROPEFFECT_MOVE }; // the source hears "moved" only when it was
+                }
                 unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::WM_APP, WPARAM(0), LPARAM(0)); }
                 return Ok(());
             }
@@ -1189,17 +1197,18 @@ mod sh {
                 unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::WM_APP, WPARAM(0), LPARAM(0)); }
                 return if failed == 0 { Ok(()) } else { Err(E_FAIL.into()) };
             }
-            let copy = copies(k, paths.first(), &to);
+            let eff = transfer(k, allowed, &paths, &to);
+            let copy = eff == DROPEFFECT_COPY;
             let paths = to_do(paths, &to, copy);
-            if paths.is_empty() {
+            if paths.is_empty() || eff == DROPEFFECT_NONE {
                 unsafe { *e = DROPEFFECT_NONE };
                 self.notify_drop(&o, pt, DROPEFFECT_NONE);
                 return Ok(());
             }
-            let eff = if copy { DROPEFFECT_COPY } else { DROPEFFECT_MOVE };
-            unsafe { *e = eff };
             self.notify_drop(&o, pt, eff);
-            super::undo::shell_paste(self.main as *mut c_void, !copy, &paths, &to);
+            if super::undo::shell_paste(self.main as *mut c_void, !copy, &paths, &to) {
+                unsafe { *e = eff }; // the source hears what was done only when it was
+            }
             unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::WM_APP, WPARAM(0), LPARAM(0)); }
             Ok(())
         }
@@ -1214,7 +1223,7 @@ mod sh {
     /// Files dropped onto a tab go into that tab's folder; held over another tab for a moment, that tab opens, so they
     /// can be dropped into its list (or a second window's) instead.
     #[implement(IDropTarget)]
-    struct TabDrop { main: isize, chrome: isize, first: std::cell::RefCell<Option<PathBuf>> }
+    struct TabDrop { main: isize, chrome: isize, dragged: RefCell<Vec<PathBuf>> }
 
     thread_local! { static OVER: std::cell::Cell<Option<(usize, std::time::Instant)>> = const { std::cell::Cell::new(None) }; }
 
@@ -1230,8 +1239,8 @@ mod sh {
             dir.is_dir().then_some((i, dir))
         }
 
-        fn over(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL) -> DROPEFFECT {
-            let Some((i, _)) = self.target(pt) else {
+        fn over(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL, allowed: DROPEFFECT) -> DROPEFFECT {
+            let Some((i, to)) = self.target(pt) else {
                 OVER.set(None);
                 return DROPEFFECT_NONE;
             };
@@ -1246,36 +1255,39 @@ mod sh {
                 }
                 _ => OVER.set(Some((i, std::time::Instant::now()))),
             }
-            if copies(k, self.first.borrow().as_ref(), &self.target(pt).map(|t| t.1).unwrap_or_default()) { DROPEFFECT_COPY } else { DROPEFFECT_MOVE }
+            transfer(k, allowed, &self.dragged.borrow(), &to)
         }
     }
 
     impl IDropTarget_Impl for TabDrop_Impl {
         fn DragEnter(&self, o: Ref<'_, IDataObject>, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
-            *self.first.borrow_mut() = o.ok().ok().and_then(|o| hdrop_paths(o).ok()).and_then(|v| v.into_iter().next());
-            unsafe { *e = self.over(k, pt) };
+            *self.dragged.borrow_mut() = o.ok().and_then(hdrop_paths).unwrap_or_default();
+            unsafe { *e = self.over(k, pt, *e) };
             Ok(())
         }
-        fn DragOver(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> { unsafe { *e = self.over(k, pt) }; Ok(()) }
+        fn DragOver(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> { unsafe { *e = self.over(k, pt, *e) }; Ok(()) }
         fn DragLeave(&self) -> Result<()> { OVER.set(None); Ok(()) }
         fn Drop(&self, o: Ref<'_, IDataObject>, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
             OVER.set(None);
+            let allowed = unsafe { *e };
             unsafe { *e = DROPEFFECT_NONE };
             let Some((_, to)) = self.target(pt) else { return Ok(()) };
             let paths = hdrop_paths(o.ok()?)?;
-            // like the list: same drive moves, other drive copies, Ctrl forces copy; a folder never goes into itself
-            let copy = copies(k, paths.first(), &to);
+            // a folder never goes into itself
+            let eff = transfer(k, allowed, &paths, &to);
+            let copy = eff == DROPEFFECT_COPY;
             let paths: Vec<PathBuf> = to_do(paths, &to, copy).into_iter().filter(|p| !to.starts_with(p)).collect();
-            if paths.is_empty() { return Ok(()); }
-            unsafe { *e = if copy { DROPEFFECT_COPY } else { DROPEFFECT_MOVE } };
-            super::undo::shell_paste(self.main as *mut c_void, !copy, &paths, &to);
+            if paths.is_empty() || eff == DROPEFFECT_NONE { return Ok(()); }
+            if super::undo::shell_paste(self.main as *mut c_void, !copy, &paths, &to) {
+                unsafe { *e = eff };
+            }
             unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), WM_APP, WPARAM(0), LPARAM(0)); }
             Ok(())
         }
     }
 
     pub fn register_tab_drop(chrome: *mut c_void, main: isize) -> Result<()> {
-        let t: IDropTarget = TabDrop { main, chrome: chrome as isize, first: Default::default() }.into();
+        let t: IDropTarget = TabDrop { main, chrome: chrome as isize, dragged: Default::default() }.into();
         unsafe { RegisterDragDrop(HWND(chrome), &t) }
     }
 
@@ -1287,6 +1299,7 @@ mod sh {
         fn a_drop_that_changes_nothing_is_skipped() {
             let p = |s: &str| PathBuf::from(s);
             let to = p(r"C:\a");
+            assert!(super::to_do(vec![p(r"C:\a")], &p(r"C:\a\child"), true).is_empty());
             let list = || vec![p(r"C:\a"), p(r"C:\a\x.txt"), p(r"C:\b\y.txt")];
             assert_eq!(super::to_do(list(), &to, false), [p(r"C:\b\y.txt")]);
             assert_eq!(super::to_do(list(), &to, true), [p(r"C:\a\x.txt"), p(r"C:\b\y.txt")]); // Ctrl: a copy next to it
@@ -1295,12 +1308,14 @@ mod sh {
         #[test]
         fn ctrl_copies_and_shift_moves_like_explorer() {
             let (c, d) = (PathBuf::from(r"C:\a\x.txt"), PathBuf::from(r"D:\b"));
-            let copies = |keys, to: &PathBuf| super::copies(super::MODIFIERKEYS_FLAGS(keys), Some(&c), to);
+            let any = super::DROPEFFECT(super::DROPEFFECT_COPY.0 | super::DROPEFFECT_MOVE.0);
+            let effect = |keys, to: &PathBuf| super::transfer(super::MODIFIERKEYS_FLAGS(keys), any, std::slice::from_ref(&c), to);
+            let copies = |keys, to: &PathBuf| effect(keys, to) == super::DROPEFFECT_COPY;
             assert!(copies(0, &d)); // another drive copies
             assert!(!copies(0, &PathBuf::from(r"C:\b"))); // the same drive moves
             assert!(copies(8, &PathBuf::from(r"C:\b"))); // Ctrl
             assert!(!copies(4, &d)); // Shift
-            assert!(copies(12, &d)); // Ctrl wins over Shift
+            assert!(effect(12, &d) == super::DROPEFFECT_NONE); // both ask for a shortcut: never a transfer
         }
 
         #[test]
