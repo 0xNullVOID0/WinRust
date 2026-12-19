@@ -239,6 +239,7 @@ pub(super) unsafe fn reload_icons() {
         icons.clear();
     });
     fly::clear_icons();
+    second::clear_icons();
     refresh_buttons();
 }
 

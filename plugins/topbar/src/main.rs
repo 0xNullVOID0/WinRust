@@ -45,10 +45,12 @@ mod lang;
 mod settings;
 mod shared; // the look files other programs may write
 mod second; // a bar on every other monitor
+mod dnd; // files dragged over the bars: held over a button they bring its window forward
 mod workarea; // the strip a monitor's bar reserves: pure geometry, testable on the host
 mod pinmatch; // which pin a window belongs to: pure, testable on the host
 mod start_pins; // Start menu Pinned Start Apps and Pinned Groups: pure, testable on the host
 mod loose; // which loose .exe files rust-search finds become Start rows: pure, testable on the host
+mod dropopen; // what a drop on an app's button does: pure, testable on the host
 mod notif; // notifications under the calendar
 mod rem; // reminders of the calendar
 mod shelf; // the notch a dock that got out of the way leaves at the bottom edge
@@ -460,8 +462,6 @@ thread_local! {
     static FS_LEFT: Cell<u64> = const { Cell::new(0) }; // when Alt+Tab last picked another window than the fullscreen one
 }
 
-thread_local! { static DRAG_OVER: Cell<i32> = const { Cell::new(NONE) }; }
-
 
 const CHARGE_BARS: i32 = 4;
 const CHARGE_STEP_MS: u64 = 400; // one bar more per step
@@ -479,7 +479,7 @@ const DESKTOP_SWIPE: u32 = WM_USER + 449;
 
 
 thread_local! {
-    static FONTS: Cell<([HFONT; 4], u64)> = const { Cell::new(([null_mut(); 4], 0)) };
+    static FONTS: Cell<[([HFONT; 4], u64); 2]> = const { Cell::new([([null_mut(); 4], 0); 2]) }; // the last two sets: the primary scale and that of a monitor with its own DPI
 }
 
 // ---------- input ----------
@@ -759,6 +759,7 @@ unsafe fn appbar_new(hwnd: HWND) {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_SETTINGCHANGE { clear_clock_date(); } // regional formats can change during the day
+    if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP) { dnd::bar_press(msg == WM_LBUTTONDOWN); }
     if (msg == WM_THEMECHANGED || (msg == WM_SETTINGCHANGE && wp == 0)) && i18n::style::refresh_windows_look() {
         // A saved look can change the bar's shape and opacity too, not just its RGB palette.
         if BAR.load(Relaxed) != 0 { relook(true); }
@@ -884,7 +885,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             refresh_lang();
         }
-        WM_TIMER if wp == LANG_TIMER => refresh_lang(),
+        WM_TIMER if wp == LANG_TIMER => {
+            refresh_lang();
+            dnd::poll(); // a drag held over a button of an elevated bar (no drop target there) brings its window forward
+        }
         LANG_READY => lang_ready(hwnd),
         WM_TIMER if wp == 9 => _ = InvalidateRect(hwnd, null(), 0), // the next charging bar
         WM_TIMER if wp == 4 => {
@@ -975,7 +979,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 refresh_windows(); // safety net for a window event the hook did not report
             }
             fs_update(hwnd); // style switches (auto-hide, dock) take effect without a window event
-            drag_hover(hwnd);
             keep_in_place(hwnd);
             repaint_if_changed(hwnd, true);
         }
@@ -1230,11 +1233,8 @@ fn main() {
         ChangeWindowMessageFilterEx(hwnd, SH_MSG.get(), MSGFLT_ALLOW, null_mut());
         ChangeWindowMessageFilterEx(hwnd, CALLBACK, MSGFLT_ALLOW, null_mut());
         ChangeWindowMessageFilterEx(hwnd, TB_MSG.get(), MSGFLT_ALLOW, null_mut()); // explorer restarted (it runs unelevated)
-        // files dragged from a normal-rights app onto the (elevated) bar: Start button = add to Start, elsewhere = pin
-        DragAcceptFiles(hwnd, 1);
-        for m in [WM_DROPFILES, 0x49 /* WM_COPYGLOBALDATA */, WM_COPYDATA] {
-            ChangeWindowMessageFilterEx(hwnd, m, MSGFLT_ALLOW, null_mut());
-        }
+        dnd::register(hwnd, false);
+        ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, null_mut());
         let fc = wide("topbar_trayfly");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(fly_proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: fc.as_ptr(), ..zeroed() });
         TRAYFLY.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, fc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));

@@ -293,23 +293,50 @@ pub(super) unsafe fn pin_exe(path: &str, args: &str) {
     }
 }
 
-/// Files dropped on the bar: on the Start button they are added to Start (the panel opens and the new row pulses),
-/// anywhere else they are pinned to the bar.
+/// The primary bar uses its own layout to resolve the client point of a WM_DROPFILES drop.
 pub(super) unsafe fn on_drop(hwnd: HWND, hd: HDROP) {
     let mut pt: POINT = zeroed();
     DragQueryPoint(hd, &mut pt);
+    let files = dropped_files(hd);
+    DragFinish(hd);
+    drop_files(hwnd, hit(hwnd, pt.x, pt.y), files);
+}
+
+/// The paths in a CF_HDROP block (which stays the caller's).
+pub(super) unsafe fn dropped_files(hd: HDROP) -> Vec<String> {
     let n = DragQueryFileW(hd, u32::MAX, null_mut(), 0);
-    let files: Vec<String> = (0..n)
+    (0..n)
         .map(|i| {
             let len = DragQueryFileW(hd, i, null_mut(), 0) as usize;
             let mut b = vec![0u16; len + 1];
             DragQueryFileW(hd, i, b.as_mut_ptr(), b.len() as u32);
             String::from_utf16_lossy(&b[..len])
         })
-        .collect();
-    DragFinish(hd);
-    let h = hit(hwnd, pt.x, pt.y);
-    press(if h == NONE { 0 } else { h });
+        .collect()
+}
+
+/// The program the app button `h` stands for and the arguments its shortcut passes, and whether it is the file manager's:
+/// a pin's target, or the exe of the button's window. None for anything that is not an app button.
+fn button_app(h: i32) -> Option<(String, String, bool)> {
+    if h < 1 {
+        return None;
+    }
+    let (pin, window) = BTNS.with_borrow(|b| b.get(h as usize).map(|btn| (btn.pin, btn.wins.first().copied())))?;
+    if let Some(i) = pin {
+        let (lnk, args, manager) = PINS.with_borrow(|p| p.get(i).map(|p| (p.lnk.clone(), p.args.clone(), p.file_manager)))?;
+        // Never launch the icon provider of a namespace shortcut. Release both borrows before calling COM.
+        let exe = if manager { String::new() } else { unsafe { file_manager::link_path(&lnk) }.unwrap_or_default() };
+        return Some((exe, args, manager));
+    }
+    window.map(|w| (unsafe { exe_of(w) }, String::new(), false))
+}
+
+/// `files` dropped on the button `h` of the bar `hwnd` (that bar's hit test): Start adds them to Start, an app's button has
+/// the app open them (like Windows' own taskbar), anywhere else pins.
+pub(super) unsafe fn drop_files(hwnd: HWND, h: i32, files: Vec<String>) {
+    if hwnd == BAR.load(Relaxed) as HWND {
+        press(if h == NONE { 0 } else { h });
+    }
     if h == 0 {
         let added: Vec<&String> = files.iter().filter(|f| fly::start_pin(f)).collect();
         let name = |p: &str| std::path::Path::new(p).file_stem().unwrap_or_default().to_string_lossy().to_string();
@@ -321,7 +348,17 @@ pub(super) unsafe fn on_drop(hwnd: HWND, hd: HDROP) {
             1 => format!("Added to Start: {}", name(added[0])),
             n => format!("Added {n} items to Start"),
         });
-    } else {
+    } else if let Some((exe, args, manager)) = button_app(h) {
+        // the app that starts from here must be allowed to come to the front, the bar never holds the foreground
+        AllowSetForegroundWindow(u32::MAX); // ASFW_ANY
+        match dropopen::plan(&exe, manager) {
+            dropopen::Plan::Open => {
+                winrust_common::launch::open_files_with(&exe, &args, &files);
+            }
+            dropopen::Plan::Folders => files.iter().filter(|f| std::path::Path::new(f).is_dir()).for_each(|f| activate::open(&wide(f))),
+            dropopen::Plan::Nothing => {}
+        }
+    } else if h < 1 {
         files.iter().for_each(|f| pin_exe(f, ""));
         refresh_buttons();
     }

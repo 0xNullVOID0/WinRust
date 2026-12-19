@@ -61,7 +61,7 @@ pub(super) unsafe fn app_menu(hwnd: HWND, h: i32) {
 
 /// The same menu for another monitor's bar: `on` is `(screen x, bar, bar at the top)`, and the menu opens there, over
 /// that bar, instead of above the primary bar's button.
-pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, RECT, bool)>) {
+pub(super) unsafe fn app_menu_on(hwnd: HWND, h: i32, on: Option<(i32, HWND, bool)>) {
     #[derive(Clone, Copy)]
     enum A {
         Win(HWND),

@@ -8,23 +8,6 @@ thread_local! {
     pub(super) static WAS_MAX: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Something dragged from another window and held over an app button brings that app forward (#265).
-// shortcut: polled by the 1 s tick, so 1-2 s; an OLE drop target if that feels slow
-pub(super) unsafe fn drag_hover(hwnd: HWND) {
-    let mut p = POINT { x: 0, y: 0 };
-    GetCursorPos(&mut p);
-    // our own presses are in BUTTON_DRAG: not a drag from outside
-    let held = GetAsyncKeyState(VK_LBUTTON as i32) < 0 && BUTTON_DRAG.with_borrow(|d| d.is_none()) && WindowFromPoint(p) == hwnd;
-    let mut h = NONE;
-    if held {
-        ScreenToClient(hwnd, &mut p);
-        h = hit(hwnd, p.x, p.y);
-    }
-    if DRAG_OVER.replace(h) != h || button_key(h).is_none() { return; }
-    let w = BTNS.with_borrow(|b| b.get(h as usize).and_then(|b| b.wins.first().copied()));
-    if let Some(w) = w.filter(|&w| GetForegroundWindow() != w) { bring(w); }
-}
-
 /// SetForegroundWindow that also works when the request comes from a keyboard hook (we have not "received input" then).
 pub(super) unsafe fn force_fg(hw: HWND) {
     winrust_common::fg::force(hw);

@@ -102,7 +102,7 @@ pub(crate) unsafe fn status() -> (Status, [i32; 4]) {
     let [_, f_small, f_glyph, _] = bar_fonts();
     let pct = BAT.get().0;
     let u = side().1 * crate::SCALE.get();
-    let key = crate::FONTS.get().1 ^ key_of((pct, u.to_bits())) | 1;
+    let key = crate::FONTS.get()[0].1 ^ key_of((pct, u.to_bits())) | 1;
     let (k, st, ink) = STATUS.get();
     if k == key {
         return (st, ink);

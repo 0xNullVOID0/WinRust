@@ -46,6 +46,7 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
         return; // only whole windows (not carets, cursors, parts of controls)
     }
     if ev == 0x8001 || (ev == 0x8003 && IsWindowVisible(w) == 0) {
+        if ev == 0x8001 { dnd::note_window(w, false); }
         sw_remove_window(w); // EVENT_OBJECT_DESTROY / HIDE (including apps that close to the tray)
     }
     let bar = BAR.load(Relaxed) as HWND;
@@ -63,6 +64,7 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
                 update_remote_fg(w);
             }
             if pid == windows_sys::Win32::System::Threading::GetCurrentProcessId() { return; }
+            dnd::note_window(w, true);
             island::wake(); // back on top of the newly active app at once
             shelf::update(); // the dot under the app in front
             fs_update(bar); // EVENT_SYSTEM_FOREGROUND: the active button and fullscreen may change
