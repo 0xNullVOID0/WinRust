@@ -105,6 +105,55 @@ pub fn executable_args(exe: &Path, args: &[&str]) -> bool {
     Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
 }
 
+/// Keep the shortcut's arguments intact, including profiles and quoted paths.
+fn shortcut_line(exe: &str, args: &str) -> String {
+    let mut line = quoted_arg(exe);
+    if !args.trim().is_empty() {
+        line.push(' ');
+        line.push_str(args.trim());
+    }
+    line
+}
+
+/// Shift+click starts one instance, even with no files. A non-program shortcut goes to the shell as a shortcut,
+/// never as the executable its icon may have come from. Neither path falls back to the elevated bar's own token.
+pub fn new_instance(exe: &str, args: &str, shortcut: &str) -> bool {
+    if !exe.is_empty() && start_line(&shortcut_line(exe, args), exe, args) {
+        return true;
+    }
+    !shortcut.is_empty() && executable_args(Path::new("explorer.exe"), &[shortcut])
+}
+
+fn start_line(line: &str, exe: &str, params: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    if elevated() {
+        // never the bar's own rights, and no ShellExecute fallback (it would start an app that wants admin silently elevated)
+        return as_session_user(line) || Command::new("runas").args(["/trustlevel:0x20000", line]).creation_flags(NO_WINDOW).spawn().is_ok();
+    }
+    // an app that asks for admin rights cannot be created with CreateProcessW; the shell starts it (and asks UAC)
+    create_process(line) || shell_execute_args(exe, params)
+}
+
+/// CreateProcessW on a complete command line, with the caller's own token.
+fn create_process(line: &str) -> bool {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW},
+    };
+    unsafe {
+        let mut si: STARTUPINFOW = std::mem::zeroed();
+        si.cb = size_of::<STARTUPINFOW>() as u32;
+        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        let mut cmd: Vec<u16> = line.encode_utf16().chain([0]).collect();
+        let ok = CreateProcessW(std::ptr::null(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, 0, std::ptr::null(), std::ptr::null(), &si, &mut pi) != 0;
+        if ok {
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+        }
+        ok
+    }
+}
+
 /// Windows doubles backslashes before a literal quote or the closing quote of an argument.
 fn quoted_arg(arg: &str) -> String {
     let mut out = String::from("\"");
@@ -223,7 +272,15 @@ fn shell_execute_args(file: &str, args: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{cpl_target, is_program};
+    use super::{cpl_target, is_program, shortcut_line};
+
+    #[test]
+    fn new_instance_keeps_shortcut_arguments_without_an_empty_file() {
+        let exe = r"C:\Program Files\App\App.exe";
+        assert_eq!(shortcut_line(exe, ""), r#""C:\Program Files\App\App.exe""#);
+        let args = r#"--profile-directory="Profile 1" --new-window"#;
+        assert_eq!(shortcut_line(exe, args), r#""C:\Program Files\App\App.exe" --profile-directory="Profile 1" --new-window"#);
+    }
 
     #[test]
     fn programs_are_told_from_shell_targets() {

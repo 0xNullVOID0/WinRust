@@ -515,12 +515,16 @@ unsafe fn panel(hwnd: HWND, kind: fly::Kind) {
     fly::move_to_bar(kind, b, at_top());
 }
 
-unsafe fn press_button(hwnd: HWND, i: i32, msg: u32) {
+unsafe fn press_button(hwnd: HWND, i: i32, msg: u32, wp: WPARAM) {
     match i {
         CLOCK if msg == WM_LBUTTONDOWN => panel(hwnd, fly::Kind::Cal),
         CHEV if msg == WM_LBUTTONDOWN => choose(hwnd),
         0 if msg == WM_LBUTTONDOWN => panel(hwnd, fly::Kind::Start),
         1.. => {
+            if shift_click(msg, wp) && let Some(button) = button_key(i) {
+                launch_instance(button);
+                return;
+            }
             let mut wins = BTNS.with_borrow(|b| b.get(i as usize).map(|b| b.wins.clone())).unwrap_or_default();
             if crate::opt(crate::Opt::OwnMonitor) != 0 {
                 wins.retain(|&w| MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
@@ -623,7 +627,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
         }
         WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
-            press_button(hwnd, hit(hwnd, x), msg);
+            press_button(hwnd, hit(hwnd, x), msg, wp);
             InvalidateRect(hwnd, null(), 0);
         }
         WM_RBUTTONDOWN => {

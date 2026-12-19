@@ -146,6 +146,57 @@ pub(super) unsafe fn close_window(w: HWND) {
     }
 }
 
+/// Only Shift + left button, never Ctrl+Shift or a second mouse button.
+fn instance_click(msg: u32, keys: u32, other_modifier: bool) -> bool {
+    use windows_sys::Win32::System::SystemServices::{MK_LBUTTON, MK_SHIFT};
+    msg == WM_LBUTTONDOWN && keys == (MK_LBUTTON | MK_SHIFT) && !other_modifier
+}
+
+/// Read the modifiers at mouse-down. On the main bar the action still waits for a matching release without a drag.
+pub(super) unsafe fn shift_click(msg: u32, wp: WPARAM) -> bool {
+    instance_click(msg, wp as u32, [VK_MENU, VK_LWIN, VK_RWIN].iter().any(|&vk| GetKeyState(vk as i32) < 0))
+}
+
+/// Only a real executable can be relaunched directly. A shortcut of the shell or a packaged app has its own handler.
+fn direct_app(path: &str) -> bool {
+    let path = path.to_lowercase().replace('/', "\\");
+    let file = path.rsplit('\\').next().unwrap_or_default();
+    file.ends_with(".exe") && !matches!(file, "applicationframehost.exe" | "explorer.exe") && !path.contains(r"\windowsapps\")
+}
+
+/// The same action for an idle pin, one window or a group, on both bars. Single-instance apps may reuse a window.
+pub(super) unsafe fn launch_instance(button: DragButton) {
+    thumbs::hide_preview();
+    AllowSetForegroundWindow(u32::MAX);
+    match button {
+        DragButton::Pin(lnk) => {
+            let path = wstr_of(&lnk);
+            if let Some(rx) = file_manager::replacement() && let Some(target) = file_manager::target(&path, &rx) {
+                target.launch(&rx, true);
+                return;
+            }
+            // Read the actual link, not lnk_target's fallback to an icon path.
+            let exe = file_manager::link_path(&lnk).filter(|p| direct_app(p)).unwrap_or_default();
+            if exe.is_empty() && msix_app_id(&path).is_some_and(|id| activate_app(&id)) {
+                return;
+            }
+            i18n::launch::new_instance(&exe, &lnk_args(&lnk), &path);
+        }
+        DragButton::Window(w) => {
+            let w = w as HWND;
+            let exe = exe_of(w);
+            if let Some(rx) = file_manager::replacement().filter(|_| file_manager::window(w, &exe)) {
+                open_file_manager(&rx, true);
+            } else if direct_app(&exe) && !is_host(&exe) {
+                i18n::launch::new_instance(&exe, "", "");
+            } else {
+                let id = win_aumid(w);
+                if id.contains('!') { activate_app(&id); }
+            }
+        }
+    }
+}
+
 /// App id of the Store app a .lnk of a pin points into (its package folder), None for anything else.
 pub(super) unsafe fn msix_app_id(lnk: &str) -> Option<String> {
     let (family, _) = msix_family(&lnk_target(&wide(lnk)))?;
@@ -236,5 +287,27 @@ mod tests {
         assert_eq!(activate_request(&args(&["topbar.exe", "--activate", " "])), None);
         assert_eq!(activate_request(&args(&["topbar.exe"])), None);
         assert_eq!(activate_request(&args(&["topbar.exe", "--preview", "menu"])), None);
+    }
+
+    use windows_sys::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON, MK_MBUTTON, MK_SHIFT};
+
+    #[test]
+    fn only_a_plain_shift_left_click_requests_an_instance() {
+        let keys = MK_LBUTTON | MK_SHIFT;
+        assert!(instance_click(WM_LBUTTONDOWN, keys, false));
+        for other in [MK_LBUTTON, MK_LBUTTON | MK_CONTROL, keys | MK_CONTROL, keys | MK_MBUTTON] {
+            assert!(!instance_click(WM_LBUTTONDOWN, other, false));
+        }
+        assert!(!instance_click(WM_LBUTTONDOWN, keys, true));
+        assert!(!instance_click(WM_MBUTTONDOWN, MK_MBUTTON | MK_SHIFT, false));
+        assert!(!instance_click(WM_RBUTTONDOWN, keys, false));
+    }
+
+    #[test]
+    fn shift_click_does_not_run_the_shell_or_a_store_host_directly() {
+        assert!(direct_app(r"C:\Program Files\App\App.EXE"));
+        for path in ["", "Folder.lnk", "notes.txt", "ApplicationFrameHost.exe", r"C:\Windows\Explorer.exe", r"C:\Program Files\WindowsApps\Package\app.exe"] {
+            assert!(!direct_app(path), "{path}");
+        }
     }
 }

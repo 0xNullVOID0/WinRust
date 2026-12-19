@@ -33,7 +33,7 @@ pub(super) unsafe fn is_alias(link: Option<&[u16]>, exe: &str, args: &str, id: &
         || (windows_explorer(exe) && link.is_none_or(|lnk| link_path(lnk).is_some_and(|p| windows_explorer(&p)))))
 }
 
-unsafe fn link_path(lnk: &[u16]) -> Option<String> {
+pub(super) unsafe fn link_path(lnk: &[u16]) -> Option<String> {
     let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
     link.cast::<IPersistFile>().ok()?.Load(PCWSTR(lnk.as_ptr()), STGM(0)).ok()?;
     let mut b = [0u16; 520];
