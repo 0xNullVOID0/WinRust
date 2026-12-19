@@ -1351,7 +1351,7 @@ fn wsl_distros() -> Vec<String> {
     out
 }
 
-struct Drive { root: String, title: String, kind: &'static str, cap: Option<(u64, u64)>, icon: SHSTOCKICONID }
+struct Drive { root: String, title: String, kind: &'static str, cap: Option<(u64, u64)>, icon: SHSTOCKICONID, sys: i32 } // sys: the row's icon in the system image list (the drive's own, else the stock one), -1 = none
 
 thread_local! { static DRIVES: RefCell<Vec<Drive>> = const { RefCell::new(Vec::new()) }; }
 
@@ -1386,17 +1386,45 @@ fn drive_inventory() -> Vec<Drive> {
             }
             let label = wstr(label.as_ptr());
             let name = if label.is_empty() { kind } else { &label };
-            drives.push(Drive { root, title: format!("{name} ({letter}:)"), kind, cap, icon });
+            // The drive's own icon, as Explorer shows it (Windows logo on the system drive, Google Drive, a stick's autorun icon).
+            // A network drive keeps the stock icon: asking the shell about a dead share can stall the UI.
+            let sys = if icon == SIID_DRIVENET { -1 } else { own_icon(&path) };
+            let sys = if sys >= 0 { sys } else { stock_icon(icon) };
+            drives.push(Drive { root, title: format!("{name} ({letter}:)"), kind, cap, icon, sys });
         }
     }
     drives
 }
 
+/// System image-list index of a drive root's own icon (`root` is a NUL-terminated wide string); -1 = the shell has none.
+fn own_icon(root: &[u16]) -> i32 {
+    let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
+    let ok = unsafe { SHGetFileInfoW(root.as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON) };
+    if ok != 0 { fi.iIcon } else { -1 }
+}
+
+/// System image-list index of a stock icon; -1 = none.
+fn stock_icon(id: SHSTOCKICONID) -> i32 {
+    let mut info = SHSTOCKICONINFO { cbSize: size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
+    if unsafe { SHGetStockIconInfo(id, SHGSI_SYSICONINDEX, &mut info) } >= 0 { info.iSysImageIndex } else { -1 }
+}
+
+/// The icon a drive row shows: its own, else the stock icon of its kind (both looked up once, in drive_inventory).
+fn drive_icon(d: &Drive) -> i32 { d.sys }
+
+/// The system image list's small icons (the same list the file list draws from).
+fn small_icons() -> isize {
+    thread_local! { static IL: Cell<isize> = const { Cell::new(0) }; }
+    if IL.get() == 0 {
+        let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
+        IL.set(unsafe { SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON) } as isize);
+    }
+    IL.get()
+}
+
 pub fn drive_rows() -> Vec<Row> {
     DRIVES.with_borrow(|drives| drives.iter().map(|d| {
-        let mut info = SHSTOCKICONINFO { cbSize: size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
-        let icon = if unsafe { SHGetStockIconInfo(d.icon, SHGSI_SYSICONINDEX, &mut info) } >= 0 { info.iSysImageIndex } else { -1 };
-        Row { name: d.root.clone(), dir: true, size: 0, time: 0, icon, thumb: -1, hdr: false, grp: -1 }
+        Row { name: d.root.clone(), dir: true, size: 0, time: 0, icon: drive_icon(d), thumb: -1, hdr: false, grp: -1 }
     }).collect())
 }
 
@@ -1533,8 +1561,17 @@ unsafe fn paint_nav(hwnd: HWND) {
             if th.max(ta) > 0.01 || p > 0.0 { fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), pal().active, ta), pal().accent, 0.3 * p), sc(10)); }
             if ta > 0.01 { fill(dc, rc(r.left, y + sc(10), r.left + sc(3), y + hgt - sc(10)), mix(pal().active, pal().accent, ta), sc(3)); }
             let line = rc(r.left, y, r.right, y + sc(NAV_ROW)); // the title line (a drive has its usage bar below it)
-            SelectObject(dc, f_glyph);
-            text(dc, it.glyph, rc(r.left + sc(10), line.top, r.left + sc(40), line.bottom), mix(pal().dim, pal().accent, ta), DT_CENTER);
+            // a drive shows its own coloured icon, as in Explorer; other rows keep their glyph
+            let icon = DRIVES.with_borrow(|d| d.iter().find(|d| Path::new(&d.root) == it.path).map_or(-1, drive_icon));
+            let himl = if icon >= 0 { small_icons() } else { 0 };
+            if himl != 0 {
+                let (mut iw, mut ih) = (0, 0);
+                ImageList_GetIconSize(himl as _, &mut iw, &mut ih);
+                ImageList_Draw(himl as _, icon, dc, r.left + sc(25) - iw / 2, (line.top + line.bottom - ih) / 2, ILD_TRANSPARENT);
+            } else {
+                SelectObject(dc, f_glyph);
+                text(dc, it.glyph, rc(r.left + sc(10), line.top, r.left + sc(40), line.bottom), mix(pal().dim, pal().accent, ta), DT_CENTER);
+            }
             SelectObject(dc, f_txt);
             text(dc, &it.title, rc(r.left + sc(48), line.top, r.right - sc(8), line.bottom), mix(pal().dim, pal().text, ta.max(th)), DT_LEFT);
             if let Some((free, total)) = it.cap {
