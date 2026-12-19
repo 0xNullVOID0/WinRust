@@ -156,7 +156,11 @@ pub(super) fn set_icons_hidden(hide: bool) {
     let m = icons_marker();
     if hide { if let Some(d) = m.parent() { let _ = fs::create_dir_all(d); } let _ = fs::write(&m, "1"); } else { let _ = fs::remove_file(&m); }
     let list = ST.with_borrow(|st| st.list);
-    unsafe { ShowWindow(list, if hide { SW_HIDE } else { SW_SHOW }); if !hide { desk_alpha::request_render(list); } }
+    unsafe {
+        if !hide { place_desk_list(list); }
+        ShowWindow(list, if hide { SW_HIDE } else { SW_SHOW });
+        if !hide { desk_alpha::request_render(list); }
+    }
 }
 
 /// Right click on empty space: the folder's own menu.

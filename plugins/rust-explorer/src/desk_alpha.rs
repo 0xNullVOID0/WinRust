@@ -339,7 +339,29 @@ pub unsafe fn set_drag_ghost(list: HWND, ghost: Option<(i32, i32, i32)>) {
     if !rect_empty(dirty) { render_core(list, Some(dirty), None); }
 }
 
-pub unsafe fn attach(list: HWND) { ATTACHED.set(true); SetWindowSubclass(list, Some(desk_list_sub), 2, 0); }
+pub unsafe fn attach(list: HWND) {
+    ATTACHED.set(true);
+    SetWindowSubclass(list, Some(desk_list_sub), 2, 0);
+    let st = GetWindowLongPtrW(list, GWL_STYLE);
+    if (st & (WS_HSCROLL | WS_VSCROLL) as isize) != 0 {
+        SetWindowLongPtrW(list, GWL_STYLE, st & !(WS_HSCROLL | WS_VSCROLL) as isize);
+    }
+}
+
+/// Returns the surface size for `list`. In layered live-wallpaper mode `UpdateLayeredWindow` resizes the window rect
+/// to `psize`, so we must use `GetWindowRect` rather than `GetClientRect` (otherwise any non-client inset such as
+/// scrollbars creates a `UpdateLayeredWindow -> WM_SIZE -> shrink` loop that collapses the desktop to a tiny speck).
+unsafe fn surface_extent(list: HWND, live: bool) -> (i32, i32) {
+    if live {
+        let mut wr: RECT = std::mem::zeroed();
+        if GetWindowRect(list, &mut wr) == 0 { return (0, 0); }
+        (wr.right - wr.left, wr.bottom - wr.top)
+    } else {
+        let mut cr: RECT = std::mem::zeroed();
+        if GetClientRect(list, &mut cr) == 0 { return (0, 0); }
+        (cr.right, cr.bottom)
+    }
+}
 
 // ---------- Dirty-Rect Compositor ----------
 
@@ -451,13 +473,12 @@ unsafe fn render_core(list: HWND, dirty_opt: Option<RECT>, paint_dc: Option<HDC>
     if RENDERING.replace(true) { RERENDER.set(true); return; }
     {
     let _guard = RenderGuard;
-    let mut cr: RECT = std::mem::zeroed();
-    if GetClientRect(list, &mut cr) == 0 || cr.right <= 0 || cr.bottom <= 0 { return; }
-    let (cw, ch) = (cr.right, cr.bottom);
+    let live = LIVE_MODE.get();
+    let (cw, ch) = surface_extent(list, live);
+    if cw <= 0 || ch <= 0 { return; }
     let need_full = dirty_opt.is_none() || SURFACE_DIRTY.get() || !SURFACE.with(|s| s.try_borrow().is_ok_and(|s| s.ready && s.w == cw && s.h == ch)) || STATE.with_borrow(|s| s.cw != cw || s.ch != ch);
     if need_full { refresh_layout(list, cw, ch); }
 
-    let live = LIVE_MODE.get();
     let edit_hwnd = if live { SendMessageW(list, LVM_GETEDITCONTROL, 0, 0) as HWND } else { ptr::null_mut() };
     let edit_snap = (!edit_hwnd.is_null() && IsWindowVisible(edit_hwnd) != 0).then(|| {
         let mut er: RECT = std::mem::zeroed();
@@ -628,6 +649,11 @@ unsafe fn update_marquee_selection(list: HWND, mr: RECT, base: &[usize]) -> RECT
 unsafe extern "system" fn desk_list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
     let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
     match m {
+        WM_NCCALCSIZE => return 0, // desktop icon view spans the full virtual screen; never reserve scrollbar non-client strips
+        WM_STYLECHANGING if wp == GWL_STYLE as usize => {
+            let ss = &mut *(lp as *mut STYLESTRUCT);
+            ss.styleNew &= !(WS_HSCROLL | WS_VSCROLL);
+        }
         WM_ERASEBKGND => return 1,
         WM_PAINT => {
             if LIVE_MODE.get() { ValidateRect(h, ptr::null()); render_core(h, None, None); }
@@ -798,5 +824,35 @@ mod tests {
         assert!(!surface_is_ready());
         SURFACE_DIRTY.set(false);
         SURFACE.with_borrow_mut(|s| s.ready = false);
+    }
+
+    #[test]
+    fn desktop_subclass_strips_scrollbars_and_live_extent_uses_window_rect() {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        unsafe {
+            let inst = GetModuleHandleW(ptr::null());
+            let parent = CreateWindowExW(0, w("STATIC").as_ptr(), ptr::null(), WS_POPUP, 0, 0, 320, 200, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
+            assert!(!parent.is_null());
+            // A bordered child has GetClientRect < GetWindowRect: live surface_extent must still return the full window rect.
+            let bordered = CreateWindowExW(0, w("STATIC").as_ptr(), ptr::null(), WS_CHILD | WS_BORDER, 0, 0, 320, 200, parent, ptr::null_mut(), inst, ptr::null());
+            assert!(!bordered.is_null());
+            let (lw, lh) = surface_extent(bordered, true);
+            let (sw, sh) = surface_extent(bordered, false);
+            assert_eq!((lw, lh), (320, 200));
+            assert!(sw < lw && sh < lh);
+
+            // Desktop subclass suppresses WS_HSCROLL/WS_VSCROLL and keeps client rect equal to window rect.
+            let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_HSCROLL | WS_VSCROLL, 0, 0, 320, 200, parent, ptr::null_mut(), inst, ptr::null());
+            assert!(!list.is_null());
+            SetWindowSubclass(list, Some(desk_list_sub), 2, 0);
+            SetWindowLongPtrW(list, GWL_STYLE, GetWindowLongPtrW(list, GWL_STYLE) | (WS_HSCROLL | WS_VSCROLL) as isize);
+            SetWindowPos(list, ptr::null_mut(), 0, 0, 320, 200, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            let style = GetWindowLongPtrW(list, GWL_STYLE) as u32;
+            assert_eq!(style & (WS_HSCROLL | WS_VSCROLL), 0);
+            assert_eq!(surface_extent(list, false), (320, 200));
+            assert_eq!(surface_extent(list, true), (320, 200));
+            RemoveWindowSubclass(list, Some(desk_list_sub), 2);
+            DestroyWindow(parent);
+        }
     }
 }
